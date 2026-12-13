@@ -38,6 +38,14 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 
 [自分の Cloudflare 環境を構築](#本番構築とデプロイ) し、[AI クライアントを接続](#ai-クライアント別の接続手順) すると、チャットから直接、資料を登録・更新できます。AI と書庫をつなぐ仕組みが MCP です。
 
+> [!TIP]
+> **HTML の作成には [html スキル](https://github.com/keimvm/skills/tree/main/skills/html) がおすすめです。**
+> 作者が公開しているスキルで、メモや調査結果を、図解や表を使って PC・スマホで読める単一の HTML にまとめます。My Library に登録する資料づくりにそのまま使えます。
+>
+> ```bash
+> npx skills@latest add keimvm/skills --skill html -g
+> ```
+
 **新しい資料を作る**
 
 > ハンドドリップの分量早見表を作って。1 杯あたり豆 15 g、お湯 240 ml で、杯数を切り替えられるようにして。外部ファイル不要の HTML 1 枚にまとめて、My Library の「おうちコーヒー」に登録し、閲覧 URL を教えて。
@@ -51,8 +59,6 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 > **資料を作るときのポイント**
 >
 > CSS・JavaScript・画像は HTML に埋め込みます。外部の画像や API に依存する資料は正しく動きません。ファイルは UTF-8 で保存してください。管理画面と MCP の標準上限はどちらも 5 MiB です。
->
-> HTML の作成には、作者が公開している [html スキル](https://github.com/keimvm/skills/tree/main/skills/html) の利用をおすすめします。図解や表を使った、PC・スマホで読める単一の HTML にまとめられます。導入は `npx skills@latest add keimvm/skills --skill html -g` です。
 
 ## ローカルで試す
 
