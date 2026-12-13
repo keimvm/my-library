@@ -51,6 +51,8 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 > **資料を作るときのポイント**
 >
 > CSS・JavaScript・画像は HTML に埋め込みます。外部の画像や API に依存する資料は正しく動きません。ファイルは UTF-8 で保存してください。管理画面と MCP の標準上限はどちらも 5 MiB です。
+>
+> HTML の作成には、作者が公開している [html スキル](https://github.com/keimvm/skills/tree/main/skills/html) の利用をおすすめします。図解や表を使った、PC・スマホで読める単一の HTML にまとめられます。導入は `npx skills@latest add keimvm/skills --skill html -g` です。
 
 ## ローカルで試す
 
@@ -336,7 +338,7 @@ Antigravity は `mcp-remote` を stdio ブリッジとして Portal に接続し
 
 ### HTML 資料の作成と登録
 
-HTML の作成は AI クライアントが担当します。My Library が受け取るのは、作成済みの自己完結型 HTML です。資料の生成に使うスキルは別管理です。
+HTML の作成は AI クライアントが担当します。My Library が受け取るのは、作成済みの自己完結型 HTML です。資料の生成に使うスキルは別リポジトリで管理しており、[keimvm/skills の html スキル](https://github.com/keimvm/skills/tree/main/skills/html) の利用を推奨します。
 
 資料の登録は MCP の `publish_html`、部分修正は `edit_document`、全面差し替えやメタデータ更新は `update_document` を使用します（大きなローカル `.html` ファイルは管理画面からもアップロード／差し替えできます）。
 
