@@ -1,0 +1,606 @@
+# <img src="web/icons/icon-192.png" width="34" alt="" align="absmiddle"> My Library
+
+**AI が作った HTML を、自分だけの書庫に。**
+
+ChatGPT や Claude に作ってもらった比較表や旅程を、チャットから直接保存。Mac や iPhone で本文を検索でき、計算やグラフの切り替えもそのまま使えます。My Library は自分の Cloudflare 環境に設置し、本人だけが閲覧できる書庫です。
+
+[使い方](#使い方) · [AI 連携](#ai-から登録する) · [手元で試す](#ローカルで試す) · [構成図](#システム構成) · [運用](#設定と運用)
+
+![My Library のホームに並ぶ資料と、スマートフォン幅で開いたハンドドリップの分量早見表](docs/images/overview.png)
+
+## 使い方
+
+**コーヒーを 2 杯淹れるなら、豆は何グラム？**　[サンプルの分量早見表](docs/examples/coffee.html) で試してみましょう。
+
+サンプルだけ試すなら、リンク先から `coffee.html` をダウンロードしてブラウザーで開きます。書庫への登録も試す場合は、先に [ローカル環境を起動](#ローカルで試す) してください。
+
+1. **登録する**　ホームの「アップロード」で `docs/examples/coffee.html` を選び、プロジェクト名に「おうちコーヒー」と入力して「登録する」を押します。
+2. **開いて使う**　「ハンドドリップの分量早見表」を開き、「2 杯」を選ぶと、豆が **30 g**、お湯が **480 ml** に変わります。右上のチェックを押すと既読になり、一覧に戻ります。
+3. **更新する**　ホームで資料の「…」→「HTMLを差し替え…」を選ぶと、同じ URL のまま更新できます。前の版も残したい場合は、先に「HTMLをダウンロード」で保存します。
+
+<p align="center">
+  <img src="docs/images/upload.png" width="296" alt="登録画面で coffee.html を選び、プロジェクト名と任意の概要・タグを入力したところ">
+  <img src="docs/images/recipe.png" width="230" alt="閲覧画面で 2 杯を選ぶと、豆 30 g、お湯 480 ml と表示される">
+  <img src="docs/images/menu.png" width="230" alt="ダークモードのホームで、資料の差し替えやダウンロードを選べるメニューを開いたところ">
+</p>
+
+### タイトルを忘れても、本文から探せる
+
+ホームの「資料を検索」で「**蒸らす**」と入力してみてください。タイトルに含まれない言葉でも、本文の該当箇所が前後の文と一緒に表示されます。パソコンでは <kbd>/</kbd> で検索欄を開けます。
+
+![「蒸らす」で検索し、分量早見表の本文「30 秒蒸らす」が一覧に表示された結果](docs/images/find.png)
+
+- **まとめて読みたいとき**は「プロジェクト別」に切り替えます。「更新順」では、資料の下のプロジェクト名を押すと、そのプロジェクトだけを日付別に読めます。
+- **あとで読みたいとき**は、チェックを押さずにホームへ戻れば未読のままです。よく使う資料には星を付けると、別の端末でも「お気に入り」から開けます。
+- **間違えて削除したとき**は「ゴミ箱」から元に戻せます。ゴミ箱に移してから 30 日が経過した資料は、日次処理で完全に削除されます。
+
+## AI から登録する
+
+[自分の Cloudflare 環境を構築](#本番構築とデプロイ) し、[AI クライアントを接続](#ai-クライアント別の接続手順) すると、チャットから直接、資料を登録・更新できます。AI と書庫をつなぐ仕組みが MCP です。
+
+**新しい資料を作る**
+
+> ハンドドリップの分量早見表を作って。1 杯あたり豆 15 g、お湯 240 ml で、杯数を切り替えられるようにして。外部ファイル不要の HTML 1 枚にまとめて、My Library の「おうちコーヒー」に登録し、閲覧 URL を教えて。
+
+**同じ資料を直す**
+
+> さっきの分量早見表に「4 杯」を追加して。新規登録せず、同じ URL の資料を更新して。
+
+返ってくる URL は本人専用です。資料を更新するたびにアプリをデプロイする必要はありません。読む途中で疑問が浮かんだら、閲覧画面右上の吹き出しから [AI に質問](#資料について-ai-に質問する) できます。
+
+> **資料を作るときのポイント**
+>
+> CSS・JavaScript・画像は HTML に埋め込みます。外部の画像や API に依存する資料は正しく動きません。ファイルは UTF-8 で保存してください。管理画面と MCP の標準上限はどちらも 5 MiB です。
+
+## ローカルで試す
+
+**Node.js と npm** があれば、Cloudflare アカウントや AI の接続設定なしで、登録・閲覧・検索を試せます。
+
+Node.js は 22.18 以降の 22 系、または 24.11 以上を使います。以下は macOS / Linux 向けです。リポジトリをクローンするか、GitHub の「Code」→「Download ZIP」で取得して展開します。ターミナルを 3 つ開き、それぞれで `package.json` のあるフォルダーに移動してください。
+
+**1. 管理画面を起動する**（ターミナル 1）
+
+```bash
+npm ci
+npx playwright install chromium
+npm run dev:migrate
+npm run dev:admin
+```
+
+**2. 閲覧画面を起動する**（ターミナル 2）
+
+ターミナル 1 に `Ready` と表示されたら、管理画面を起動したまま次を実行します。
+
+```bash
+npm run dev:viewer
+```
+
+**3. ログイン済みのブラウザーを開く**（ターミナル 3）
+
+ターミナル 2 にも `Ready` と表示されたら、次のブロックをまとめて実行します。[テスト用のログイン処理](test/e2e/helpers.ts) を使い、管理画面と閲覧画面の両方にログインした Chromium を開きます。
+
+```bash
+node --import tsx --input-type=module <<'JS'
+import { chromium } from '@playwright/test';
+import { ADMIN_ORIGIN, loginOwnerContext } from './test/e2e/helpers.ts';
+
+const browser = await chromium.launch({ headless: false });
+const context = await browser.newContext();
+await loginOwnerContext(context);
+const page = await context.newPage();
+await page.goto(ADMIN_ORIGIN);
+JS
+```
+
+ログイン処理は開発用の固定トークンを使います。起動したサーバーは外部に公開せず、自分の端末内で使ってください。
+
+開いたウィンドウで [サンプルを登録](#使い方) します。通常のブラウザーで URL だけを開くと `Authentication required` になります。試し終えたらウィンドウを閉じ、各 Worker を <kbd>Ctrl</kbd> + <kbd>C</kbd> で停止します。資料はローカルの `.wrangler/shared-state` に残ります。
+
+## システム構成
+
+ブラウザーからアップロードした資料も、AI から登録した資料も、同じ書庫に入ります。本番では Cloudflare Access が各入口を保護し、各 Worker でも認証情報を検証します。
+
+![ブラウザーは Admin と Viewer に、AI は MCP Server Portal を経て MCP Worker に接続。3 つの Worker は D1 と非公開の R2 を共有する](docs/images/architecture.svg)
+
+- **登録・検索**　Admin と MCP は共通の処理で、HTML 本体を非公開の R2 に、タイトルや検索用のテキストを D1 に保存します。
+- **閲覧**　Viewer は資料 ID をもとに D1 から保存先を調べ、R2 の HTML を sandbox 付きの iframe に隔離して表示します。iPhone のホーム画面から起動した場合は、Admin が同じ閲覧処理を使います。
+- **更新**　新しい HTML を R2 に保存し、D1 の参照先を切り替えます。資料 ID が変わらないので、以前の URL から最新版を開けます。
+
+<details>
+<summary>各 Worker の役割と認証経路を詳しく見る</summary>
+
+管理・閲覧・MCP の 3 つの Worker は別オリジンで動作し、[共通の処理](src/shared/) を利用します。資料の隔離には iframe の sandbox と二層の CSP を使います。スクリプトの自動実行を止める判定は補助的なものです（[隔離設計](docs/software-stack.md)）。
+
+Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクライアント別の Service Token で Portal に接続します。Portal から MCP Worker への接続には、Origin 専用の Service Token と `X-MCP-Portal-Token` の両方を使います。
+
+初回は MCP Worker に本人の OAuth で直接接続できます。複数のクライアントで共通の入口を使う場合は [MCP Server Portal](docs/mcp-portal-operations.md) を追加し、接続を確認してから直結を無効にできます。
+
+| コンポーネント | パス / リソース | 役割 |
+| --- | --- | --- |
+| **管理用 Worker** | `src/workers/admin/` (`my-library-admin`) | 管理画面、プロジェクト別一覧、全文・タグ検索、未読/お気に入り同期、プロジェクト移動、HTML ファイルのアップロード（新規登録・本文差し替え）、行メニューの「AIに質問する…」、ゴミ箱（移動・復元・タイトル確認つき完全削除）、日次 Cron Trigger による 30 日経過分の自動完全削除。iPhone のホーム画面から起動したときは、資料を Viewer と同じ処理（`handleDocumentRequest`）で Admin オリジンの `/d/<id>` に表示（iOS は別オリジンを Safari View Controller で開くため） |
+| **閲覧用 Worker** | `src/workers/viewer/` (`my-library-view`) | `/d/<id>` で資料を隔離表示。スクリプトは自動で実行し、通信・WebRTC・動的実行・難読化・入れ子フレームを使う資料だけスクリプト無効で開いて右上の稲妻アイコン（質問アイコンの左隣）で有効化（その表示中のみ、押すとアイコンは消える）。既読ボタン左隣の質問アイコンで ChatGPT・Gemini・Claude から質問先を選択（ゴミ箱内の資料では非表示）。右端のチェックアイコン（`POST /d/<id>/read`、同一オリジンのみ受付）でのみ既読化（開いただけでは未読のまま）。ゴミ箱内の資料は既読ボタンの代わりに「ゴミ箱」表示を出して読み取り専用でプレビュー |
+| **MCP Worker** | `src/workers/mcp/` (`my-library-mcp`) | ステートレスなリモート MCP サーバー（`agents/mcp/server` の `createMcpHandler` + `@modelcontextprotocol/server` v2 + `zod` v4 + Streamable HTTP）。5 ツール＋設計ガイド 1 リソースを提供し、Rate Limiting と Access JWT 検証を強制 |
+| **D1** | `migrations/0001_initial.sql` 〜 `0006_document_listing.sql` | プロジェクト、資料メタデータ（`summary` / `tags_json` / `source`）、タグ索引（`document_tags`）、NFKC 正規化済み検索索引、状態同期、ゴミ箱（`deleted_at`）、冪等性キー、R2 後片付けキュー |
+| **R2** | `my-library-documents`（非公開） | バージョン付き不変キー（`docs/<id>/v<n>-<rand>.html`）で自己完結型 HTML 本体を保存。`r2.dev` 公開配信・カスタムドメインはいずれも無効 |
+| **Cloudflare Access** | `config/access.example.json`, `scripts/apply-access.mjs` | Admin・Viewer は本人 GitHub SSO、MCP は本人 GitHub SSO + Managed OAuth（DCR 有効）の計 3 アプリ |
+| **MCP Server Portal** | `config/mcp-portal.example.json`, `scripts/apply-mcp-portal.mjs` | AI クライアントの共通入口 `https://mcp.example.com/mcp`。Portal 用 Access アプリ（本人 GitHub SSO + Managed OAuth / DCR + ローカルエージェント用 Service Token）、上流 MCP サーバー `my-library`、Origin 専用 Service Token、DNS CNAME を管理 |
+
+</details>
+
+## 設定と運用
+
+[Cloudflare に設置する](#本番構築とデプロイ) · [AI クライアントを設定する](#ai-クライアント別の接続手順) · [動作を確認する](docs/verification-checklist.md)
+
+`example.com`、`<subdomain>`、パスワード管理ツールの項目名は例です。実際の接続先は自分で用意してください。個人用の設定・運用記録・書庫のデータは Git の管理対象から外します。
+
+<details>
+<summary><strong>MCP サーバー仕様</strong>　5 つのツールの入出力、認証、制限値</summary>
+
+## MCP サーバー仕様
+
+### エンドポイント
+
+| 環境 | URL | 認証 |
+| --- | --- | --- |
+| **本番（MCP Server Portal・推奨）** | `https://mcp.example.com/mcp` | ローカルエージェント: Access Service Token<br>ChatGPT / claude.ai 等: Managed OAuth + GitHub SSO<br>（ツール名は `my-library_*` に名前空間化。詳細: [docs/mcp-portal-operations.md](docs/mcp-portal-operations.md)） |
+| **本番（MCP Worker に直結）** | `https://my-library-mcp.<subdomain>.workers.dev/mcp` | 本人の Cloudflare Access Managed OAuth。`mcpAllowDirectOwnerOAuth` が `true` の場合に利用可能 |
+| **ローカル開発** | `http://127.0.0.1:8789/mcp` | `Authorization: Bearer local-dev-mcp-bearer-token`（`localhost` 限定） |
+
+- **トランスポート**: Streamable HTTP（ステートレス、2025 系・2026-07-28 系の両プロトコルに対応）。
+
+### 提供ツール・リソース一覧
+
+全ツールに OAuth 認証前提のメタデータ（`_meta.securitySchemes: [{ type: "oauth2" }]`）および `annotations` を設定しています。
+
+**削除・一般公開・アクセス権限変更・インフラ管理のツールは意図的に実装していません**（削除は管理画面からゴミ箱へ移す操作のみ。ゴミ箱内の資料は全ツールから見えず、`get_document` / `update_document` / `edit_document` は 404 になります）。
+
+| 名前 | 種別 | アノテーション | 概要 |
+| --- | --- | --- | --- |
+| `publish_html` | ツール（書込） | `readOnly: false`, `destructive: false` | 自己完結型 HTML 文字列を新規登録し、非公開の閲覧 URL を返す |
+| `search_documents` | ツール（読取） | `readOnly: true`, `idempotent: true` | タイトル・概要・本文・プロジェクト名・タグを NFKC 正規化で検索（HTML 本文は返さない） |
+| `get_document` | ツール（読取） | `readOnly: true`, `idempotent: true` | 資料のメタデータ・HTML 本文・閲覧 URL を取得（既読状態は変更しない。大容量時は分割取得） |
+| `update_document` | ツール（書込） | `readOnly: false`, `destructive: true`, `idempotent: false` | `document_id` と閲覧 URL を維持したまま本文の全面差し替えやメタデータを更新 |
+| `edit_document` | ツール（書込） | `readOnly: false`, `destructive: true`, `idempotent: false` | 既存 HTML に対し `old_str` → `new_str` の差分置換をサーバー側で原子的に適用（全文再生成不要） |
+| `my-library://guides/html-v2-light` | リソース（読取） | — | リモート AI クライアント向けの自己完結型 HTML・Viewer CSP 制約ガイド |
+
+### 各ツールの入出力と挙動
+
+#### 1. `publish_html`
+
+未読状態で新規登録し、一覧・検索へ即時反映します。
+
+- **入力**:
+  - `title`（必須, 1〜200 文字）: 資料タイトル
+  - `html`（必須, 既定上限 5 MiB）: 自己完結型 HTML 全文（ローカルファイルパスではなく文字列）
+  - `project`（必須, 1〜120 文字）: プロジェクト名（未作成なら自動作成）
+  - `summary`（任意, 最大 1,000 文字）: 概要
+  - `tags`（任意, 最大 20 個・各 50 文字）: タグ配列
+  - `source`（任意, 最大 64 文字）: 生成元 AI 名（例: `chatgpt`, `claude`, `codex`, `claude-code`）
+  - `idempotency_key`（任意, 1〜128 文字）: 重複登録防止キー（同一内容の再送は既存 ID を返し、異なる内容の再送は `409 conflict`）
+- **出力**: `document_id`, `title`, `url`, `created_at`, `project`, `version`, `created`
+
+#### 2. `search_documents`
+
+検索語と検索対象をともに NFKC 正規化して照合するため、全角・半角の違いを問わず一致します。検索結果に HTML 全文は含めません。
+
+- **入力**:
+  - `query`（必須, 最大 300 文字）: 検索キーワード（空文字で最新一覧を取得可能）
+  - `project`（任意）: プロジェクト名で絞り込み（NFKC 照合）
+  - `tags`（任意）: タグ配列（指定タグすべてを含む資料に絞り込み）
+  - `limit`（任意, 1〜50, 既定 10）: 取得件数
+- **出力**: `query`, `total_returned`, `documents[]`（`document_id`, `title`, `project`, `summary`, `tags`, `url`, `updated_at`, `snippet?`）
+
+#### 3. `get_document`
+
+- **入力**:
+  - `document_id`（必須）: 資料 ID
+  - `offset`（任意, 0 以上）: 大容量 HTML の分割取得用開始文字位置
+  - `max_chars`（任意, 1,000〜200,000）: 1 回あたりの取得文字数上限
+- **大容量時の挙動**: `offset`・`max_chars` 未指定で既定上限（200,000 文字）を超える場合、`document_too_large` エラーとともに `offset` / `max_chars` を使った分割取得例と閲覧 URL を返します。
+- **出力**: `document_id`, `title`, `project`, `summary`, `tags`, `source?`, `version`, `size_bytes`, `is_read`, `is_favorite`, `created_at`, `updated_at`, `url`, `html`, `chunk?`
+
+#### 4. `update_document`
+
+- **入力**:
+  - `document_id`（必須）
+  - `expected_version`（任意, 1 以上の整数）: 楽観ロック用バージョン指定（現在と異なる場合は `409 conflict`）
+  - `html` / `title` / `project` / `summary` / `tags`（各任意、1 つ以上必須）
+- **挙動と保護**:
+  - 既存資料の一部を推敲・修正する場合は、全文を再生成せず済む `edit_document` を優先してください。
+  - 未指定のメタデータ（`title`・`project`・`summary`・`tags`・`source`）とお気に入り状態は保持されます。
+  - メタデータのみの更新（`html` 未指定）では既存の既読／未読状態も保持されます。
+  - `html` 更新時は新バージョンの R2 キーへ先に書き込んでから D1 を原子的に切り替え、旧キーを後片付けします（旧本文は復元不可。同一内容の再送でも `version` / `updated_at` は進みます）。
+  - 他の更新と競合した場合は `409 conflict` を返し、本文・メタデータ・タグ索引のいずれも変更しません。
+- **出力**: `document_id`, `title`, `project`, `summary`, `tags`, `url`, `version`, `updated_at`
+
+#### 5. `edit_document`
+
+既存 HTML の一部を修正・推敲する際に、AI が HTML 全文を再出力せず差分だけで更新するためのツールです。
+
+- **入力**:
+  - `document_id`（必須）: 対象資料 ID
+  - `expected_version`（必須, 1 以上の整数）: `get_document` で取得した現在のバージョン（他の更新と食い違えば `409 conflict`）
+  - `edits`（必須, 1〜200 件）: `{ old_str, new_str }` の配列。指定順に完全一致で置換
+  - `title` / `project` / `summary` / `tags`（各任意）: 本文と同時に更新するメタデータ
+- **挙動と保護**:
+  - すべての `old_str` が本文内でちょうど 1 か所だけ一致しなければ全体を拒否し、D1・R2 ともに一切変更しません。
+  - 置換後の HTML にもサイズ上限・HTML 検証・検索テキスト抽出を適用し、新しい本文を保存してから参照先を切り替えます。
+  - `document_id`・閲覧 URL・未指定のメタデータ・お気に入り状態は維持されます。
+- **出力**: `document_id`, `title`, `project`, `summary`, `tags`, `url`, `version`, `updated_at`, `edits_applied`
+
+### セキュリティ・制限値
+
+- **サイズ上限**: HTML 既定 5 MiB（`MAX_MCP_HTML_BYTES`）、HTTP JSON ボディ 6 MiB。
+- **レート制限**: Cloudflare Workers Rate Limitingにより、全体 60 回/60 秒（`MCP_RATE_LIMITER`）、書き込みツール 20 回/60 秒（`MCP_WRITE_RATE_LIMITER`）。
+- **オリジン・CSRF 保護**: `createMcpHandler` による `Host` / `Origin` 検証に加え、MCP ではブラウザ Cookie を受け付けず `Cf-Access-Jwt-Assertion` ヘッダのみを検証します。
+- **機密ログ抑止**: HTML 本文・JWT・Bearer トークン・シークレットは一切ログ出力しません。
+
+</details>
+
+<details>
+<summary><strong>AI クライアント別の接続手順</strong>　ChatGPT・Claude・Codex・Claude Code・Antigravity</summary>
+
+## AI クライアント別の接続手順
+
+以下は [MCP Server Portal を構築](docs/mcp-portal-operations.md#初回セットアップ) して `https://mcp.example.com/mcp` に接続する例です。ローカルで動くエージェント（Codex / Claude Code / Antigravity）はクライアント専用の Service Token、Web の AI（ChatGPT / claude.ai）は Managed OAuth（GitHub SSO）で認証します。Portal 経由のツール名は `my-library_publish_html` のように `my-library_` が付きます。
+
+| クライアント | 認証 | 設定先 |
+| --- | --- | --- |
+| ChatGPT | OAuth（DCR + GitHub SSO） | Settings → Apps & Connectors |
+| claude.ai / Claude Desktop | OAuth（DCR + GitHub SSO） | Settings → Connectors |
+| Claude Code | Service Token `mcp-portal-claude-code` | `claude mcp add`（`~/.claude.json`） |
+| Codex | Service Token `mcp-portal-codex` | `~/.codex/config.toml` |
+| Antigravity | Service Token `mcp-portal-antigravity` | `~/.gemini/config/mcp_config.json`（`mcp-remote`） |
+
+- Service Token はクライアントごとに発行します。設定ファイルに平文で保存する場合は権限を `0600` にしてください。トークンの更新・失効手順は [Portal 運用ガイド](docs/mcp-portal-operations.md) を参照してください。
+- Portal を使わず OAuth で MCP Worker に直接接続する場合は、接続先を `https://my-library-mcp.<subdomain>.workers.dev/mcp` に変更します。ツール名に `my-library_` は付きません。両方の接続を登録すると同じツールが重複します。
+
+### ChatGPT（カスタム MCP コネクタ）
+
+1. **Settings → Apps & Connectors（または Developer Mode / Connectors）→ Create / Add Custom MCP** を開きます。
+2. **Name** を `my-library-mcp`、**MCP Server URL** を `https://mcp.example.com/mcp` にします。
+3. **Authentication** で **OAuth** を選択して作成します（Client ID / Secret の手動入力は不要。Managed OAuth の Discovery と DCR を利用）。
+4. 表示された GitHub のログイン画面で本人アカウント（プライマリメールが `OWNER_EMAIL` と一致するもの）で認証します。
+5. `my-library_publish_html`・`my-library_search_documents`・`my-library_get_document`・`my-library_update_document`・`my-library_edit_document` の 5 ツールが検出されることを確認します（Portal の管理用ツール `portal_*` も表示されます）。
+6. チャットで「調査結果を HTML 資料にまとめて、資料閲覧サイトに登録して」と指示し、返された `https://my-library-view.<subdomain>.workers.dev/d/<id>` を Mac / iPhone で開きます。
+
+### Claude（claude.ai / Claude Desktop）
+
+1. **Settings → Connectors → Add custom connector** を開きます。
+2. **Name** を `my-library-mcp`、**Remote MCP server URL** を `https://mcp.example.com/mcp` にします。Advanced settings の OAuth Client ID / Secret は空欄のままにします。
+3. **Connect** を押し、GitHub のログイン画面で本人アカウントで認証します。claude.ai で追加したコネクタは Claude Desktop とモバイルアプリにも反映されます。
+
+### 資料について AI に質問する
+
+閲覧画面右上の質問アイコン、または管理画面の行メニュー「AIに質問する…」から、ChatGPT・Gemini・Claude のいずれかを選びます。選んだサービスが新しいタブで開き、資料名・プロジェクト名・閲覧 URL と、My Library の MCP ツール `get_document` で該当資料を取得する指示がクリップボードに入ります。Portal 経由での実際のツール名は `my-library_get_document` です。
+
+- **ChatGPT** は従来どおり `?prompt=` で質問文を下書きします。コネクタ名は `my-library-mcp` を使用してください。iPhone アプリなどで入力欄が空の場合は、コピーした文を貼り付けます。
+- **Claude** は新規チャットの URL（`https://claude.ai/new?q=...`）に下書きを渡します。質問文はコネクタ名 `my-library-mcp` を前提にしています。入力欄が空の場合はコピー済みの文を貼り付けてください。
+- **Gemini** は開いたら、入力欄にコピー済みの文を貼り付けます。MCP に接続していない場合は質問に必要な本文も貼り付けてください。
+
+質問文の末尾に聞きたいことを追記して送信します。MCP 接続済みの場合はツール経由で本文を読みます。接続できない場合は、質問に必要な本文も貼り付けてください。
+
+自動コピーできない場合は、元の画面に手動コピー用の質問文が表示されます。ゴミ箱内の資料では質問操作は非表示です。
+
+### Claude Code（CLI）
+
+1Password CLI（`op`）を使う例です。保管庫と項目名を置き換えてください。値は `~/.claude.json` に保存されます。
+
+```bash
+claude mcp add --transport http --scope user portal https://mcp.example.com/mcp \
+  --header "CF-Access-Client-Id: $(op read 'op://<vault>/<item>/client_id')" \
+  --header "CF-Access-Client-Secret: $(op read 'op://<vault>/<item>/client_secret')"
+```
+
+`claude mcp list` で `portal: https://mcp.example.com/mcp (HTTP) - ✔ Connected` と表示されれば完了です。
+
+### Codex（CLI / IDE / デスクトップアプリ）
+
+`~/.codex/config.toml` に追記し、`chmod 600 ~/.codex/config.toml` を実行します。`<...>` は パスワード管理ツールの値に置き換えます。
+
+```toml
+[mcp_servers.portal]
+url = "https://mcp.example.com/mcp"
+
+[mcp_servers.portal.http_headers]
+"CF-Access-Client-Id" = "<Codex 用 client_id>"
+"CF-Access-Client-Secret" = "<Codex 用 client_secret>"
+```
+
+`codex mcp list` に `portal` が `enabled` で表示されれば完了です（`Auth` 列の `Not logged in` は OAuth を使わないためで、問題ありません）。
+
+### Antigravity
+
+Antigravity は `mcp-remote` を stdio ブリッジとして Portal に接続します。`~/.gemini/config/mcp_config.json` に次を追加し、`chmod 600 ~/.gemini/config/mcp_config.json` を実行してから Antigravity を再起動します（`command` と `PATH` は Homebrew の Node.js を使う場合の例）。`args` の `${...}` は `mcp-remote` が同じエントリの `env` の値で置き換えます。
+
+```json
+{
+  "mcpServers": {
+    "portal": {
+      "command": "/opt/homebrew/bin/npx",
+      "args": [
+        "-y", "mcp-remote", "https://mcp.example.com/mcp",
+        "--transport", "http-only",
+        "--header", "CF-Access-Client-Id:${CF_MCP_AGY_CLIENT_ID}",
+        "--header", "CF-Access-Client-Secret:${CF_MCP_AGY_CLIENT_SECRET}"
+      ],
+      "env": {
+        "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+        "CF_MCP_AGY_CLIENT_ID": "<Antigravity 用 client_id>",
+        "CF_MCP_AGY_CLIENT_SECRET": "<Antigravity 用 client_secret>"
+      }
+    }
+  }
+}
+```
+
+### HTML 資料の作成と登録
+
+HTML の作成は AI クライアントが担当します。My Library が受け取るのは、作成済みの自己完結型 HTML です。資料の生成に使うスキルは別管理です。
+
+資料の登録は MCP の `publish_html`、部分修正は `edit_document`、全面差し替えやメタデータ更新は `update_document` を使用します（大きなローカル `.html` ファイルは管理画面からもアップロード／差し替えできます）。
+
+</details>
+
+<details>
+<summary><strong>ローカル開発とテスト</strong>　検証コマンドと MCP の起動方法</summary>
+
+## ローカル開発とテスト
+
+Node.js 22.18 以降の 22 系、または 24.11 以上で、初回は `npm ci` を実行します。E2E を実行する場合は `npx playwright install chromium webkit` でブラウザーを準備してください。
+
+### 変更に応じた検証
+
+変更内容に合わせ、次のどちらか一つを実行します。
+
+| 変更内容 | コマンド | 実行する工程 |
+| --- | --- | --- |
+| 通常のコード変更 | `npm run check` | アセット生成 → 型チェック → 単体テスト |
+| ブラウザーや Worker を通した確認が必要な変更（既読ボタンの送信処理、認証、Viewer の隔離など） | `npm test` | `check` → E2E（デスクトップ Chromium とモバイル設定の WebKit） |
+
+E2E はテスト専用の `.wrangler/e2e-state` を使い、ポート `8787`・`8788`・`8789` でローカルの3 Workerを起動します。手動で起動した `dev:*` は先に停止してください。
+
+一つの工程を再実行するときは、型チェックに `npm run typecheck`、単体テストに `npm run test:unit`、E2E に `npm run test:e2e` を使います。これらは生成済みのアセットを使います。未生成の場合や `web/`・`themes/site/` の変更後に個別実行する場合は、先に `npm run build:assets` でアセットを生成してください。
+
+### ローカル 3 Worker の手動起動
+
+[ローカルで試す](#ローカルで試す) の手順で Admin（`http://admin.localhost:8787`）、Viewer（`http://viewer.localhost:8788`）を起動します。MCP も試す場合は別のターミナルで次を実行します。
+
+```bash
+npm run dev:mcp
+```
+
+3 つの Worker は `.wrangler/shared-state` の D1 / R2 を共有します。SQLite WAL の初期化が競合しないよう、Admin を先に起動してください。
+
+### MCP Inspector でのプロトコル動作確認（ローカル）
+
+ローカル開発モード（`localhost` 限定、本番ホストでは無効）では `Authorization: Bearer local-dev-mcp-bearer-token` で `http://127.0.0.1:8789/mcp` に接続できます。
+
+```bash
+# CLI モードでの疎通・スキーマ確認
+npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8789/mcp \
+  --transport http \
+  --header "Authorization: Bearer local-dev-mcp-bearer-token" \
+  --method tools/list --strict
+
+# Web UI で対話確認する場合
+npx @modelcontextprotocol/inspector
+# Transport: Streamable HTTP / URL: http://127.0.0.1:8789/mcp
+# Custom Header: Authorization: Bearer local-dev-mcp-bearer-token
+```
+
+</details>
+
+<details>
+<summary><strong>本番構築とデプロイ</strong>　Cloudflare の準備から非公開の確認まで</summary>
+
+## 本番構築とデプロイ
+
+まず [ローカルで試す](#ローカルで試す) 手順で起動を確認してください。本番には Cloudflare アカウント、管理画面用の独自ドメイン、[Workers のサブドメイン](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)、Zero Trust と GitHub のアカウントが必要です。R2 を有効にし、Wrangler のログイン先と対象アカウントを確認します。Access の操作には `CLOUDFLARE_API_TOKEN` を環境変数で渡します。
+
+**3 つの Worker と Access の環境設定は 1 か所で管理します。**
+
+| ファイル | 用途 | Git 管理 |
+| --- | --- | --- |
+| [config/access.example.json](config/access.example.json) | Access と Worker に必要な項目のひな形 | あり |
+| `config/access.local.json` | 自分のアカウント、ホスト名、所有者、D1 ID、Access の AUD | なし |
+| `src/workers/*/wrangler.jsonc` | 共通の設定と開発用の `env.local` | あり |
+| `src/workers/*/wrangler.production.jsonc` | 自動生成する本番設定。手で編集しない | なし |
+
+非公開の運用フォルダーで設定を管理する場合は、`MY_LIBRARY_ACCESS_CONFIG` に Access 設定ファイルの絶対パスを指定できます。`access:apply` と `configure:workers`、各 `deploy:*`、`backup` が同じ設定を使います。`access:apply -- --config ...` を明示した場合はそのコマンドだけ指定先が優先されます。
+
+API トークンや Client Secret はこれらのファイルに書かず、環境変数や [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) を使います。コマンド出力にはメールアドレスやホスト名が含まれるため、そのまま公開しないでください。
+
+### 認証方式（Cloudflare Access Managed OAuth）
+
+本システムは **Cloudflare Access の Managed OAuth** を採用しています。
+
+- **OAuth 2.1 適合**:
+  - Protected Resource Metadata（RFC 9728）: 未認証リクエストに `401 Unauthorized` と `WWW-Authenticate`（`resource_metadata` URL 付き）を返却。
+  - Authorization Server Metadata（RFC 8414）: `https://<team>.cloudflareaccess.com/.well-known/oauth-authorization-server` で自動発見。
+  - PKCE（S256）・Dynamic Client Registration（RFC 7591）・Resource Indicators（RFC 8707）を Access 側が処理。
+- **本人限定と二重検証**: Access ポリシーで `ownerEmail` 1 件のみを GitHub SSO（`allowed_idps`＋`require.login_method`）で許可し、さらに MCP Worker 側で毎回 `Cf-Access-Jwt-Assertion`（RS256 署名・`iss`・`exp`・`nbf`・専用 `MCP_ACCESS_AUD`）を検証し、本人の直結 OAuth では `email === OWNER_EMAIL` を要求します（`MCP_ALLOW_DIRECT_OWNER_OAUTH` が `"true"` のときのみ有効、`"false"` で無効、それ以外の値は拒否）。他アプリの AUD や Cookie 単独での認証は拒否します。
+- **Service Token の例外（MCP Server Portal 経由のみ）**: Service Token は原則拒否しますが、`mcp.example.com` の Portal からの上流アクセスに限り、Origin 専用 Service Token の JWT（`common_name === MCP_PORTAL_SERVICE_TOKEN_CLIENT_ID`、`email` なし）と `X-MCP-Portal-Token` ヘッダの `MCP_PORTAL_TOKEN` の両方が揃った場合に本人として受け付けます。この 2 つが同時に漏えいすると本人と同じ MCP 権限を持つため、両方を安全なパスワード管理ツールと Cloudflare の暗号化ストアで管理してください（詳細は [docs/mcp-portal-operations.md](docs/mcp-portal-operations.md)）。
+
+### デプロイ手順（Access 先設定が必須）
+
+本番デプロイは **必ず Cloudflare Access（Managed OAuth 含む）の保護を先に適用・確認してから** Worker をデプロイします。
+
+#### 1. D1 / R2 の作成（初回構築時のみ）
+
+```bash
+npx wrangler d1 create my-library-db
+npx wrangler r2 bucket create my-library-documents
+```
+
+表示された D1 の `database_id` を控えます。R2 の公開配信やカスタムドメインは有効にしません。既存の書庫を使う場合は、D1 と R2 を作り直さず、同じアカウントの既存リソースを指定してください。
+
+#### 2. Cloudflare Access（GitHub SSO・3 アプリ・MCP Managed OAuth）を先に適用
+
+1. GitHub の **Settings → Developer settings → OAuth Apps → New OAuth App** で OAuth App を作成します。
+   - **Homepage URL**: `https://<team-domain>`（例: `https://<team>.cloudflareaccess.com`）
+   - **Authorization callback URL**: `https://<team-domain>/cdn-cgi/access/callback`
+2. Cloudflare Dashboard の **Zero Trust → Integrations → Identity providers → Add new → GitHub** に Client ID / Client secret を登録し、**Test** でログイン成功および返却されるメールアドレスが `OWNER_EMAIL` と一致することを確認します。
+3. 初回だけ設定ファイルを作ります。既存の設定があればそのファイルを使い、`workers` がない場合はひな形からこの項目を追加してください。
+
+```bash
+cp -n config/access.example.json config/access.local.json
+chmod 600 config/access.local.json
+```
+
+4. `accountId`、`teamDomain`（例 `team.cloudflareaccess.com`）、`ownerEmail`、`adminHost`（管理用の独自ドメイン）を入力します。`viewerHost` と `mcpHost` は `REPLACE_SUBDOMAIN` だけを同一アカウントのサブドメインに置き換えます。`workers.databaseId` に手順 1 の ID を設定し、3 つの AUD は次の出力を待ちます。Portal 用の 2 項目は初回は空欄のままにします。
+5. 変更予定のアカウント・ホスト・ポリシーを確認したうえで適用します。これらは Cloudflare に接続する操作です。
+
+```bash
+npm run access:apply -- --dry-run
+# 内容を確認してから適用
+npm run access:apply
+```
+
+- 実際に適用したときの `summary` から `adminOwnerAud`・`viewerOwnerAud`・`mcpOwnerAud` の 3 つを、設定ファイルの `workers` 内の同名項目へ転記します。
+- Cloudflare Dashboard（Zero Trust → Access controls → Applications → `My Library MCP (Owner Managed OAuth)` → Advanced settings）で **Managed OAuth が有効** であることを確認します。
+- `apply-access.mjs` は DCR（`dynamic_client_registration.enabled = true`）と localhost / 127.0.0.1 のリダイレクト URI を常に許可します。Web クライアント（claude.ai / ChatGPT など）のリダイレクト URI は `mcpOAuthAllowedRedirectUris` で指定します（未指定時は既存設定を維持）。
+- `sessionDuration`（既定 `336h` = 2 週間）は Admin・Viewer・MCP の Access セッションと、MCP の Managed OAuth の grant session（リフレッシュトークンの有効期限, `oauth_configuration.grant.session_duration`）に共通で適用されます。AI クライアントはこの期間内ならブラウザでの再認証なしにトークンを更新し、更新のたびに Access ポリシー（本人メール＋GitHub SSO）が再評価されます。アクセストークンの有効期限（`grant.access_token_lifetime`, Cloudflare 既定 15 分）は既存設定を維持します。
+- IdP の一覧権限がない最小権限トークンで再適用する場合や、アカウントに GitHub IdP が複数ある場合は、対象の GitHub IdP ID を `githubIdpId` に明記します。
+
+#### 3. 設定を生成して本番 D1 にマイグレーションを適用
+
+```bash
+npm run configure:workers
+```
+
+`configure:workers` は手元で設定ファイルを生成するだけで、Cloudflare への変更は行いません。3 ホストすべてについて、Access の保護対象と配信先が一致し、許可した本人以外のアクセスが拒否されることを確認します。対象のアカウントと D1 の ID を確認してから次を実行します。
+
+```bash
+npx wrangler d1 migrations apply my-library-db --remote --config src/workers/admin/wrangler.production.jsonc
+```
+
+`migrations/` の未適用ファイル（`0001`〜`0006`）が既存データを保持したまま適用されます。`0004` はゴミ箱用の `deleted_at` 列を追加します（既存資料はすべて通常の資料のまま）。3 Worker とも `deleted_at` 列を参照するため、**`0004` の適用は各 Worker のデプロイより先に**行ってください（列の追加だけなので、適用後も旧版の Worker はそのまま動きます）。Admin Worker のデプロイで日次 Cron Trigger（毎日 03:17 JST）も登録されます。`0003` で追加された検索正規化キー（`search_meta`）の既存資料分は、マイグレーション後の検索時に Worker が自動補完します（1 リクエスト最大 200 件、残りは次回以降で補完）。`0005` は補完待ちの資料だけを載せる部分インデックスを追加し、補完が済んだ後の検索でこの確認が資料全体を走査しないようにします。
+
+`0006` はゴミ箱の状態・更新日時・作成日時・プロジェクト ID の複合インデックスを追加します。最新の資料を指定件数だけ取り出すときの並べ替えを省き、プロジェクト別の件数と最終更新日時の集計にも使います。`0005` と `0006` はインデックスの追加のみで、適用とデプロイの順序は問いません。
+
+#### 4. 各 Worker をデプロイ
+
+各コマンドは実行時に設定を再生成します。設定を変更したら Access と配信先を再確認してください。パッケージの作成だけを試すときは、`npm run deploy:admin -- --dry-run` のように `-- --dry-run` を付けます。
+
+```bash
+npm run deploy:admin
+npm run deploy:viewer
+npm run deploy:mcp
+```
+
+#### 5. 本番の非公開性・OAuth Discovery・R2 非公開性を検証
+
+```bash
+npm run verify:prod -- \
+  --admin "https://library.example.com" \
+  --viewer "https://my-library-view.<subdomain>.workers.dev" \
+  --mcp "https://my-library-mcp.<subdomain>.workers.dev" \
+  --check-r2 --account-id "<account-id>"
+```
+
+[確認項目](docs/verification-checklist.md) に沿って、本人のログインと資料の登録・閲覧も確認します。AI クライアント用に Portal を追加する場合は [初回セットアップ](docs/mcp-portal-operations.md#初回セットアップ) に進んでください。
+
+</details>
+
+<details>
+<summary><strong>バックアップと復旧</strong>　D1 と R2 の保存・復元手順</summary>
+
+## バックアップと復旧
+
+通常の資料に保持期限はありません。自動で消えるのは、ゴミ箱に移してから 30 日が経過した資料だけです（Admin Worker の日次 Cron Trigger）。定期的な手動バックアップ・復旧は以下の手順で行えます。
+
+### バックアップ
+
+```bash
+npm run backup
+# → backups/<YYYYMMDD-HHMMSS>/
+#     my-library-db.sql   D1 全体の SQL エクスポート
+#     r2-objects/docs/…   エクスポートした SQL の documents.r2_key が参照する R2 上の HTML 本体
+#     manifest.json       取得した資料 ID・R2 キー・SHA-256 の一覧
+```
+
+- 取得する R2 キーはエクスポートした SQL から決め、各 HTML を `content_sha256` と照合します。バックアップ中に資料が更新されて照合できない資料があれば失敗として終了するので、再実行してください。
+
+- Wrangler のログイン（または `CLOUDFLARE_API_TOKEN`）を使い、Cloudflare 上のデータは一切変更しません。
+- 出力ディレクトリは所有者のみアクセス可能（`0700`・子プロセスも `umask 077`）で作成されます。`--out <dir>` / `--database <name>` / `--bucket <name>` で出力先・対象を変更できます。
+
+> **注意**: バックアップには個人資料が含まれます。`backups/` は `.gitignore` 済みですが、暗号化ストレージ等で安全に保管してください。
+
+### 復旧
+
+対象アカウントを確認し、`npm run configure:workers` で復旧先の設定を生成します。
+
+1. **R2 を先に復元**（D1 の `r2_key` が参照するオブジェクトを戻す）:
+   ```bash
+   cd "backups/<YYYYMMDD-HHMMSS>/r2-objects"
+   find docs -type f | while read -r key; do
+     npx wrangler r2 object put "my-library-documents/$key" --remote --file "$key" \
+       --content-type "text/html; charset=utf-8" --config ../../../src/workers/admin/wrangler.production.jsonc
+   done
+   cd -
+   ```
+2. **D1 を復元**:
+   ```bash
+   npx wrangler d1 execute my-library-db --remote \
+     --file "backups/<YYYYMMDD-HHMMSS>/my-library-db.sql" \
+     --config src/workers/admin/wrangler.production.jsonc
+   ```
+3. **Access 保護・Worker 疎通を再確認**:
+   ```bash
+   npm run verify:prod -- \
+     --admin "https://library.example.com" \
+     --viewer "https://my-library-view.<subdomain>.workers.dev" \
+     --mcp "https://my-library-mcp.<subdomain>.workers.dev" \
+     --check-r2 --account-id "<account-id>"
+   ```
+
+</details>
+
+<details>
+<summary><strong>トラブルシューティング</strong>　接続エラーや資料が動かないときの確認事項</summary>
+
+## トラブルシューティング
+
+| 症状 | 主な原因と対処 |
+| --- | --- |
+| ChatGPT / Claude で OAuth 開始時に `invalid_target` や `invalid meta` が出る | Portal 用 Access アプリ（`type: mcp_portal`）で Managed OAuth と DCR が有効か確認します。`npm run portal:apply -- --config config/mcp-portal.local.json --dry-run` の後に適用し、`npm run verify:prod -- ... --portal https://mcp.example.com` で `https://mcp.example.com/.well-known/oauth-protected-resource/mcp` が 200 を返すことを確認してください。`invalid_target` は認可リクエストに `resource` が付いていない場合にも返ります。 |
+| AI クライアントの登録で `redirect_uri is not allowed by the account configuration` になる、または自動登録できない | そのクライアントのリダイレクト URI が Portal の許可リストにありません。`config/mcp-portal.local.json` の `portalOAuthAllowedRedirectUris` に追加して `portal:apply` を実行します。このスクリプトは許可リストを設定ファイルの内容で置き換えるため、ダッシュボードで追加した URI も設定ファイルに書いてください。Cloudflare は登録要求に許可外の URI が 1 つでもあると全体を拒否します。 |
+| Codex / Claude Code / Antigravity から Portal への接続が `401` / `403` になる | クライアント専用の Service Token が設定されていない、別クライアントのトークンを使っている、またはトークンが無効化・期限切れになっています。パスワード管理ツールの値と各設定ファイルのヘッダを確認してください。Origin 専用 Service Token をクライアントに使うと拒否されます。 |
+| 認証は通るがツール呼び出しで `401` / `403` が返る | Portal 経由の場合は、`portal:apply` の出力で `sync` が `status: ready` か、`MCP_PORTAL_TOKEN`（Workers Secret と Portal の上流認証情報）と Origin 専用 Service Token が一致しているか確認します（更新手順は [docs/mcp-portal-operations.md](docs/mcp-portal-operations.md) の 5-3 節）。直結の場合は、`src/workers/mcp/wrangler.production.jsonc` の `MCP_ACCESS_AUD` が `apply-access.mjs` 出力の `mcpOwnerAud` と一致しているか、`OWNER_EMAIL` が GitHub アカウントのプライマリ（確認済み）メールアドレスと完全一致しているか確認してください。 |
+| `publish_html` で `payload_too_large`（413）になる | MCP の HTML 上限は既定 5 MiB（HTTP JSON 6 MiB）です。埋め込み画像の解像度や数を下げるか、必要に応じて `wrangler.jsonc` の `MAX_MCP_HTML_BYTES` を調整してください。 |
+| `get_document` で `document_too_large` になる | 既定の 1 回取得上限は 200,000 文字です。エラー応答内の `chunk_example` に従い `offset` と `max_chars` を指定して分割取得するか、返却された閲覧 URL から直接確認してください。 |
+| グラフや試算が動かない | 通信（`fetch` 等）・WebRTC・`eval`・難読化・`<iframe>` などを使う資料はスクリプトを止めて開きます。右上に稲妻アイコン（「この資料を信頼して操作を有効にする」）が出ていれば、信頼できる資料の場合のみタップしてください（その表示中のみ有効、再読み込みで再確認）。外部通信・外部画像・入れ子フレーム・WebRTC はどの場合も使えないため、それらに依存する資料は動きません。 |
+| 自動実行で問題が起きた | `npx wrangler rollback --config src/workers/viewer/wrangler.production.jsonc` で閲覧用 Worker を直前の版へ戻せます（`npx wrangler deployments list --config src/workers/viewer/wrangler.production.jsonc` で版を確認）。 |
+| `429 Rate limit exceeded` が返る | Workers Rate Limiting（全体 60 req/60s・書き込み 20 req/60s）に達しています。1 分ほど待って再試行してください。 |
+| ローカル開発で `Missing Host header` や `403` になる | `createMcpHandler` の DNS リバインディング保護が `Host` / `Origin` を検証しています。`http://127.0.0.1:8789/mcp` または `http://localhost:8789/mcp` を使用してください。 |
+
+</details>
+
+<details>
+<summary><strong>想定費用・無料枠の制約</strong>　Cloudflare のサービス別の目安</summary>
+
+## 想定費用・無料枠の制約
+
+サンプルをローカルで試すだけなら Cloudflare へのデプロイは不要です。本番の費用は契約プラン、保存量、閲覧・検索回数などで変わります。独自ドメインの取得・更新費用も確認してください。
+
+- [Workers](https://developers.cloudflare.com/workers/platform/pricing/) では 3 つの Worker のリクエストと CPU 使用量、日次のゴミ箱処理が対象です。
+- [R2](https://developers.cloudflare.com/r2/pricing/) には HTML 本体を保存します。ゴミ箱内の資料も完全削除まで容量を使います。
+- [D1](https://developers.cloudflare.com/d1/platform/pricing/) では、保存量に加えて本文検索などで読み取る行数や書き込み行数を確認します。
+
+</details>
+
+## 関連ドキュメント・ライセンス
+
+- [AGENTS.md](AGENTS.md) — コーディングエージェント向けの開発ガイド・セキュリティ不変条件
+- [docs/requirements.md](docs/requirements.md) — 企画書・スコープ定義
+- [docs/software-requirements.md](docs/software-requirements.md) — ソフトウェア要件・受け入れ条件
+- [docs/software-stack.md](docs/software-stack.md) — 技術構成・隔離設計
+- [docs/mcp-portal-operations.md](docs/mcp-portal-operations.md) — Cloudflare MCP Server Portal（`mcp.example.com`）の運用・クライアント接続・新規 MCP 追加・認証情報ローテーション手順
+- [docs/verification-checklist.md](docs/verification-checklist.md) — ローカルと本番の確認項目
+
+### ライセンス
+
+[HTML共有くん](https://github.com/minorun365/html-share)（Apache License 2.0）の UI・light テーマ・モバイル対応を再利用しています。
+
+Apache License 2.0（[LICENSE](LICENSE) および [NOTICE](NOTICE) を参照してください）。

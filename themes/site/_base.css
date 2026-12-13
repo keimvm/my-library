@@ -1,0 +1,42 @@
+/* ── Site theme: shared rules ───────────────────────────────────────────────
+   Derived from HTML共有くん (https://github.com/minorun365/html-share), Apache License 2.0.
+   Copyright 2026 Minoru Onda
+   Modified for My Library (2026): reduced to the console's own surfaces and controls;
+   project names in the list use the regular weight so document titles stand out.
+   The build appends light.css + dark.css + this file to web/index.html.
+   The navigation uses underlined filters above a single column of project lists. */
+
+html, body { background: var(--t-base); }
+.topbar {
+  background: var(--t-bar);
+  color: var(--t-title);
+  box-shadow: inset 0 -1px 0 var(--t-bar-line);
+}
+.brand, .tname { font-family: var(--t-head); font-weight: var(--t-head-weight); color: var(--t-title); }
+.tname-btn { font-weight: 400; color: var(--sub); }
+.brand:hover, .tb-btn:hover, .search:hover { background: var(--t-hover); }
+body.searching .search { background: var(--t-surface-solid); border-color: var(--t-line); }
+#q::placeholder { color: var(--mut); }
+#upload-open { background: var(--t-title); color: var(--t-base); }
+#upload-open:hover { opacity: .85; }
+
+.chip { color: var(--sub); }
+.chip:hover, .chip.on { color: var(--t-title); }
+.chip.on { border-color: var(--t-dot); }
+.chip .n { background: var(--t-chip-bg); color: var(--sub); }
+.chip.on .n { background: var(--t-focus); color: var(--t-title); }
+@media (max-width: 28rem) {
+  .chip .n, .chip.on .n { background: transparent; color: var(--mut); }
+  .chip.on .n { color: var(--t-title); }
+}
+
+.theme {
+  background: var(--t-surface); border-radius: var(--t-r);
+  box-shadow: var(--t-surface-shadow);
+}
+.th, .row-wrap + .row-wrap { border-color: var(--t-row-line); }
+@media (hover: hover) {
+  .row-wrap:hover, .more:hover { background: var(--t-hover); }
+}
+.more { color: var(--t-link); }
+.row .dot.on { background: var(--t-dot); }

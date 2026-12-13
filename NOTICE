@@ -1,0 +1,17 @@
+My Library
+Derived from HTML共有くん (https://github.com/minorun365/html-share)
+
+--- Original NOTICE from HTML共有くん ---
+HTML共有くん
+Copyright 2026 Minoru Onda
+
+This product includes software developed by third parties. Their licenses are
+available through the package manager metadata and installed package files.
+
+--- Modifications in My Library ---
+This derivative work replaces the AWS backend (S3, CloudFront, Cognito,
+DynamoDB, Lambda, CDK) with Cloudflare Workers, R2, D1, and Cloudflare Access,
+adapts the console dashboard UI for personal private document
+management, and retains the light theme and mobile viewing helpers from
+HTML共有くん under the Apache License, Version 2.0.
+Each modified upstream file carries a prominent modification notice at the top.

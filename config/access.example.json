@@ -1,0 +1,26 @@
+{
+  "$comment": "Copy to config/access.local.json (gitignored) and fill in your values. Never commit secrets.",
+  "accountId": "REPLACE_WITH_CLOUDFLARE_ACCOUNT_ID",
+  "teamDomain": "REPLACE_TEAM.cloudflareaccess.com",
+  "ownerEmail": "REPLACE_OWNER_EMAIL",
+  "adminHost": "library.REPLACE_WITH_YOUR_DOMAIN",
+  "viewerHost": "my-library-view.REPLACE_SUBDOMAIN.workers.dev",
+  "mcpHost": "my-library-mcp.REPLACE_SUBDOMAIN.workers.dev",
+  "workers": {
+    "databaseId": "REPLACE_D1_DATABASE_ID",
+    "adminOwnerAud": "REPLACE_ADMIN_ACCESS_AUD",
+    "viewerOwnerAud": "REPLACE_VIEWER_ACCESS_AUD",
+    "mcpOwnerAud": "REPLACE_MCP_ACCESS_AUD",
+    "mcpPortalServiceTokenClientId": ""
+  },
+  "sessionDuration": "336h",
+  "githubIdpId": "",
+  "mcpOriginPortalServiceTokenId": "",
+  "mcpAllowDirectOwnerOAuth": true,
+  "mcpOAuthAllowedRedirectUris": [
+    "https://claude.ai/api/mcp/auth_callback",
+    "https://chatgpt.com/connector_platform_oauth_redirect",
+    "https://chatgpt.com/connector/oauth/*",
+    "https://antigravity.google/oauth-callback"
+  ]
+}

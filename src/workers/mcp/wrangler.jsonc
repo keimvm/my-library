@@ -1,0 +1,100 @@
+{
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "my-library-mcp",
+  "main": "./index.ts",
+  "compatibility_date": "2026-06-11",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "my-library-db",
+      "database_id": "REPLACE_D1_DATABASE_ID",
+      "migrations_dir": "../../../migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "DOCUMENTS_BUCKET",
+      "bucket_name": "my-library-documents"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "MCP_RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
+    },
+    {
+      "name": "MCP_WRITE_RATE_LIMITER",
+      "namespace_id": "1002",
+      "simple": {
+        "limit": 20,
+        "period": 60
+      }
+    }
+  ],
+  "vars": {
+    "AUTH_MODE": "cloudflare-access",
+    "OWNER_EMAIL": "you@example.com",
+    "ADMIN_ORIGIN": "https://library.example.com",
+    "VIEWER_ORIGIN": "https://my-library-view.example.workers.dev",
+    "MCP_ORIGIN": "https://my-library-mcp.example.workers.dev",
+    "ACCESS_TEAM_DOMAIN": "REPLACE_TEAM.cloudflareaccess.com",
+    "MCP_ACCESS_AUD": "REPLACE_MCP_ACCESS_AUD",
+    "MCP_PORTAL_SERVICE_TOKEN_CLIENT_ID": "",
+    "MCP_ALLOW_DIRECT_OWNER_OAUTH": "true",
+    "MAX_MCP_HTML_BYTES": "5242880",
+    "MAX_MCP_GET_DOCUMENT_CHARS": "200000"
+  },
+  "env": {
+    "local": {
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "my-library-db",
+          "database_id": "00000000-0000-0000-0000-000000000001",
+          "migrations_dir": "../../../migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "DOCUMENTS_BUCKET",
+          "bucket_name": "my-library-documents"
+        }
+      ],
+      "ratelimits": [
+        {
+          "name": "MCP_RATE_LIMITER",
+          "namespace_id": "1001",
+          "simple": {
+            "limit": 600,
+            "period": 60
+          }
+        },
+        {
+          "name": "MCP_WRITE_RATE_LIMITER",
+          "namespace_id": "1002",
+          "simple": {
+            "limit": 300,
+            "period": 60
+          }
+        }
+      ],
+      "vars": {
+        "AUTH_MODE": "local-dev",
+        "OWNER_EMAIL": "owner@example.com",
+        "ADMIN_ORIGIN": "http://admin.localhost:8787",
+        "VIEWER_ORIGIN": "http://viewer.localhost:8788",
+        "MCP_ORIGIN": "http://127.0.0.1:8789",
+        "LOCAL_DEV_MCP_TOKEN": "local-dev-mcp-bearer-token",
+        "MAX_MCP_HTML_BYTES": "5242880",
+        "MAX_MCP_GET_DOCUMENT_CHARS": "200000"
+      }
+    }
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "$comment": "Copy to config/mcp-portal.local.json (gitignored) and fill in your values. Never commit secrets.",
+  "accountId": "REPLACE_WITH_CLOUDFLARE_ACCOUNT_ID",
+  "teamDomain": "REPLACE_TEAM.cloudflareaccess.com",
+  "ownerEmail": "REPLACE_OWNER_EMAIL",
+  "zoneName": "example.com",
+  "portal": {
+    "id": "personal",
+    "name": "My MCP Portal",
+    "hostname": "mcp.example.com",
+    "description": "Personal centralized MCP Server Portal",
+    "codeMode": "opt_in",
+    "secureWebGateway": false
+  },
+  "sessionDuration": "336h",
+  "githubIdpId": "",
+  "portalOAuthAllowedRedirectUris": [
+    "https://claude.ai/api/mcp/auth_callback",
+    "https://chatgpt.com/connector_platform_oauth_redirect",
+    "https://chatgpt.com/connector/oauth/*",
+    "https://antigravity.google/oauth-callback"
+  ],
+  "localAgentServiceTokens": [
+    {
+      "name": "mcp-portal-codex",
+      "duration": "8760h",
+      "tags": { "role": "local-mcp-agent", "client": "codex" }
+    },
+    {
+      "name": "mcp-portal-claude-code",
+      "duration": "8760h",
+      "tags": { "role": "local-mcp-agent", "client": "claude-code" }
+    },
+    {
+      "name": "mcp-portal-antigravity",
+      "duration": "8760h",
+      "tags": { "role": "local-mcp-agent", "client": "antigravity" }
+    }
+  ],
+  "servers": [
+    {
+      "id": "my-library",
+      "name": "My Library",
+      "hostname": "https://my-library-mcp.REPLACE_SUBDOMAIN.workers.dev/mcp",
+      "description": "Private HTML document library MCP server",
+      "authType": "bearer",
+      "originServiceTokenName": "mcp-portal-origin-my-library",
+      "originServiceTokenDuration": "8760h",
+      "originServiceTokenTags": { "role": "mcp-portal-origin", "server": "my-library" },
+      "originServiceTokenIdEnv": "MY_LIBRARY_ORIGIN_ST_CLIENT_ID",
+      "originServiceTokenSecretEnv": "MY_LIBRARY_ORIGIN_ST_CLIENT_SECRET",
+      "portalTokenHeader": "X-MCP-Portal-Token",
+      "portalTokenEnv": "MY_LIBRARY_MCP_PORTAL_TOKEN",
+      "onBehalf": false,
+      "defaultDisabled": false,
+      "secureWebGateway": false,
+      "allowedLocalAgentTokens": [
+        "mcp-portal-codex",
+        "mcp-portal-claude-code",
+        "mcp-portal-antigravity"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "name": "my-library",
+  "version": "0.1.0",
+  "description": "Personal private HTML document library on Cloudflare Workers, R2, D1, and Access (derived from HTML Share)",
+  "type": "module",
+  "private": true,
+  "license": "Apache-2.0",
+  "scripts": {
+    "build:assets": "node scripts/build-assets.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run build:assets && npm run typecheck",
+    "test:unit": "tsx --test test/unit/*.test.ts",
+    "test:e2e": "playwright test",
+    "test:mutations": "node scripts/check-invariant-mutations.mjs",
+    "check": "npm run build && npm run test:unit",
+    "test": "npm run check && npm run test:e2e",
+    "dev:migrate": "wrangler d1 migrations apply my-library-db --local --env local --config src/workers/admin/wrangler.jsonc --persist-to .wrangler/shared-state",
+    "dev:admin": "npm run build:assets && wrangler dev --env local --config src/workers/admin/wrangler.jsonc --persist-to .wrangler/shared-state --port 8787 --inspector-port 9231 --ip 127.0.0.1",
+    "dev:viewer": "npm run build:assets && wrangler dev --env local --config src/workers/viewer/wrangler.jsonc --persist-to .wrangler/shared-state --port 8788 --inspector-port 9232 --ip 127.0.0.1",
+    "dev:mcp": "wrangler dev --env local --config src/workers/mcp/wrangler.jsonc --persist-to .wrangler/shared-state --port 8789 --inspector-port 9233 --ip 127.0.0.1",
+    "configure:workers": "node scripts/configure-workers.mjs",
+    "access:apply": "node scripts/apply-access.mjs",
+    "portal:apply": "node scripts/apply-mcp-portal.mjs",
+    "verify:prod": "node scripts/check-production.mjs",
+    "backup": "npm run configure:workers && node scripts/backup.mjs",
+    "deploy:admin": "npm run configure:workers && npm run build:assets && wrangler deploy --config src/workers/admin/wrangler.production.jsonc",
+    "deploy:viewer": "npm run configure:workers && npm run build:assets && wrangler deploy --config src/workers/viewer/wrangler.production.jsonc",
+    "deploy:mcp": "npm run configure:workers && wrangler deploy --config src/workers/mcp/wrangler.production.jsonc"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261123.1",
+    "@playwright/test": "^1.52.0",
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "wrangler": "^4.168.0"
+  },
+  "engines": {
+    "node": "^22.18.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "agents": "^0.34.1",
+    "zod": "^4.6.7"
+  }
+}

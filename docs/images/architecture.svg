@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="536" viewBox="0 0 960 536" role="img" aria-labelledby="title desc" lang="ja">
+  <title id="title">My Library の本番構成</title>
+  <desc id="desc">Mac と iPhone は管理用と閲覧用の Worker へ、AI クライアントは MCP Server Portal を経由して MCP Worker へ接続。Cloudflare Access が各入口を保護し、3 つの Worker が D1 と非公開の R2 を共有する。</desc>
+  <style>
+    text { font: 600 22px system-ui, "Hiragino Sans", "Yu Gothic", sans-serif; fill: #2b211e; text-anchor: middle }
+    .detail { font-size: 18px; font-weight: 500; fill: #55473f }
+    .light { fill: #fffaf3 }
+    .line { fill: none; stroke: #806e60; stroke-width: 2.5; stroke-linejoin: round }
+    .icon { fill: none; stroke: #2b211e; stroke-width: 2.6; stroke-linejoin: round; stroke-linecap: round }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path fill="#806e60" d="M0 0 10 5 0 10Z"/>
+    </marker>
+  </defs>
+  <rect width="960" height="536" rx="20" fill="#faf7f0"/>
+
+  <g fill="#fff" stroke="#ded6c9" stroke-width="1.5">
+    <rect x="32" y="26" width="588" height="64" rx="14"/>
+    <rect x="648" y="26" width="280" height="64" rx="14"/>
+  </g>
+  <g class="icon">
+    <path d="M179 67V47h28v20m-32 1h36"/>
+    <rect x="216" y="48" width="12" height="22" rx="2"/>
+    <path d="M685 43q2 13 14 15-12 2-14 15-2-13-14-15 12-2 14-15ZM701 42v8m-4-4h8"/>
+  </g>
+  <text x="383" y="66">ブラウザー・iPhone PWA</text>
+  <text x="811" y="66">AI クライアント</text>
+
+  <g class="line" marker-end="url(#arrow)">
+    <path d="M172 91v77"/>
+    <path d="M480 91v77"/>
+    <path d="M788 91v77"/>
+  </g>
+  <rect x="665" y="110" width="246" height="36" rx="18" fill="#ffdfc6" stroke="#eeae84"/>
+  <text class="detail" x="788" y="134">MCP Server Portal</text>
+  <rect x="32" y="172" width="896" height="58" rx="12" fill="#30221d"/>
+  <g class="icon" style="stroke:#ff975f">
+    <rect x="346" y="198" width="20" height="16" rx="3"/>
+    <path d="M350 198v-4a6 6 0 0 1 12 0v4m-6 6v4"/>
+  </g>
+  <text x="501" y="209" class="light">Cloudflare Access</text>
+
+  <g class="line" marker-end="url(#arrow)">
+    <path d="M172 230v36"/>
+    <path d="M480 230v36"/>
+    <path d="M788 230v36"/>
+  </g>
+  <g fill="#ffe3cd" stroke="#efa878" stroke-width="1.5">
+    <rect x="32" y="270" width="280" height="100" rx="14"/>
+    <rect x="340" y="270" width="280" height="100" rx="14"/>
+    <rect x="648" y="270" width="280" height="100" rx="14"/>
+  </g>
+  <text x="172" y="313">Admin Worker</text>
+  <text x="480" y="313">Viewer Worker</text>
+  <text x="788" y="313">MCP Worker</text>
+  <text class="detail" x="172" y="344">アップロード・検索・整理</text>
+  <text class="detail" x="480" y="344">資料を隔離して表示</text>
+  <text class="detail" x="788" y="344">AI から登録・検索・更新</text>
+
+  <g class="line">
+    <path d="M172 371v26h616v-26m-308 0v26"/>
+    <path d="M249 397v27" marker-end="url(#arrow)"/>
+    <path d="M711 397v27" marker-end="url(#arrow)"/>
+  </g>
+  <g fill="#fff" stroke="#ded6c9" stroke-width="1.5">
+    <rect x="32" y="428" width="434" height="82" rx="14"/>
+    <rect x="494" y="428" width="434" height="82" rx="14"/>
+  </g>
+  <g class="icon">
+    <ellipse cx="78" cy="456" rx="15" ry="6"/>
+    <path d="M63 456v25a15 6 0 0 0 30 0v-25m-30 12a15 6 0 0 0 30 0"/>
+    <path d="M523 452h34l-4 34h-26Zm3 4a14 13 0 0 0 28 0"/>
+  </g>
+  <text x="264" y="464">D1</text>
+  <text x="726" y="464">R2（非公開）</text>
+  <text class="detail" x="264" y="493">資料情報・検索索引・既読状態</text>
+  <text class="detail" x="726" y="493">HTML ファイル本体</text>
+</svg>

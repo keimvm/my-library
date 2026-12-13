@@ -1,0 +1,55 @@
+{
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "my-library-view",
+  "main": "./index.ts",
+  "compatibility_date": "2026-04-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "my-library-db",
+      "database_id": "REPLACE_D1_DATABASE_ID",
+      "migrations_dir": "../../../migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "DOCUMENTS_BUCKET",
+      "bucket_name": "my-library-documents"
+    }
+  ],
+  "vars": {
+    "AUTH_MODE": "cloudflare-access",
+    "OWNER_EMAIL": "you@example.com",
+    "ADMIN_ORIGIN": "https://library.example.com",
+    "VIEWER_ORIGIN": "https://my-library-view.example.workers.dev",
+    "ACCESS_TEAM_DOMAIN": "REPLACE_TEAM.cloudflareaccess.com",
+    "OWNER_ACCESS_AUD": "REPLACE_VIEWER_ACCESS_AUD"
+  },
+  "env": {
+    "local": {
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "my-library-db",
+          "database_id": "00000000-0000-0000-0000-000000000001",
+          "migrations_dir": "../../../migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "DOCUMENTS_BUCKET",
+          "bucket_name": "my-library-documents"
+        }
+      ],
+      "vars": {
+        "AUTH_MODE": "local-dev",
+        "OWNER_EMAIL": "owner@example.com",
+        "ADMIN_ORIGIN": "http://admin.localhost:8787",
+        "VIEWER_ORIGIN": "http://viewer.localhost:8788",
+        "LOCAL_DEV_OWNER_TOKEN": "local-dev-owner-session-token"
+      }
+    }
+  }
+}

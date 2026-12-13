@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ハンドドリップの分量早見表</title>
+  <style>
+    body {
+      margin: 0;
+      background: #fff9ec;
+      color: #302018;
+      font: 16px/1.6 system-ui, sans-serif;
+    }
+    main { max-width: 30rem; margin: auto; padding: 4.5rem 6% 2rem; }
+    header { display: flex; align-items: center; justify-content: space-between; }
+    svg { width: 36%; }
+    small { font: bold .75rem monospace; letter-spacing: .14em; }
+    h1 { line-height: 1.35; font-size: clamp(1.25rem, 7vw, 2.4rem); margin: .6rem 0; }
+    .cups { display: flex; gap: .5rem; margin: 1.5rem 0; }
+    button {
+      flex: 1; padding: .6rem; background: transparent; color: inherit;
+      font: inherit; font-weight: bold; cursor: pointer;
+      border: 1px solid #bcae99; border-radius: 2rem;
+    }
+    button[aria-pressed="true"] { background: #302018; color: white; border-color: #302018; }
+    dl { display: flex; margin: 0; padding: 1.25rem 0; background: #ff8051; border-radius: 1rem; }
+    dl div { flex: 1; text-align: center; }
+    dl div + div { border-left: 1px solid #30201866; }
+    dt, h2 { font-size: 1rem; font-weight: bold; }
+    dd { margin: 0; font-weight: bold; }
+    strong { font: bold 2.75rem/1.25 Georgia, serif; }
+    h2 { margin: 1.6rem 0 .4rem; }
+    ol { margin: 0; padding-left: 1.6rem; }
+    li { padding: .4rem 0; }
+    li::marker { font-weight: bold; color: #aa431d; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <small>COFFEE NOTES</small>
+        <h1>ハンドドリップの<br>分量早見表</h1>
+      </div>
+      <svg viewBox="0 0 140 160" aria-hidden="true">
+        <circle cx="70" cy="81" r="69" fill="#ffdb7d"/>
+        <g stroke="#302018" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M99 86h12a15 15 0 0 1 0 30H99" fill="none"/>
+          <path d="M30 79h72l5 45q1 12-11 12H43q-12 0-11-12l5-35Z" fill="#fff9ec"/>
+          <path d="M35 105q16-6 34 0t36 0l2 19q1 12-11 12H43q-12 0-11-12Z" fill="#743b27"/>
+          <path d="M28 76h83M51 117h-8m8 8h-9" stroke="#fff9ec"/>
+          <path d="M98 25h12a12 12 0 0 1 0 24H94" fill="none"/>
+          <path d="M22 21h94L81 72H57Z" fill="#ff8051"/>
+          <path d="m47 33 14 24m8-24v24m22-24L77 57" stroke-width="3"/>
+          <path d="M27 72h84v7H27Z" fill="#302018"/>
+        </g>
+      </svg>
+    </header>
+    <div class="cups" role="group" aria-label="杯数">
+      <button value="1" aria-pressed="true">1 杯</button>
+      <button value="2" aria-pressed="false">2 杯</button>
+      <button value="3" aria-pressed="false">3 杯</button>
+    </div>
+    <dl aria-live="polite" aria-atomic="true">
+      <div><dt>コーヒー豆</dt><dd><strong id="beans">15</strong> g</dd></div>
+      <div><dt>注ぐお湯</dt><dd><strong id="water">240</strong> ml</dd></div>
+    </dl>
+    <h2>淹れ方のメモ</h2>
+    <ol>
+      <li>豆を中挽きにして、表面を平らにならす。</li>
+      <li>お湯を <b id="bloom">30</b> ml 注ぎ、30 秒蒸らす。</li>
+      <li>残りのお湯を 2 回に分けてゆっくり注ぐ。</li>
+    </ol>
+  </main>
+  <script>
+    const buttons = document.querySelectorAll('button');
+    for (const button of buttons) {
+      button.addEventListener('click', () => {
+        for (const option of buttons) option.setAttribute('aria-pressed', String(option === button));
+        const cups = Number(button.value);
+        document.getElementById('beans').textContent = 15 * cups;
+        document.getElementById('water').textContent = 240 * cups;
+        document.getElementById('bloom').textContent = 30 * cups;
+      });
+    }
+  </script>
+</body>
+</html>
