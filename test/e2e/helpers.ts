@@ -1,10 +1,11 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { escapeHtmlText } from '../../src/shared/html.js';
 import { firstSseJson, toolCall } from '../mcp.js';
+import { workerOrigins } from './origins.js';
 
-export const ADMIN_ORIGIN = 'http://admin.localhost:8787';
-export const VIEWER_ORIGIN = 'http://viewer.localhost:8788';
-export const MCP_ENDPOINT = 'http://127.0.0.1:8789/mcp';
+const { ADMIN_ORIGIN, VIEWER_ORIGIN, MCP_ORIGIN } = workerOrigins();
+export { ADMIN_ORIGIN, VIEWER_ORIGIN };
+export const MCP_ENDPOINT = `${MCP_ORIGIN}/mcp`;
 export const LOCAL_OWNER_TOKEN = 'local-dev-owner-session-token';
 export const TEST_SERVICE_ID = 'local-dev-ingest-client-id';
 export const TEST_SERVICE_SECRET = 'local-dev-ingest-client-secret';

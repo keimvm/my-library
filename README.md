@@ -4,7 +4,7 @@
 
 ChatGPT や Claude に作ってもらった比較表や旅程を、チャットから直接保存。Mac や iPhone で本文を検索でき、計算やグラフの切り替えもそのまま使えます。My Library は自分の Cloudflare 環境に設置し、本人だけが閲覧できる書庫です。
 
-[使い方](#使い方) · [AI 連携](#ai-から登録する) · [手元で試す](#ローカルで試す) · [構成図](#システム構成) · [運用](#設定と運用)
+[使い方](#使い方) · [AI 連携](#ai-から登録する) · [手元で試す](#ローカルで試す) · [構成図](#システム構成) · [開発とテスト](#ローカル開発とテスト) · [運用](#設定と運用)
 
 ![My Library のホームに並ぶ資料と、スマートフォン幅で開いたハンドドリップの分量早見表](docs/images/overview.png)
 
@@ -357,6 +357,20 @@ HTML の作成は AI クライアントが担当します。My Library が受け
 
 Node.js 22.18 以降の 22 系、または 24.11 以上で、初回は `npm ci` を実行します。E2E を実行する場合は `npx playwright install chromium webkit` でブラウザーを準備してください。
 
+### 変更箇所とテストの対応
+
+Worker は [db.ts](src/shared/db.ts) から資料を操作します。たとえば検索結果の抜粋を変えるときは、[document-queries.ts](src/shared/document-queries.ts) の `listDocuments` で本文の取得範囲を、[html.ts](src/shared/html.ts) の `buildSearchSnippet` で表示する文字列を確認します。
+
+| 変更したい箇所 | 主な実装 | 関連するテスト |
+| --- | --- | --- |
+| 登録・差し替え・部分編集 | [入力検証と置換](src/shared/document-input.ts)、[入力と応答の型](src/shared/types.ts)、[上限と保持期間](src/shared/document-limits.ts) | [入力と省略値](test/unit/document-input.test.ts)、[更新時の整合性](test/unit/db-consistency.test.ts) |
+| 検索・一覧・本文取得 | [照会と一覧用データの組み立て](src/shared/document-queries.ts)、[検索用の本文抽出](src/shared/html.ts) | [検索](test/unit/db-search.test.ts)、[一覧](test/unit/listing.test.ts) |
+| 既読・移動・ゴミ箱・R2 の回収 | [書き込み処理](src/shared/db.ts)、[管理 API と日次処理](src/workers/admin/index.ts) | [管理 API](test/unit/admin-api.test.ts)、[ゴミ箱](test/unit/db-trash.test.ts)、[削除と復元の競合](test/unit/trash-purge.test.ts) |
+| 管理画面・アップロード | [画面](web/index.html)、[操作](web/console.js)、[アセット生成](scripts/build-assets.mjs) | [一覧操作](test/e2e/console.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
+| 閲覧・資料の隔離 | [Viewer](src/workers/viewer/index.ts)、[本文の加工](src/shared/html.ts)、[CSP](src/shared/security.ts) | [閲覧](test/e2e/viewer.spec.ts)、[隔離](test/e2e/isolation.spec.ts) |
+| MCP | [HTTP と認証](src/workers/mcp/index.ts)、[ツール定義と入出力](src/workers/mcp/server.ts) | [ツールの仕様](test/unit/mcp.test.ts)、[登録から閲覧まで](test/e2e/mcp.spec.ts) |
+| 認証・構成 | [認証](src/shared/auth.ts)、[Worker 設定生成](scripts/configure-workers.mjs) | [アクセス制御](test/unit/auth-and-security.test.ts)、[設定生成](test/unit/configure-workers.test.ts) |
+
 ### 変更に応じた検証
 
 変更内容に合わせ、次のどちらか一つを実行します。
@@ -366,9 +380,19 @@ Node.js 22.18 以降の 22 系、または 24.11 以上で、初回は `npm ci` 
 | 通常のコード変更 | `npm run check` | アセット生成 → 型チェック → 単体テスト |
 | ブラウザーや Worker を通した確認が必要な変更（既読ボタンの送信処理、認証、Viewer の隔離など） | `npm test` | `check` → E2E（デスクトップ Chromium とモバイル設定の WebKit） |
 
-E2E はテスト専用の `.wrangler/e2e-state` を使い、ポート `8787`・`8788`・`8789` でローカルの3 Workerを起動します。手動で起動した `dev:*` は先に停止してください。
+E2E は実行ごとに空きポートと一時ディレクトリを確保し、3 つの Worker でテスト用の D1 と R2 を共有します。開発用の `dev:*` は起動したままにできます。同じ作業ツリーで E2E を並行実行する場合は、`--output=test-results/upload` など実行ごとに別の出力先を指定すると、失敗時のトレースも分けて保存できます。
 
-一つの工程を再実行するときは、型チェックに `npm run typecheck`、単体テストに `npm run test:unit`、E2E に `npm run test:e2e` を使います。これらは生成済みのアセットを使います。未生成の場合や `web/`・`themes/site/` の変更後に個別実行する場合は、先に `npm run build:assets` でアセットを生成してください。
+開発中はファイル名を指定して再実行できます。単体テストは `test/unit/`、E2E は `test/e2e/` からの相対パスです。どちらも先に画面のアセットを生成します。
+
+```bash
+npm run test:unit -- db-search.test.ts listing.test.ts
+npm run test:unit -- --test-name-pattern="a retry" document-input.test.ts
+npm run test:e2e -- upload.spec.ts --project=chromium-desktop
+```
+
+型だけを再確認するときは `npm run typecheck`、生成物がないときや画面の変更後は `npm run build` を使います。アセット生成時にブラウザー用 JavaScript の構文も検査します。
+
+不変条件の検出力は Git の作業ツリーで `npm run test:mutations` を実行して確認します。検査対象のソースを未コミットの変更も含めて一時ディレクトリに複製し、変異ごとに元のコピーからやり直します。
 
 ### ローカル 3 Worker の手動起動
 

@@ -5,5 +5,5 @@
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "types": ["node", "@cloudflare/workers-types"]
   },
-  "include": ["**/*.ts"]
+  "include": ["**/*.ts", "../playwright.config.ts"]
 }

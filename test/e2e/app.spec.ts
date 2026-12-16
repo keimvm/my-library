@@ -203,6 +203,7 @@ test.describe('Document lifecycle and downloads', () => {
       await expect(macPage.locator(`#tiles .row-wrap[data-doc-id="${reg1.document_id}"]`)).toHaveCount(0);
       await macPage.locator('.chip[data-filter="trash"]').click();
       await expect(trashRow).toBeVisible();
+      await expect(macPage.locator('.trash-note')).toContainText('削除から30日後');
       await expect(trashRow.locator('.purge-in')).toHaveText(/あと(30|29)日で完全削除/);
       await expect(trashRow.locator('button[data-action="restore"]')).toBeVisible();
 

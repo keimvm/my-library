@@ -6,6 +6,38 @@ import { ADMIN_ORIGIN, documentRow, sampleDocumentHtml, writeDocument } from './
 test.describe('HTML upload and replacement', () => {
   test.use(desktop);
 
+  test('the console and Admin API accept exactly 5 MiB and reject one byte more', async ({ ownerPage: page }) => {
+    const limit = 5 * 1024 * 1024;
+    const buffer = Buffer.alloc(limit + 1, ' ');
+    buffer.write('<p>本文</p>');
+    const url = `${ADMIN_ORIGIN}/api/owner/documents`;
+    const project = `容量確認-${Date.now().toString(36)}`;
+    await page.goto(`${ADMIN_ORIGIN}/`);
+    await page.locator('#upload-open').click();
+    await expect(page.locator('.dropzone-sub')).toContainText('5MB');
+    const file = page.locator('#upload-file-input');
+    await file.setInputFiles({ name: 'over.html', mimeType: 'text/html', buffer });
+    await expect(page.locator('#upload-modal-error')).toContainText('5MB');
+    await expect(page.locator('#upload-submit')).toBeDisabled();
+    const rejected = await page.request.post(url, {
+      headers: { 'x-my-library-client': 'console', origin: ADMIN_ORIGIN, 'sec-fetch-site': 'same-origin' },
+      data: { project, title: '超過', html: buffer.toString() },
+    });
+    expect(rejected.status()).toBe(413);
+
+    await file.setInputFiles({ name: 'limit.html', mimeType: 'text/html', buffer: buffer.subarray(0, limit) });
+    await expect(page.locator('#upload-file-meta')).toHaveText('limit.html');
+    await expect(page.locator('#upload-modal-error')).toBeEmpty();
+    const select = page.locator('#upload-project-select');
+    if (await select.isVisible()) await select.selectOption({ label: '＋ 新しいプロジェクト' });
+    await page.locator('#upload-project-new').fill(project);
+    const saved = page.waitForResponse((res) => res.url() === url && res.request().method() === 'POST');
+    await page.locator('#upload-submit').click();
+    const response = await saved;
+    expect(response.status()).toBe(201);
+    expect((await response.json()).document.sizeBytes).toBe(limit);
+  });
+
   test('uploads a new HTML file and replaces an existing document body from the Admin Console', async ({ ownerPage: page }) => {
     const suffix = Date.now().toString(36);
     const project = `直接アップロード-${suffix}`;

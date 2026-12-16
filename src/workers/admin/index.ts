@@ -6,8 +6,6 @@ import {
   HttpError,
   listDocuments,
   listTrashedDocuments,
-  MAX_ADMIN_HTML_BYTES,
-  MAX_ADMIN_JSON_BODY_BYTES,
   moveDocumentProject,
   patchDocumentState,
   purgeExpiredTrash,
@@ -16,6 +14,7 @@ import {
   trashDocument,
   updateDocument,
 } from '../../shared/db.js';
+import { MAX_ADMIN_HTML_BYTES, MAX_ADMIN_JSON_BODY_BYTES } from '../../shared/document-limits.js';
 import { base64ToBytes, sha256Hex } from '../../shared/html.js';
 import {
   ADMIN_CSP,
@@ -112,11 +111,6 @@ function optionalTags(body: Record<string, unknown>): string[] | undefined {
   return raw as string[];
 }
 
-/** Drops keys whose value is undefined so absent fields stay absent in payloads. */
-function definedOnly<T extends object>(value: T): T {
-  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T;
-}
-
 function parseStatePatch(body: Record<string, unknown>): DocumentStatePatch {
   const patch: DocumentStatePatch = {};
   for (const key of ['isRead', 'isFavorite'] as const) {
@@ -139,32 +133,32 @@ function parseStatePatch(body: Record<string, unknown>): DocumentStatePatch {
 }
 
 function parseMovePayload(body: Record<string, unknown>): MoveDocumentPayload {
-  return definedOnly({
+  return {
     projectId: optionalString(body, 'projectId', 'projectId '),
     projectName: optionalString(body, 'projectName', 'projectName '),
-  });
+  };
 }
 
 function parseCreateDocumentPayload(body: Record<string, unknown>): CreateDocumentPayload {
-  return definedOnly({
+  return {
     title: requiredString(body, 'title', 'タイトル'),
     project: requiredString(body, 'project', 'プロジェクト名'),
     html: requiredString(body, 'html', 'HTML本文'),
     summary: optionalString(body, 'summary', '概要'),
     tags: optionalTags(body),
     source: 'console',
-  });
+  };
 }
 
 function parseReplaceContentPayload(body: Record<string, unknown>): UpdateDocumentPayload {
-  return definedOnly({
+  return {
     html: requiredString(body, 'html', 'HTML本文'),
     expectedVersion: optionalExpectedVersion(body),
     title: optionalString(body, 'title', 'タイトル'),
     project: optionalString(body, 'project', 'プロジェクト名'),
     summary: optionalString(body, 'summary', '概要'),
     tags: optionalTags(body),
-  });
+  };
 }
 
 const DOCUMENT_ROUTE = /^\/api\/owner\/documents\/([a-z0-9_-]{6,64})(?:\/(content|state|move|trash|restore))?$/i;

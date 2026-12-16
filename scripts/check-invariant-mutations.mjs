@@ -1,38 +1,36 @@
 #!/usr/bin/env node
-/**
- * Proves that the repository and trash purge checks catch what they claim to: breaks each invariant on
- * purpose, runs the matching checks, and expects them to fail. Restores the tree via git after
- * every mutation, so run it on a clean working tree (untracked files are fine).
- *
- * Usage: npm run test:mutations   (after npm run build:assets)
- * Add a mutation here whenever you add or change an invariant check.
- */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const git = (...args) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8' });
+const gitDir = git('rev-parse', '--absolute-git-dir').trim();
 const TEST = 'test/unit/repo-invariants.test.ts';
 const PURGE_TEST = 'test/unit/trash-purge.test.ts';
-const migrationCount = readdirSync(path.join(ROOT, 'migrations')).filter(name => name.endsWith('.sql')).length;
+const migrationCount = readdirSync(path.join(REPO, 'migrations')).filter((name) => name.endsWith('.sql')).length;
 const migrationNumber = (offset) => String(migrationCount + offset).padStart(4, '0');
 
-const replace = (rel, from, to) => () => {
-  const file = path.join(ROOT, rel);
+const replace = (rel, from, to) => (root) => {
+  const file = path.join(root, rel);
   const text = readFileSync(file, 'utf8');
   if (!text.includes(from)) throw new Error(`${rel}: mutation anchor not found: ${from}`);
   writeFileSync(file, text.replace(from, to));
 };
 
-const create = (rel, text) => () => {
-  const file = path.join(ROOT, rel);
+const create = (rel, text) => (root) => {
+  const file = path.join(root, rel);
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, text);
 };
 
-const addDependency = () => {
-  const file = path.join(ROOT, 'package.json');
+const addDependency = (root) => {
+  const file = path.join(root, 'package.json');
   const pkg = JSON.parse(readFileSync(file, 'utf8'));
   pkg.dependencies.hono = '^4.0.0';
   writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
@@ -81,41 +79,70 @@ const MUTATIONS = [
       "await db.prepare('DELETE FROM r2_cleanup_queue').run();\n    await bucket.delete(keys);")],
 ];
 
-const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' });
-const runChecks = (pattern) => {
+function snapshot(root) {
+  const files = git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
+    '.gitignore', 'LICENSE', 'NOTICE', 'package.json', 'tsconfig.json',
+    'migrations', 'scripts', 'src', 'test/unit', 'themes', 'web');
+  for (const rel of files.split('\0')) {
+    if (!rel || /^(?:\.env|\.dev\.vars|wrangler\.production\.jsonc)/.test(path.basename(rel))) continue;
+    const source = path.join(REPO, rel);
+    const stat = lstatSync(source, { throwIfNoEntry: false });
+    if (!stat) continue; // Unstaged deletion.
+    if (!stat.isFile()) throw new Error(`Expected a regular file: ${rel}`);
+    const target = path.join(root, rel);
+    mkdirSync(path.dirname(target), { recursive: true });
+    copyFileSync(source, target);
+  }
+  execFileSync(process.execPath, ['scripts/build-assets.mjs'], { cwd: root, stdio: 'inherit' });
+}
+
+function runChecks(cwd, pattern) {
   const targets = pattern
     ? ['--test-name-pattern', pattern, pattern === 'trash-purge' ? PURGE_TEST : TEST]
     : [TEST, PURGE_TEST];
-  return spawnSync('npx', ['tsx', '--test', ...targets], { cwd: ROOT, encoding: 'utf8' });
-};
-const restore = () => {
-  git('checkout', '--', '.');
-  git('clean', '-fdq', '--', 'src', 'migrations', 'web', 'themes');
-};
-
-if (git('status', '--porcelain', '--untracked-files=no').trim()) {
-  console.error('The working tree has uncommitted changes to tracked files; commit or stash them first.');
-  process.exit(1);
-}
-if (runChecks().status !== 0) {
-  console.error('The invariant checks already fail without any mutation; fix them first.');
-  process.exit(1);
+  const result = spawnSync(process.execPath, ['--import', 'tsx', '--test', '--test-reporter=spec', ...targets], {
+    cwd, encoding: 'utf8',
+    // INV-02 checks the real index for tracked secrets, even in the temporary copy.
+    env: { ...process.env, GIT_DIR: gitDir, GIT_WORK_TREE: cwd },
+  });
+  if (result.error) throw result.error;
+  if (result.signal) throw new Error(`Tests terminated by ${result.signal}`);
+  return result;
 }
 
-let missed = 0;
-for (const [id, invariant, label, apply] of MUTATIONS) {
-  try {
-    apply();
-    const result = runChecks(invariant);
-    const caught = invariant === 'trash-purge'
-      ? result.status === 1 && result.stdout.includes('自動削除の反例') && result.stdout.includes('ERR_ASSERTION')
-      : result.status !== 0;
-    const failed = result.stdout.split('\n').find((line) => line.trimStart().startsWith(`✖ ${invariant}`))?.trim() ?? '';
-    console.log(`${id} ${invariant} ${caught ? 'CAUGHT' : 'MISSED'}  ${label}  ${failed}`);
-    if (!caught) missed += 1;
-  } finally {
-    restore();
+function main(dir) {
+  symlinkSync(path.join(REPO, 'node_modules'), path.join(dir, 'node_modules'), 'junction');
+  const baseline = path.join(dir, 'baseline');
+  snapshot(baseline);
+  const initial = runChecks(baseline);
+  if (initial.status !== 0) {
+    console.error(initial.stdout, initial.stderr);
+    throw new Error('The invariant checks already fail without any mutation.');
   }
+
+  let missed = 0;
+  for (const [id, invariant, label, apply] of MUTATIONS) {
+    const copy = path.join(dir, id);
+    cpSync(baseline, copy, { recursive: true });
+    apply(copy);
+    const result = runChecks(copy, invariant);
+    const failed = stripVTControlCharacters(result.stdout).split('\n')
+      .find((line) => line.trimStart().startsWith(`✖ ${invariant} `));
+    const caught = result.status === 1 && failed &&
+      (invariant !== 'trash-purge' || (result.stdout.includes('自動削除の反例') && result.stdout.includes('ERR_ASSERTION')));
+    console.log(`${id} ${invariant} ${caught ? 'CAUGHT' : 'MISSED'}  ${label}  ${failed?.trim() ?? ''}`);
+    if (!caught) {
+      console.error(result.stdout, result.stderr);
+      missed += 1;
+    }
+  }
+  console.log(`${MUTATIONS.length - missed}/${MUTATIONS.length} mutations caught`);
+  if (missed) process.exitCode = 1;
 }
-console.log(`${MUTATIONS.length - missed}/${MUTATIONS.length} mutations caught`);
-process.exit(missed ? 1 : 0);
+
+const dir = mkdtempSync(path.join(tmpdir(), 'my-library-mutations-'));
+try {
+  main(dir);
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

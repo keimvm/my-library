@@ -4,6 +4,7 @@
  * Licensed under the Apache License, Version 2.0.
  *
  * Modifications for My Library (2026):
+ * - Use the same upload limit and trash retention period as the Workers.
  * - Render the home timeline in batches by document update date, with links to projects
  *   and a separate project view ordered by name.
  * - Show a matching search excerpt in place of the document summary.
@@ -110,6 +111,7 @@
   const menuDismiss = $('menu-dismiss');
   const toastEl = $('toast');
 
+  const { uploadLimitMb, trashRetentionDays } = document.documentElement.dataset;
   const OWNER_HEADER = { 'x-my-library-client': 'console' };
   const PROJECT_PREVIEW = 5;
   const TIMELINE_BATCH = 50;
@@ -134,7 +136,7 @@
     all: '資料はまだ登録されていません。AIクライアント（MCP）または右上のアップロードボタンからHTML資料を登録してください。',
     unread: '未読の資料はありません',
     favorite: 'お気に入りの資料はありません',
-    trash: 'ゴミ箱は空です。削除した資料はここに30日間保管され、その後自動で完全に削除されます。',
+    trash: `ゴミ箱は空です。削除した資料はここに${trashRetentionDays}日間保管され、その後自動で完全に削除されます。`,
   };
 
   function loadSavedFilter() {
@@ -786,7 +788,7 @@
   function renderTrash(docs) {
     const note = document.createElement('p');
     note.className = 'trash-note';
-    note.textContent = '削除から30日後に自動で完全に削除されます。タップで中身をプレビューできます。';
+    note.textContent = `削除から${trashRetentionDays}日後に自動で完全に削除されます。タップで中身をプレビューできます。`;
     // Trashed rows open a read-only preview and offer restore / permanent deletion instead of states and tags.
     const body = createSectionBody();
     const card = createCard();
@@ -946,7 +948,7 @@
   }
 
   // ── Upload / Replace HTML file modal ──
-  const MAX_UPLOAD_HTML_BYTES = 5 * 1024 * 1024;
+  const MAX_UPLOAD_HTML_BYTES = Number(uploadLimitMb) * 1024 * 1024;
   const uploadBackdrop = $('upload-modal-backdrop');
   const uploadModalTitle = $('upload-modal-title');
   const uploadModalDesc = $('upload-modal-desc');
@@ -1049,7 +1051,7 @@
     uploadHtmlText = '';
     resetUploadIdempotencyKey();
     updateUploadSubmitState();
-    const tooLarge = 'HTMLファイルのサイズ上限（5MB）を超えています';
+    const tooLarge = `HTMLファイルのサイズ上限（${uploadLimitMb}MB）を超えています`;
     if (file.size === 0) return rejectSelectedFile('選択されたファイルが空です');
     if (file.size > MAX_UPLOAD_HTML_BYTES) return rejectSelectedFile(tooLarge);
     let bytes;

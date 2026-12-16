@@ -33,8 +33,8 @@ D1 バッチは原子的で、R2 キーは再利用しない前提。操作途�
 
 同期確認済みの実装は `b68af3119b7a1f25c49f9962cb10f73786c9e394`。変更時はこのコミットから作業中の差分まで次の対応を確認する。
 
-- `src/shared/db.ts` の `purgeExpiredTrash` と `purgeStatements` が期限判定と削除バッチ、`flushPendingR2Cleanups` が参照中のキーの除外と回収を担う。
+- `src/shared/db.ts` の `purgeExpiredTrash` と `purgeStatements` が期限判定と削除バッチ、`flushPendingR2Cleanups` が参照中のキーの除外と回収を担う。保持期間は `src/shared/document-limits.ts` にある。
 - 同ファイルの `createDocument` で初期資料を作り、`restoreDocument`、`trashDocument`、`updateDocument` で競合を起こす。呼び出し元は `src/workers/admin/index.ts` の日次処理と管理 API。テストは DB 関数を直接呼ぶ。
 - `test/unit/helpers.ts` の `SqliteD1` が `migrations/*.sql` とバッチを実行し、`MemoryR2` が本文と削除失敗を再現する。
 
-仕様変更時は `docs/software-requirements.md` と照合し、操作列・期待値・探索数と `scripts/check-invariant-mutations.mjs` の M28〜M31 を合わせて見直す。変異検査は作業ファイルを復元・削除するので、変更を反映した使い捨てのクリーンなコピーで `npm run build:assets && npm run test:mutations` を実行する。変異を検出し、元の実装で再び通り、新しいコミットの実装と検証が対応すると確認してから同期コミットを更新する。
+仕様変更時は `docs/software-requirements.md` と照合し、操作列・期待値・探索数と `scripts/check-invariant-mutations.mjs` の M28〜M31 を合わせて見直す。Git の作業ツリーで `npm run test:mutations` を実行する。検査は未コミットの変更を含む一時コピーで行う。変異を検出し、元の実装で再び通り、新しいコミットの実装と検証が対応すると確認してから同期コミットを更新する。

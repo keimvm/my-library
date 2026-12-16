@@ -5,6 +5,7 @@
   Licensed under the Apache License, Version 2.0.
 
   Modifications for My Library (2026):
+  - Supply the upload limit and trash retention period from the shared document settings.
   - Added a timeline / project view switch, compact project links on rows, and date sections
     based on the individual documents in the timeline.
   - Gave document titles more space, limited summaries to one line, and simplified tag buttons.
@@ -34,7 +35,7 @@
   - Dropped web/page-list.js (its date helpers moved into /console.js) and styles for elements this
     console never renders.
 -->
-<html lang="ja">
+<html lang="ja" data-upload-limit-mb="{{UPLOAD_LIMIT_MB}}" data-trash-retention-days="{{TRASH_RETENTION_DAYS}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -700,7 +701,7 @@ button.proj-badge {
       <span class="dropzone-text">
         <span class="dropzone-file" id="upload-file-meta" hidden></span>
         <span class="dropzone-title" id="upload-dropzone-title">ファイルを選択</span>
-        <span class="dropzone-sub">またはドロップ ・ HTML（5MB まで）</span>
+        <span class="dropzone-sub">またはドロップ ・ HTML（{{UPLOAD_LIMIT_MB}}MB まで）</span>
       </span>
     </label>
     <div class="field" id="upload-project-fields">
