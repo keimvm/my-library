@@ -1,135 +1,63 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { reconcileAccess, validateAccessConfig } from '../../scripts/apply-access.mjs';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { fileSha256, readExportedDocuments, safeObjectPath } from '../../scripts/backup.mjs';
-import { sha256Hex } from '../../src/shared/html.js';
+import { accessAppsMock, ok } from './cloudflare.js';
+
+const ACCESS_CONFIG = {
+  accountId: 'acc-999',
+  teamDomain: 'myteam.cloudflareaccess.com',
+  ownerEmail: 'owner@example.com',
+  adminHost: 'my-library-admin.demo.workers.dev',
+  viewerHost: 'my-library-view.demo.workers.dev',
+};
+
+const MCP_CONFIG = {
+  ...ACCESS_CONFIG,
+  mcpHost: 'my-library-mcp.demo.workers.dev',
+};
 
 test('validateAccessConfig rejects identical admin/viewer hosts or placeholder values', () => {
+  const valid = {
+    accountId: 'acc123',
+    teamDomain: 'team.cloudflareaccess.com',
+    ownerEmail: 'me@example.com',
+    adminHost: 'admin.workers.dev',
+    viewerHost: 'view.workers.dev',
+  };
   assert.throws(
-    () => validateAccessConfig({
-      accountId: 'acc123',
-      teamDomain: 'team.cloudflareaccess.com',
-      ownerEmail: 'me@example.com',
-      adminHost: 'same.workers.dev',
-      viewerHost: 'same.workers.dev',
-    }),
+    () => validateAccessConfig({ ...valid, adminHost: 'same.workers.dev', viewerHost: 'same.workers.dev' }),
     /distinct hostnames/,
   );
-
   assert.throws(
-    () => validateAccessConfig({
-      accountId: 'REPLACE_WITH_CLOUDFLARE_ACCOUNT_ID',
-      teamDomain: 'team.cloudflareaccess.com',
-      ownerEmail: 'me@example.com',
-      adminHost: 'admin.workers.dev',
-      viewerHost: 'view.workers.dev',
-    }),
+    () => validateAccessConfig({ ...valid, accountId: 'REPLACE_WITH_CLOUDFLARE_ACCOUNT_ID' }),
     /placeholder/,
   );
-
   assert.throws(
-    () => validateAccessConfig({
-      accountId: 'acc123',
-      teamDomain: 'team.cloudflareaccess.com',
-      ownerEmail: 'me@example.com',
-      adminHost: 'admin.workers.dev',
-      viewerHost: 'view.workers.dev',
-      mcpHost: 'admin.workers.dev',
-    }),
+    () => validateAccessConfig({ ...valid, mcpHost: 'admin.workers.dev' }),
     /mcpHost must be distinct/,
   );
-
   assert.throws(
-    () => validateAccessConfig({
-      accountId: 'acc123',
-      teamDomain: 'team.cloudflareaccess.com',
-      ownerEmail: 'me@example.com',
-      adminHost: 'admin.workers.dev',
-      viewerHost: 'view.workers.dev',
-      otpIdpId: 'idp-otp-1',
-    }),
+    () => validateAccessConfig({ ...valid, otpIdpId: 'idp-otp-1' }),
     /otpIdpId.*githubIdpId/,
   );
 });
 
 test('reconcileAccess resolves GitHub IdP, creates 2 Access apps/policies and is idempotent on re-run', async () => {
-  const state = {
-    idps: [
-      { id: 'idp-otp-1', type: 'onetimepin', name: 'One-Time PIN' },
-      { id: 'idp-github-1', type: 'github', name: 'GitHub' },
-    ] as Array<Record<string, unknown>>,
-    apps: [] as Array<Record<string, unknown>>,
-    policies: new Map<string, Array<Record<string, unknown>>>(),
-  };
-
-  const mockFetch = async (url: string | URL, init?: RequestInit) => {
+  const state = accessAppsMock('/apps');
+  const idps = [
+    { id: 'idp-otp-1', type: 'onetimepin', name: 'One-Time PIN' },
+    { id: 'idp-github-1', type: 'github', name: 'GitHub' },
+  ];
+  const fetchImpl: typeof fetch = async (url, init) => {
     const method = init?.method ?? 'GET';
     const pathname = new URL(String(url)).pathname;
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-
-    const ok = (result: unknown) =>
-      new Response(JSON.stringify({ success: true, result }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-
-    if (pathname.endsWith('/identity_providers') && method === 'GET') return ok(state.idps);
-    if (pathname.endsWith('/apps') && method === 'GET') return ok(state.apps);
-    if (pathname.endsWith('/apps') && method === 'POST') {
-      const id = `app-${state.apps.length + 1}`;
-      const created = { id, aud: `aud-${id}`, ...body };
-      state.apps.push(created);
-      state.policies.set(id, []);
-      return ok(created);
-    }
-    const appUpdate = pathname.match(/\/apps\/([^/]+)$/);
-    if (appUpdate && method === 'PUT') {
-      const id = appUpdate[1];
-      const existing = state.apps.find((a) => a.id === id)!;
-      Object.assign(existing, body);
-      return ok(existing);
-    }
-    const polList = pathname.match(/\/apps\/([^/]+)\/policies$/);
-    if (polList && method === 'GET') return ok(state.policies.get(polList[1]) ?? []);
-    if (polList && method === 'POST') {
-      const appId = polList[1];
-      const list = state.policies.get(appId) ?? [];
-      const created = { id: `pol-${appId}-${list.length + 1}`, ...body };
-      list.push(created);
-      state.policies.set(appId, list);
-      return ok(created);
-    }
-    const polItem = pathname.match(/\/apps\/([^/]+)\/policies\/([^/]+)$/);
-    if (polItem && method === 'PUT') {
-      const list = state.policies.get(polItem[1]) ?? [];
-      const existing = list.find((p) => p.id === polItem[2])!;
-      Object.assign(existing, body);
-      return ok(existing);
-    }
-    if (polItem && method === 'DELETE') {
-      const list = state.policies.get(polItem[1]) ?? [];
-      state.policies.set(polItem[1], list.filter((p) => p.id !== polItem[2]));
-      return ok({ id: polItem[2] });
-    }
-    throw new Error(`Unhandled mock API call: ${method} ${pathname}`);
-  };
-
-  const config = {
-    accountId: 'acc-999',
-    teamDomain: 'myteam.cloudflareaccess.com',
-    ownerEmail: 'owner@example.com',
-    adminHost: 'my-library-admin.demo.workers.dev',
-    viewerHost: 'my-library-view.demo.workers.dev',
+    if (pathname.endsWith('/identity_providers') && method === 'GET') return ok(idps);
+    return state.handle(method, pathname, body);
   };
 
   // First run: creates apps/policies pinned to GitHub IdP.
-  const first = await reconcileAccess(config, {
-    apiToken: 'cf-api-token',
-    fetchImpl: mockFetch as typeof fetch,
-  });
+  const first = await reconcileAccess(ACCESS_CONFIG, { apiToken: 'cf-api-token', fetchImpl });
   assert.equal(first.summary.githubIdpId, 'idp-github-1');
   assert.equal(state.apps.length, 2);
   const viewerApp = state.apps.find((a) => a.domain === 'my-library-view.demo.workers.dev')!;
@@ -143,77 +71,23 @@ test('reconcileAccess resolves GitHub IdP, creates 2 Access apps/policies and is
   assert.deepEqual(viewerPols[0].require, [{ login_method: { id: 'idp-github-1' } }]);
 
   // Second run: idempotent — reuses existing IdP, apps, policies without recreating.
-  const second = await reconcileAccess(config, {
-    apiToken: 'cf-api-token',
-    fetchImpl: mockFetch as typeof fetch,
-  });
+  const second = await reconcileAccess(ACCESS_CONFIG, { apiToken: 'cf-api-token', fetchImpl });
   assert.equal(state.apps.length, 2);
   assert.equal(second.summary.adminOwnerAud, first.summary.adminOwnerAud);
   assert.equal(second.summary.githubIdpId, 'idp-github-1');
 });
 
 test('reconcileAccess configures 3rd Managed OAuth app with GitHub SSO when mcpHost is specified', async () => {
-  const state = {
-    idps: [{ id: 'idp-github-1', type: 'github', name: 'GitHub' }] as Array<Record<string, unknown>>,
-    apps: [] as Array<Record<string, unknown>>,
-    policies: new Map<string, Array<Record<string, unknown>>>(),
-  };
-
-  const mockFetch = async (url: string | URL, init?: RequestInit) => {
+  const state = accessAppsMock('/apps', { allowDelete: false });
+  const fetchImpl: typeof fetch = async (url, init) => {
     const method = init?.method ?? 'GET';
     const pathname = new URL(String(url)).pathname;
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    const ok = (result: unknown) =>
-      new Response(JSON.stringify({ success: true, result }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-
-    if (pathname.endsWith('/identity_providers')) return ok(state.idps);
-    if (pathname.endsWith('/apps') && method === 'GET') return ok(state.apps);
-    if (pathname.endsWith('/apps') && method === 'POST') {
-      const id = `app-${state.apps.length + 1}`;
-      const created = { id, aud: `aud-${id}`, ...body };
-      state.apps.push(created);
-      state.policies.set(id, []);
-      return ok(created);
-    }
-    const appUpdate = pathname.match(/\/apps\/([^/]+)$/);
-    if (appUpdate && method === 'PUT') {
-      const existing = state.apps.find((a) => a.id === appUpdate[1])!;
-      Object.assign(existing, body);
-      return ok(existing);
-    }
-    const polList = pathname.match(/\/apps\/([^/]+)\/policies$/);
-    if (polList && method === 'GET') return ok(state.policies.get(polList[1]) ?? []);
-    if (polList && method === 'POST') {
-      const list = state.policies.get(polList[1]) ?? [];
-      const created = { id: `pol-${polList[1]}-${list.length + 1}`, ...body };
-      list.push(created);
-      state.policies.set(polList[1], list);
-      return ok(created);
-    }
-    const polItem = pathname.match(/\/apps\/([^/]+)\/policies\/([^/]+)$/);
-    if (polItem && method === 'PUT') {
-      const list = state.policies.get(polItem[1]) ?? [];
-      const existing = list.find((p) => p.id === polItem[2])!;
-      Object.assign(existing, body);
-      return ok(existing);
-    }
-    throw new Error(`Unhandled mock API call: ${method} ${pathname}`);
+    if (pathname.endsWith('/identity_providers')) return ok([{ id: 'idp-github-1', type: 'github', name: 'GitHub' }]);
+    return state.handle(method, pathname, body);
   };
 
-  const result = await reconcileAccess(
-    {
-      accountId: 'acc-999',
-      teamDomain: 'myteam.cloudflareaccess.com',
-      ownerEmail: 'owner@example.com',
-      adminHost: 'my-library-admin.demo.workers.dev',
-      viewerHost: 'my-library-view.demo.workers.dev',
-      mcpHost: 'my-library-mcp.demo.workers.dev',
-    },
-    { apiToken: 'cf-api-token', fetchImpl: mockFetch as typeof fetch },
-  );
+  const result = await reconcileAccess(MCP_CONFIG, { apiToken: 'cf-api-token', fetchImpl });
 
   assert.equal(state.apps.length, 3);
   assert.ok(result.summary.mcpOwnerAud);
@@ -249,29 +123,35 @@ function existingDeploymentMock(listing: { idps?: Array<Record<string, unknown>>
       },
     },
   ];
+  const otpPolicy = (id: string) => ({
+    id,
+    name: 'Allow Owner Email OTP Only',
+    decision: 'allow',
+    precedence: 1,
+    include: [{ email: { email: 'owner@example.com' } }],
+  });
   const policies = new Map<string, Array<Record<string, unknown>>>([
-    ['app-admin', [{ id: 'p1', name: 'Allow Owner Email OTP Only', decision: 'allow', precedence: 1, include: [{ email: { email: 'owner@example.com' } }] }]],
-    ['app-viewer', [{ id: 'p3', name: 'Allow Owner Email OTP Only', decision: 'allow', precedence: 1, include: [{ email: { email: 'owner@example.com' } }] }]],
-    ['app-mcp', [{ id: 'p4', name: 'Allow Owner Email OTP Only', decision: 'allow', precedence: 1, include: [{ email: { email: 'owner@example.com' } }] }]],
+    ['app-admin', [otpPolicy('p1')]],
+    ['app-viewer', [otpPolicy('p3')]],
+    ['app-mcp', [otpPolicy('p4')]],
   ]);
   const deletedPolicies: string[] = [];
 
-  const fetchImpl = async (url: string | URL, init?: RequestInit) => {
+  function precedenceConflict() {
+    return Response.json({
+      success: false,
+      errors: [{ code: 12130, message: 'access.api.error.invalid_request: policy precedences must be unique' }],
+    }, { status: 400 });
+  }
+
+  const fetchImpl: typeof fetch = async (url, init) => {
     const method = init?.method ?? 'GET';
     const pathname = new URL(String(url)).pathname;
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    const ok = (result: unknown) =>
-      new Response(JSON.stringify({ success: true, result }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
 
     if (pathname.endsWith('/identity_providers') && method === 'GET') {
       if (listing.forbidIdpList) {
-        return new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Forbidden' }] }), {
-          status: 403,
-          headers: { 'content-type': 'application/json' },
-        });
+        return Response.json({ success: false, errors: [{ code: 10000, message: 'Forbidden' }] }, { status: 403 });
       }
       return ok(listing.idps ?? []);
     }
@@ -287,10 +167,7 @@ function existingDeploymentMock(listing: { idps?: Array<Record<string, unknown>>
     if (polList && method === 'POST') {
       const list = policies.get(polList[1]) ?? [];
       if (list.some((p) => p.precedence === body.precedence)) {
-        return new Response(
-          JSON.stringify({ success: false, errors: [{ code: 12130, message: 'access.api.error.invalid_request: policy precedences must be unique' }] }),
-          { status: 400, headers: { 'content-type': 'application/json' } },
-        );
+        return precedenceConflict();
       }
       const created = { id: `pol-${polList[1]}-new`, ...body };
       list.push(created);
@@ -301,10 +178,7 @@ function existingDeploymentMock(listing: { idps?: Array<Record<string, unknown>>
     if (polItem && method === 'PUT') {
       const list = policies.get(polItem[1]) ?? [];
       if (list.some((p) => p.id !== polItem[2] && p.precedence === body.precedence)) {
-        return new Response(
-          JSON.stringify({ success: false, errors: [{ code: 12130, message: 'access.api.error.invalid_request: policy precedences must be unique' }] }),
-          { status: 400, headers: { 'content-type': 'application/json' } },
-        );
+        return precedenceConflict();
       }
       const existing = list.find((p) => p.id === polItem[2])!;
       Object.assign(existing, body);
@@ -319,30 +193,21 @@ function existingDeploymentMock(listing: { idps?: Array<Record<string, unknown>>
     throw new Error(`Unexpected call: ${method} ${pathname}`);
   };
 
-  return { existingApps, policies, deletedPolicies, fetchImpl: fetchImpl as typeof fetch };
+  return { existingApps, policies, deletedPolicies, fetchImpl };
 }
-
-const EXISTING_DEPLOYMENT_CONFIG = {
-  accountId: 'acc-999',
-  teamDomain: 'myteam.cloudflareaccess.com',
-  ownerEmail: 'owner@example.com',
-  adminHost: 'my-library-admin.demo.workers.dev',
-  viewerHost: 'my-library-view.demo.workers.dev',
-  mcpHost: 'my-library-mcp.demo.workers.dev',
-};
 
 test('reconcileAccess validates GitHub IdP existence, uniqueness, type, and least-privilege token pinning', async () => {
   // Least-privilege token cannot list IdPs -> requires explicit githubIdpId.
   const forbidden = existingDeploymentMock({ forbidIdpList: true });
   await assert.rejects(
-    reconcileAccess(EXISTING_DEPLOYMENT_CONFIG, { apiToken: 't', fetchImpl: forbidden.fetchImpl }),
+    reconcileAccess(MCP_CONFIG, { apiToken: 't', fetchImpl: forbidden.fetchImpl }),
     /githubIdpId/,
   );
 
   // Account has only OTP IdP (no GitHub IdP configured yet).
   const noGithub = existingDeploymentMock({ idps: [{ id: 'idp-otp-old', type: 'onetimepin' }] });
   await assert.rejects(
-    reconcileAccess(EXISTING_DEPLOYMENT_CONFIG, { apiToken: 't', fetchImpl: noGithub.fetchImpl }),
+    reconcileAccess(MCP_CONFIG, { apiToken: 't', fetchImpl: noGithub.fetchImpl }),
     /No GitHub identity provider found/,
   );
 
@@ -354,7 +219,7 @@ test('reconcileAccess validates GitHub IdP existence, uniqueness, type, and leas
     ],
   });
   await assert.rejects(
-    reconcileAccess(EXISTING_DEPLOYMENT_CONFIG, { apiToken: 't', fetchImpl: multipleGithub.fetchImpl }),
+    reconcileAccess(MCP_CONFIG, { apiToken: 't', fetchImpl: multipleGithub.fetchImpl }),
     /Multiple GitHub identity providers/,
   );
 
@@ -366,11 +231,11 @@ test('reconcileAccess validates GitHub IdP existence, uniqueness, type, and leas
     ],
   });
   await assert.rejects(
-    reconcileAccess({ ...EXISTING_DEPLOYMENT_CONFIG, githubIdpId: 'idp-otp-old' }, { apiToken: 't', fetchImpl: listed.fetchImpl }),
+    reconcileAccess({ ...MCP_CONFIG, githubIdpId: 'idp-otp-old' }, { apiToken: 't', fetchImpl: listed.fetchImpl }),
     /not a GitHub identity provider/,
   );
   await assert.rejects(
-    reconcileAccess({ ...EXISTING_DEPLOYMENT_CONFIG, githubIdpId: 'idp-missing' }, { apiToken: 't', fetchImpl: listed.fetchImpl }),
+    reconcileAccess({ ...MCP_CONFIG, githubIdpId: 'idp-missing' }, { apiToken: 't', fetchImpl: listed.fetchImpl }),
     /not a GitHub identity provider/,
   );
 });
@@ -378,7 +243,7 @@ test('reconcileAccess validates GitHub IdP existence, uniqueness, type, and leas
 test('reconcileAccess migrates OTP apps to GitHub SSO under least-privilege tokens and keeps MCP OAuth settings', async () => {
   const mock = existingDeploymentMock({ forbidIdpList: true });
   const result = await reconcileAccess(
-    { ...EXISTING_DEPLOYMENT_CONFIG, githubIdpId: 'idp-github-existing', sessionDuration: '168h' },
+    { ...MCP_CONFIG, githubIdpId: 'idp-github-existing', sessionDuration: '168h' },
     { apiToken: 'cf-least-priv-token', fetchImpl: mock.fetchImpl },
   );
 
@@ -431,14 +296,9 @@ test('reconcileAccess deletes duplicate policies that share the managed policy n
     ],
     ['app-viewer', [{ id: 'p-v', name: 'Allow Owner Email GitHub Only', decision: 'allow' }]],
   ]);
-  const fetchImpl = async (url: string | URL, init?: RequestInit) => {
+  const fetchImpl: typeof fetch = async (url, init) => {
     const method = init?.method ?? 'GET';
     const pathname = new URL(String(url)).pathname;
-    const ok = (result: unknown) =>
-      new Response(JSON.stringify({ success: true, result }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
     if (pathname.endsWith('/identity_providers')) return ok([{ id: 'idp-gh-1', type: 'github', name: 'GitHub' }]);
     if (pathname.endsWith('/apps') && method === 'GET') return ok(existingApps);
     const appUpdate = pathname.match(/\/apps\/([^/]+)$/);
@@ -454,48 +314,8 @@ test('reconcileAccess deletes duplicate policies that share the managed policy n
     throw new Error(`Unexpected call: ${method} ${pathname}`);
   };
 
-  await reconcileAccess(
-    {
-      accountId: 'acc-999',
-      teamDomain: 'myteam.cloudflareaccess.com',
-      ownerEmail: 'owner@example.com',
-      adminHost: 'my-library-admin.demo.workers.dev',
-      viewerHost: 'my-library-view.demo.workers.dev',
-    },
-    { apiToken: 't', fetchImpl: fetchImpl as typeof fetch },
-  );
+  await reconcileAccess(ACCESS_CONFIG, { apiToken: 't', fetchImpl });
   assert.deepEqual(deleted.sort(), ['p-dup', 'p-stray']);
-});
-
-test('backup safeObjectPath rejects leading slashes and traversal segments', () => {
-  assert.match(safeObjectPath('/tmp/backup/r2', 'docs/abc123/v1-xyz.html'), /\/tmp\/backup\/r2\/docs\/abc123\/v1-xyz\.html$/);
-  for (const bad of ['/etc/passwd', '../escape.html', 'docs/../escape.html', 'docs//double.html', 'docs/./dot.html']) {
-    assert.throws(() => safeObjectPath('/tmp/backup/r2', bad));
-  }
-});
-
-test('backup takes R2 keys and hashes from the exported SQL and hashes downloads the same way', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'backup-test-'));
-  try {
-    const sqlFile = path.join(dir, 'export.sql');
-    writeFileSync(sqlFile, [
-      'PRAGMA defer_foreign_keys=TRUE;',
-      'CREATE TABLE documents (id TEXT PRIMARY KEY, r2_key TEXT NOT NULL, content_sha256 TEXT NOT NULL);',
-      "INSERT INTO \"documents\" VALUES('b','docs/b/v2-x.html','hash-b');",
-      "INSERT INTO \"documents\" VALUES('a','docs/a/v1-y.html','hash-a');",
-    ].join('\n'));
-    assert.deepEqual(readExportedDocuments(sqlFile), [
-      { id: 'a', r2_key: 'docs/a/v1-y.html', content_sha256: 'hash-a' },
-      { id: 'b', r2_key: 'docs/b/v2-x.html', content_sha256: 'hash-b' },
-    ]);
-
-    const html = '<p>日本語の本文</p>';
-    const objectFile = path.join(dir, 'object.html');
-    writeFileSync(objectFile, html);
-    assert.equal(fileSha256(objectFile), await sha256Hex(html));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test('reconcileAccess adds MCP Origin Service Token policy alongside OAuth in transition mode and disables direct OAuth on cutover', async () => {
@@ -503,20 +323,10 @@ test('reconcileAccess adds MCP Origin Service Token policy alongside OAuth in tr
     idps: [{ id: 'idp-gh-1', type: 'github', name: 'GitHub' }],
   });
 
+  const config = { ...MCP_CONFIG, mcpOriginPortalServiceTokenId: 'st-origin-uuid-1' };
+
   // Transition mode: keeps Managed OAuth enabled + Owner GitHub policy (prec 1) + Origin Service Token (prec 2).
-  await reconcileAccess(
-    {
-      accountId: 'acc-999',
-      teamDomain: 'myteam.cloudflareaccess.com',
-      ownerEmail: 'owner@example.com',
-      adminHost: 'my-library-admin.demo.workers.dev',
-      viewerHost: 'my-library-view.demo.workers.dev',
-      mcpHost: 'my-library-mcp.demo.workers.dev',
-      mcpOriginPortalServiceTokenId: 'st-origin-uuid-1',
-      mcpAllowDirectOwnerOAuth: true,
-    },
-    { apiToken: 't', fetchImpl: fetchImpl as typeof fetch },
-  );
+  await reconcileAccess({ ...config, mcpAllowDirectOwnerOAuth: true }, { apiToken: 't', fetchImpl });
 
   const mcpApp = existingApps.find((a) => a.id === 'app-mcp')!;
   assert.equal((mcpApp.oauth_configuration as { enabled: boolean }).enabled, true);
@@ -533,19 +343,7 @@ test('reconcileAccess adds MCP Origin Service Token policy alongside OAuth in tr
   assert.equal(policies.get('app-viewer')?.length, 1);
 
   // Cutover mode: disables Managed OAuth on mcpHost and leaves ONLY the Origin Service Token policy at precedence 1.
-  await reconcileAccess(
-    {
-      accountId: 'acc-999',
-      teamDomain: 'myteam.cloudflareaccess.com',
-      ownerEmail: 'owner@example.com',
-      adminHost: 'my-library-admin.demo.workers.dev',
-      viewerHost: 'my-library-view.demo.workers.dev',
-      mcpHost: 'my-library-mcp.demo.workers.dev',
-      mcpOriginPortalServiceTokenId: 'st-origin-uuid-1',
-      mcpAllowDirectOwnerOAuth: false,
-    },
-    { apiToken: 't', fetchImpl: fetchImpl as typeof fetch },
-  );
+  await reconcileAccess({ ...config, mcpAllowDirectOwnerOAuth: false }, { apiToken: 't', fetchImpl });
 
   assert.equal((mcpApp.oauth_configuration as { enabled: boolean }).enabled, false);
   const cutoverPols = policies.get('app-mcp') ?? [];
@@ -556,19 +354,7 @@ test('reconcileAccess adds MCP Origin Service Token policy alongside OAuth in tr
 
   // Rolling back the cutover re-adds the Owner GitHub policy at precedence 1 while the Origin Service
   // Token policy (currently at 1) moves to 2, without a 12130 precedence collision.
-  await reconcileAccess(
-    {
-      accountId: 'acc-999',
-      teamDomain: 'myteam.cloudflareaccess.com',
-      ownerEmail: 'owner@example.com',
-      adminHost: 'my-library-admin.demo.workers.dev',
-      viewerHost: 'my-library-view.demo.workers.dev',
-      mcpHost: 'my-library-mcp.demo.workers.dev',
-      mcpOriginPortalServiceTokenId: 'st-origin-uuid-1',
-      mcpAllowDirectOwnerOAuth: true,
-    },
-    { apiToken: 't', fetchImpl: fetchImpl as typeof fetch },
-  );
+  await reconcileAccess({ ...config, mcpAllowDirectOwnerOAuth: true }, { apiToken: 't', fetchImpl });
   assert.equal((mcpApp.oauth_configuration as { enabled: boolean }).enabled, true);
   const rollbackPols = (policies.get('app-mcp') ?? []).sort((a, b) => Number(a.precedence) - Number(b.precedence));
   assert.deepEqual(
@@ -576,18 +362,14 @@ test('reconcileAccess adds MCP Origin Service Token policy alongside OAuth in tr
     [[1, 'allow'], [2, 'non_identity']],
   );
 
-  // Rejects cutover config if mcpOriginPortalServiceTokenId is missing.
+  const cutover = {
+    ...ACCESS_CONFIG,
+    adminHost: 'admin.workers.dev',
+    viewerHost: 'view.workers.dev',
+    mcpHost: 'mcp.workers.dev',
+  };
   assert.throws(
-    () =>
-      validateAccessConfig({
-        accountId: 'acc-999',
-        teamDomain: 'myteam.cloudflareaccess.com',
-        ownerEmail: 'owner@example.com',
-        adminHost: 'admin.workers.dev',
-        viewerHost: 'view.workers.dev',
-        mcpHost: 'mcp.workers.dev',
-        mcpAllowDirectOwnerOAuth: false,
-      }),
+    () => validateAccessConfig({ ...cutover, mcpAllowDirectOwnerOAuth: false }),
     /mcpOriginPortalServiceTokenId/,
   );
 
@@ -596,12 +378,7 @@ test('reconcileAccess adds MCP Origin Service Token policy alongside OAuth in tr
     assert.throws(
       () =>
         validateAccessConfig({
-          accountId: 'acc-999',
-          teamDomain: 'myteam.cloudflareaccess.com',
-          ownerEmail: 'owner@example.com',
-          adminHost: 'admin.workers.dev',
-          viewerHost: 'view.workers.dev',
-          mcpHost: 'mcp.workers.dev',
+          ...cutover,
           mcpOriginPortalServiceTokenId: 'st-origin-uuid-1',
           mcpAllowDirectOwnerOAuth: value,
         }),

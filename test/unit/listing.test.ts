@@ -1,48 +1,34 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { LOCAL_OWNER_COOKIE } from '../../src/shared/auth.js';
 import { createDocument, listDocuments, patchDocumentState, trashDocument } from '../../src/shared/db.js';
 import { OWNER_API_HEADER, OWNER_API_HEADER_VALUE } from '../../src/shared/security.js';
-import type { BaseWorkerEnv } from '../../src/shared/worker-env.js';
 import adminWorker from '../../src/workers/admin/index.js';
-import { MemoryR2, SqliteD1 } from './helpers.js';
+import { createLocalWorker } from './local-worker.js';
 
-function fixture() {
-  const db = new SqliteD1();
-  const env: BaseWorkerEnv = {
-    DB: db as unknown as D1Database,
-    DOCUMENTS_BUCKET: new MemoryR2() as unknown as R2Bucket,
-    AUTH_MODE: 'local-dev',
-    OWNER_EMAIL: 'owner@example.com',
-    ADMIN_ORIGIN: 'http://admin.localhost:8787',
-    VIEWER_ORIGIN: 'http://viewer.localhost:8788',
-    LOCAL_DEV_OWNER_TOKEN: 'test-owner',
-  };
+function listingFixture(t: TestContext) {
+  const { db, env } = createLocalWorker(t, 'test-owner');
   const create = (title: string) => createDocument(env.DB, env.DOCUMENTS_BUCKET, env.VIEWER_ORIGIN, {
     title, project: 'Ｐｒｏｊｅｃｔ', tags: ['資料'], html: '<p>本文 MixedCase あり</p>',
   });
   return { db, env, create };
 }
 
-test('recent documents use one ordered index scan and still support project and mixed keyword filters', async () => {
-  const { db, env, create } = fixture();
+test('recent documents use one ordered index scan and still support project and mixed keyword filters', async (t) => {
+  const { db, env, create } = listingFixture(t);
   const older = await create('初版');
   const newer = await create('改訂');
   const trashed = await create('削除済み');
   await trashDocument(env.DB, env.VIEWER_ORIGIN, trashed.id);
   db.sql.prepare('UPDATE documents SET updated_at = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', older.id);
 
-  const prepare = db.prepare.bind(db);
-  let sql = '';
-  db.prepare = (query) => {
-    sql = query;
-    return prepare(query);
-  };
+  const prepare = t.mock.method(db, 'prepare');
   db.calls = 0;
   const recent = await listDocuments(env.DB, env.VIEWER_ORIGIN, { includeProjects: false, limit: 1 });
   assert.equal(db.calls, 1);
   assert.deepEqual(recent.projects, []);
   assert.deepEqual(recent.documents.map((doc) => doc.id), [newer.id]);
+  const [sql] = prepare.mock.calls.at(-1)!.arguments;
   const plan = db.sql.prepare('EXPLAIN QUERY PLAN ' + sql).all(1).map((row) => row.detail).join('\n');
   assert.match(plan, /idx_documents_listing/);
   assert.doesNotMatch(plan, /TEMP B-TREE/);
@@ -57,8 +43,8 @@ test('recent documents use one ordered index scan and still support project and 
   assert.deepEqual(compact.projects, []);
 });
 
-test('an unchanged console list revalidates only for the owner and search omits trash', async () => {
-  const { db, env, create } = fixture();
+test('an unchanged console list revalidates only for the owner and search omits trash', async (t) => {
+  const { db, env, create } = listingFixture(t);
   const live = await create('現行');
   const deleted = await create('廃止');
   await trashDocument(env.DB, env.VIEWER_ORIGIN, deleted.id);

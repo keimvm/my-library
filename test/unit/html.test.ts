@@ -9,6 +9,8 @@ import {
 } from '../../src/shared/html.js';
 import { VIEWER_INNER_META_CSP } from '../../src/shared/security.js';
 
+const NO_VIEWER_HELPERS = { mobileTables: '', mobileCalendar: '', figZoom: '' };
+
 test('extractSearchText removes scripts, styles, comments, and normalizes Japanese body text', () => {
   const html = `<!doctype html>
   <html lang="ja" data-brief="light">
@@ -79,11 +81,7 @@ test('prepareDocumentForViewer strips base/meta-refresh/prefetch tags, injects C
 });
 
 test('prepareDocumentForViewer injects about:srcdoc base even for fragments without <head>', () => {
-  const prepared = prepareDocumentForViewer('<a href="#s1">目次</a><section id="s1">本文</section>', VIEWER_INNER_META_CSP, {
-    mobileTables: '',
-    mobileCalendar: '',
-    figZoom: '',
-  });
+  const prepared = prepareDocumentForViewer('<a href="#s1">目次</a><section id="s1">本文</section>', VIEWER_INNER_META_CSP, NO_VIEWER_HELPERS);
   assert.match(prepared, /<head>\s*<meta http-equiv="Content-Security-Policy"/);
   assert.match(prepared, /<base href="about:srcdoc" target="_self">/);
 });
@@ -170,7 +168,7 @@ test('prepareDocumentForViewer installs the script guard before any document scr
   const prepared = prepareDocumentForViewer(
     '<!doctype html><html><head><script>window.first = 1;</script></head><body></body></html>',
     VIEWER_INNER_META_CSP,
-    { mobileTables: '', mobileCalendar: '', figZoom: '' },
+    NO_VIEWER_HELPERS,
   );
   const guard = prepared.indexOf("'RTCPeerConnection'");
   assert.ok(guard > 0);
@@ -180,7 +178,7 @@ test('prepareDocumentForViewer installs the script guard before any document scr
 test('prepareDocumentForViewer installs the script guard before scripts placed ahead of <head>', () => {
   const raw = '\uFEFF <!-- note --> <!DOCTYPE html><script>var early = this["R" + "TCPeerConnection"];</script>'
     + '<html lang="ja"><head><title>x</title></head><body></body></html>';
-  const prepared = prepareDocumentForViewer(raw, VIEWER_INNER_META_CSP, { mobileTables: '', mobileCalendar: '', figZoom: '' });
+  const prepared = prepareDocumentForViewer(raw, VIEWER_INNER_META_CSP, NO_VIEWER_HELPERS);
   const doctypeEnd = prepared.indexOf('<!DOCTYPE html>') + '<!DOCTYPE html>'.length;
   const csp = prepared.indexOf('http-equiv="Content-Security-Policy"');
   const guard = prepared.indexOf("'RTCPeerConnection'");
@@ -208,11 +206,7 @@ test('prepareDocumentForViewer strips unquoted/entity-encoded prefetch/refresh t
   </body>
   </html>`;
 
-  const prepared = prepareDocumentForViewer(raw, VIEWER_INNER_META_CSP, {
-    mobileTables: '',
-    mobileCalendar: '',
-    figZoom: '',
-  });
+  const prepared = prepareDocumentForViewer(raw, VIEWER_INNER_META_CSP, NO_VIEWER_HELPERS);
 
   assert.doesNotMatch(prepared, /leak[1-5]\.example/i);
   assert.doesNotMatch(prepared, /content="on"/i);

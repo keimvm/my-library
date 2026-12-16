@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { patchDocumentState } from '../../src/shared/db.js';
 import type { BaseWorkerEnv } from '../../src/shared/worker-env.js';
 import { handleMcpWorkerFetch } from '../../src/workers/mcp/index.js';
-import { createRsaJwt, MemoryR2, SqliteD1 } from './helpers.js';
+import { firstSseJson, toolCall } from '../mcp.js';
+import { createStorage } from './helpers.js';
+import { createAccessJwt } from './jwt.js';
 
+const MCP_URL = 'https://my-library-mcp.example.workers.dev/mcp';
 
-function makeEnv(db: SqliteD1, r2: MemoryR2, overrides: Partial<BaseWorkerEnv> = {}): BaseWorkerEnv {
-  return {
-    DB: db as unknown as D1Database,
-    DOCUMENTS_BUCKET: r2 as unknown as R2Bucket,
+async function createMcpFixture(t: TestContext, options: { subject?: string; env?: Partial<BaseWorkerEnv> } = {}) {
+  const { db, r2, d1, bucket } = createStorage(t);
+  const env: BaseWorkerEnv = {
+    DB: d1,
+    DOCUMENTS_BUCKET: bucket,
     AUTH_MODE: 'cloudflare-access',
     OWNER_EMAIL: 'owner@example.com',
     ADMIN_ORIGIN: 'https://my-library-admin.example.workers.dev',
@@ -20,81 +24,63 @@ function makeEnv(db: SqliteD1, r2: MemoryR2, overrides: Partial<BaseWorkerEnv> =
     MCP_ALLOW_DIRECT_OWNER_OAUTH: 'true',
     MAX_MCP_HTML_BYTES: String(256 * 1024),
     MAX_MCP_GET_DOCUMENT_CHARS: '4000',
-    ...overrides,
+    ...options.env,
   };
+  const ownerJwt = await createAccessJwt('aud-mcp-test-123', Math.floor(Date.now() / 1000), {
+    email: 'owner@example.com', sub: options.subject,
+  });
+  const fetchMcp = (request: Request) =>
+    handleMcpWorkerFetch(request, env, undefined, { jwksLoader: async () => ownerJwt.jwks });
+
+  async function rpc(body: Record<string, unknown>, extraHeaders: Record<string, string> = {}) {
+    const response = await fetchMcp(new Request(MCP_URL, {
+      method: 'POST',
+      headers: {
+        host: 'my-library-mcp.example.workers.dev',
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2025-03-26',
+        'cf-access-jwt-assertion': ownerJwt.token,
+        ...extraHeaders,
+      },
+      body: JSON.stringify(body),
+    }));
+    const json = await parseMcpResponse(response);
+    return { status: response.status, headers: response.headers, json };
+  }
+
+  return { db, r2, env, ownerJwt, fetchMcp, rpc };
 }
 
 async function parseMcpResponse(response: Response): Promise<Record<string, unknown>> {
   const contentType = response.headers.get('content-type') ?? '';
   const text = await response.text();
   if (contentType.includes('text/event-stream')) {
-    const dataLine = text
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => l.startsWith('data:'))
-      .map((l) => l.slice(5).trim())
-      .find((l) => l.startsWith('{'));
+    const dataLine = firstSseJson(text);
     assert.ok(dataLine, `Expected SSE data line in response: ${text}`);
     return JSON.parse(dataLine) as Record<string, unknown>;
   }
   return JSON.parse(text) as Record<string, unknown>;
 }
 
-async function callMcpJsonRpc(
-  env: BaseWorkerEnv,
-  jwks: JsonWebKey[],
-  jwtToken: string,
-  body: Record<string, unknown>,
-  extraHeaders: Record<string, string> = {},
-): Promise<{ status: number; headers: Headers; json: Record<string, unknown> }> {
-  const req = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: {
-      host: 'my-library-mcp.example.workers.dev',
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-      'mcp-protocol-version': '2025-03-26',
-      'cf-access-jwt-assertion': jwtToken,
-      ...extraHeaders,
-    },
-    body: JSON.stringify(body),
-  });
-  const res = await handleMcpWorkerFetch(req, env, undefined, { jwksLoader: async () => jwks });
-  const json = await parseMcpResponse(res);
-  return { status: res.status, headers: res.headers, json };
-}
-
-test('MCP server exposes exact 5 tools with proper annotations and rejects unauthorized or cross-origin requests', async () => {
-  const db = new SqliteD1();
-  const r2 = new MemoryR2();
-  const env = makeEnv(db, r2);
-  const now = Math.floor(Date.now() / 1000);
-  const ownerJwt = await createRsaJwt({
-    aud: ['aud-mcp-test-123'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    sub: 'owner-1',
-    exp: now + 600,
-    email: 'owner@example.com',
-  });
+test('MCP server exposes exact 5 tools with proper annotations and rejects unauthorized or cross-origin requests', async (t) => {
+  const { ownerJwt, fetchMcp, rpc } = await createMcpFixture(t, { subject: 'owner-1' });
 
   // Unauthenticated request rejected with 401 + WWW-Authenticate.
-  const unauthRes = await handleMcpWorkerFetch(
-    new Request('https://my-library-mcp.example.workers.dev/mcp', {
+  const unauthRes = await fetchMcp(
+    new Request(MCP_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     }),
-    env,
-    undefined,
-    { jwksLoader: async () => ownerJwt.jwks },
   );
   assert.equal(unauthRes.status, 401);
   assert.match(unauthRes.headers.get('www-authenticate') ?? '', /Bearer/i);
 
   // Untrusted Origin (including null from sandboxed viewer iframe and localhost in prod) rejected with 403.
   for (const origin of ['null', 'http://localhost:3000']) {
-    const badOriginRes = await handleMcpWorkerFetch(
-      new Request('https://my-library-mcp.example.workers.dev/mcp', {
+    const badOriginRes = await fetchMcp(
+      new Request(MCP_URL, {
         method: 'POST',
         headers: {
           host: 'my-library-mcp.example.workers.dev',
@@ -105,26 +91,20 @@ test('MCP server exposes exact 5 tools with proper annotations and rejects unaut
         },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
       }),
-      env,
-      undefined,
-      { jwksLoader: async () => ownerJwt.jwks },
     );
     assert.equal(badOriginRes.status, 403, `Expected 403 for Origin: ${origin}`);
     assert.equal(badOriginRes.headers.get('access-control-allow-origin'), null);
   }
 
   // Spoofed Host header (DNS rebinding) rejected with 403.
-  const badHostRes = await callMcpJsonRpc(
-    env,
-    ownerJwt.jwks,
-    ownerJwt.token,
+  const badHostRes = await rpc(
     { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
     { host: 'evil.example' },
   );
   assert.equal(badHostRes.status, 403);
 
   // Initialize succeeds over Streamable HTTP.
-  const init = await callMcpJsonRpc(env, ownerJwt.jwks, ownerJwt.token, {
+  const init = await rpc({
     jsonrpc: '2.0',
     id: 1,
     method: 'initialize',
@@ -144,14 +124,16 @@ test('MCP server exposes exact 5 tools with proper annotations and rejects unaut
   assert.equal(initResult.serverInfo.name, 'my-library-mcp');
 
   // List tools returns ONLY the 5 allowed tools with proper readOnlyHint & securitySchemes.
-  const list = await callMcpJsonRpc(env, ownerJwt.jwks, ownerJwt.token, {
+  const list = await rpc({
     jsonrpc: '2.0',
     id: 2,
     method: 'tools/list',
     params: {},
   });
   assert.equal(list.status, 200);
-  const tools = (list.json.result as { tools: Array<{ name: string; annotations?: Record<string, unknown>; _meta?: Record<string, unknown> }> }).tools;
+  const { tools } = list.json.result as {
+    tools: Array<{ name: string; annotations?: Record<string, unknown>; _meta?: Record<string, unknown> }>;
+  };
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
     ['edit_document', 'get_document', 'publish_html', 'search_documents', 'update_document'],
@@ -172,7 +154,7 @@ test('MCP server exposes exact 5 tools with proper annotations and rejects unaut
   }
 
   // Design guide resource is readable.
-  const resRead = await callMcpJsonRpc(env, ownerJwt.jwks, ownerJwt.token, {
+  const resRead = await rpc({
     jsonrpc: '2.0',
     id: 3,
     method: 'resources/read',
@@ -184,26 +166,11 @@ test('MCP server exposes exact 5 tools with proper annotations and rejects unaut
   assert.match(contents[0].text, /connect-src 'none'/);
 });
 
-test('MCP tools support publish, idempotency, Japanese search, chunked get, and state-preserving update', async () => {
-  const db = new SqliteD1();
-  const r2 = new MemoryR2();
-  const env = makeEnv(db, r2);
-  const now = Math.floor(Date.now() / 1000);
-  const ownerJwt = await createRsaJwt({
-    aud: ['aud-mcp-test-123'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    sub: 'owner-1',
-    exp: now + 600,
-    email: 'owner@example.com',
-  });
+test('MCP tools support publish, idempotency, Japanese search, chunked get, and state-preserving update', async (t) => {
+  const { db, r2, env, rpc } = await createMcpFixture(t, { subject: 'owner-1' });
 
   const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
-    const res = await callMcpJsonRpc(env, ownerJwt.jwks, ownerJwt.token, {
-      jsonrpc: '2.0',
-      id,
-      method: 'tools/call',
-      params: { name, arguments: args },
-    });
+    const res = await rpc(toolCall(id, name, args));
     assert.equal(res.status, 200);
     return res.json.result as {
       isError?: boolean;
@@ -214,7 +181,7 @@ test('MCP tools support publish, idempotency, Japanese search, chunked get, and 
 
   // 1. publish_html
   const htmlV1 = '<!doctype html><html lang="ja" data-brief="light"><head><title>クラウド移行比較</title></head><body><h1>クラウド移行比較</h1><p>Cloudflare WorkersとR2による月額費用の試算結果です。</p></body></html>';
-  const pub1 = await callTool(10, 'publish_html', {
+  const publication = {
     title: 'クラウド移行コスト調査',
     html: htmlV1,
     project: 'インフラ検討',
@@ -222,7 +189,8 @@ test('MCP tools support publish, idempotency, Japanese search, chunked get, and 
     tags: ['Cloudflare', 'コスト', 'MCP'],
     source: 'chatgpt',
     idempotency_key: 'idem-publish-001',
-  });
+  };
+  const pub1 = await callTool(10, 'publish_html', publication);
   assert.notEqual(pub1.isError, true);
   const pubData = pub1.structuredContent as { document_id: string; title: string; url: string; created_at: string; created: boolean };
   assert.ok(pubData.document_id);
@@ -237,15 +205,7 @@ test('MCP tools support publish, idempotency, Japanese search, chunked get, and 
   assert.equal(db.doc(pubData.document_id)?.read_version_at, null);
 
   // 2. Idempotent replay returns same document_id without duplicating.
-  const pubReplay = await callTool(11, 'publish_html', {
-    title: 'クラウド移行コスト調査',
-    html: htmlV1,
-    project: 'インフラ検討',
-    summary: 'Workers・R2・D1の無料枠活用による構成案まとめ',
-    tags: ['Cloudflare', 'コスト', 'MCP'],
-    source: 'chatgpt',
-    idempotency_key: 'idem-publish-001',
-  });
+  const pubReplay = await callTool(11, 'publish_html', publication);
   assert.notEqual(pubReplay.isError, true);
   assert.equal(pubReplay.structuredContent?.document_id, pubData.document_id);
   assert.equal(pubReplay.structuredContent?.created, false);
@@ -407,58 +367,25 @@ test('MCP tools support publish, idempotency, Japanese search, chunked get, and 
   assert.equal(afterDiffChunk1.structuredContent?.is_favorite, true);
 });
 
-test('MCP rejects invalid inputs, oversized HTML, rate limit violations, and rolls back R2 on D1 failure', async () => {
-  const db = new SqliteD1();
-  const r2 = new MemoryR2();
-  let reqCount = 0;
-  let writeCount = 0;
-  const env = makeEnv(db, r2, {
-    MAX_MCP_HTML_BYTES: '2048',
-    MCP_RATE_LIMITER: {
-      limit: async () => {
-        reqCount += 1;
-        return { success: reqCount <= 5 };
-      },
-    },
-    MCP_WRITE_RATE_LIMITER: {
-      limit: async () => {
-        writeCount += 1;
-        return { success: writeCount <= 3 };
-      },
-    },
-  });
-  const now = Math.floor(Date.now() / 1000);
-  const ownerJwt = await createRsaJwt({
-    aud: ['aud-mcp-test-123'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    email: 'owner@example.com',
+test('MCP rejects invalid inputs, oversized HTML, rate limit violations, and rolls back R2 on D1 failure', async (t) => {
+  const rateLimiter = (maximum: number) => {
+    let count = 0;
+    return { limit: async () => ({ success: ++count <= maximum }) };
+  };
+  const { db, r2, rpc } = await createMcpFixture(t, {
+    env: { MAX_MCP_HTML_BYTES: '2048', MCP_RATE_LIMITER: rateLimiter(5), MCP_WRITE_RATE_LIMITER: rateLimiter(3) },
   });
 
   // 1. Plain text without HTML tags is rejected.
-  const plainRes = await callMcpJsonRpc(env, ownerJwt.jwks, ownerJwt.token, {
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/call',
-    params: {
-      name: 'publish_html',
-      arguments: { title: 'テスト', project: 'P1', html: 'これはHTMLタグを含まないただのテキストです' },
-    },
-  });
+  const publish = (id: number, title: string, html: string) =>
+    rpc(toolCall(id, 'publish_html', { title, project: 'P1', html }));
+  const plainRes = await publish(1, 'テスト', 'これはHTMLタグを含まないただのテキストです');
   const plainResult = plainRes.json.result as { isError?: boolean; content: Array<{ text: string }> };
   assert.equal(plainResult.isError, true);
   assert.match(plainResult.content[0].text, /invalid_input/);
 
   // 2. Oversized HTML (> 2048 bytes) is rejected cleanly with payload_too_large.
-  const bigRes = await callMcpJsonRpc(env, ownerJwt.jwks, ownerJwt.token, {
-    jsonrpc: '2.0',
-    id: 2,
-    method: 'tools/call',
-    params: {
-      name: 'publish_html',
-      arguments: { title: '巨大資料', project: 'P1', html: `<html><body>${'x'.repeat(3000)}</body></html>` },
-    },
-  });
+  const bigRes = await publish(2, '巨大資料', `<html><body>${'x'.repeat(3000)}</body></html>`);
   const bigResult = bigRes.json.result as { isError?: boolean; content: Array<{ text: string }> };
   assert.equal(bigResult.isError, true);
   assert.match(bigResult.content[0].text, /payload_too_large/);
@@ -466,60 +393,32 @@ test('MCP rejects invalid inputs, oversized HTML, rate limit violations, and rol
 
   // 3. D1 batch failure rolls back R2 object cleanly.
   db.failNextBatch = true;
-  const failRes = await callMcpJsonRpc(env, ownerJwt.jwks, ownerJwt.token, {
-    jsonrpc: '2.0',
-    id: 3,
-    method: 'tools/call',
-    params: {
-      name: 'publish_html',
-      arguments: { title: 'ロールバック確認', project: 'P1', html: '<html><body>ok</body></html>' },
-    },
-  });
+  const failRes = await publish(3, 'ロールバック確認', '<html><body>ok</body></html>');
   const failResult = failRes.json.result as { isError?: boolean };
   assert.equal(failResult.isError, true);
   assert.equal(r2.objects.size, 0);
   assert.equal(db.count('documents'), 0);
 
   // 4. Write rate limit triggers on 4th write call.
-  const writeLimitRes = await callMcpJsonRpc(env, ownerJwt.jwks, ownerJwt.token, {
-    jsonrpc: '2.0',
-    id: 4,
-    method: 'tools/call',
-    params: {
-      name: 'publish_html',
-      arguments: { title: '制限確認', project: 'P1', html: '<html><body>ok</body></html>' },
-    },
-  });
+  const writeLimitRes = await publish(4, '制限確認', '<html><body>ok</body></html>');
   const writeLimitResult = writeLimitRes.json.result as { isError?: boolean; content: Array<{ text: string }> };
   assert.equal(writeLimitResult.isError, true);
   assert.match(writeLimitResult.content[0].text, /rate_limit_exceeded/);
 
   // 5. General request rate limit returns HTTP 429 after threshold.
-  await callMcpJsonRpc(env, ownerJwt.jwks, ownerJwt.token, { jsonrpc: '2.0', id: 5, method: 'tools/list', params: {} });
-  const rateLimited = await callMcpJsonRpc(env, ownerJwt.jwks, ownerJwt.token, { jsonrpc: '2.0', id: 6, method: 'tools/list', params: {} });
+  await rpc({ jsonrpc: '2.0', id: 5, method: 'tools/list', params: {} });
+  const rateLimited = await rpc({ jsonrpc: '2.0', id: 6, method: 'tools/list', params: {} });
   assert.equal(rateLimited.status, 429);
   assert.equal(rateLimited.headers.get('retry-after'), '60');
 });
 
-test('2025-era MCP clients can publish HTML above the SDK default 4 MiB body limit, and bodies above 6 MiB are rejected', async () => {
-  const db = new SqliteD1();
-  const r2 = new MemoryR2();
-  const env = makeEnv(db, r2, { MAX_MCP_HTML_BYTES: String(5 * 1024 * 1024) });
-  const now = Math.floor(Date.now() / 1000);
-  const ownerJwt = await createRsaJwt({
-    aud: ['aud-mcp-test-123'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    email: 'owner@example.com',
+test('2025-era MCP clients can publish HTML above the SDK default 4 MiB body limit, and bodies above 6 MiB are rejected', async (t) => {
+  const { db, ownerJwt, fetchMcp, rpc } = await createMcpFixture(t, {
+    env: { MAX_MCP_HTML_BYTES: String(5 * 1024 * 1024) },
   });
 
   const html = `<p>${'a'.repeat(4.5 * 1024 * 1024)}</p>`;
-  const res = await callMcpJsonRpc(env, ownerJwt.jwks, ownerJwt.token, {
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/call',
-    params: { name: 'publish_html', arguments: { title: 'Large', project: 'P1', html } },
-  });
+  const res = await rpc(toolCall(1, 'publish_html', { title: 'Large', project: 'P1', html }));
   assert.equal(res.status, 200);
   const result = res.json.result as { isError?: boolean; structuredContent?: { document_id: string } };
   assert.notEqual(result.isError, true);
@@ -539,8 +438,8 @@ test('2025-era MCP clients can publish HTML above the SDK default 4 MiB body lim
       controller.close();
     },
   });
-  const tooLarge = await handleMcpWorkerFetch(
-    new Request('https://my-library-mcp.example.workers.dev/mcp', {
+  const tooLarge = await fetchMcp(
+    new Request(MCP_URL, {
       method: 'POST',
       headers: {
         host: 'my-library-mcp.example.workers.dev',
@@ -552,9 +451,6 @@ test('2025-era MCP clients can publish HTML above the SDK default 4 MiB body lim
       body: stream,
       duplex: 'half',
     } as RequestInit),
-    env,
-    undefined,
-    { jwksLoader: async () => ownerJwt.jwks },
   );
   assert.equal(tooLarge.status, 413);
   assert.equal(db.count('documents'), 1);

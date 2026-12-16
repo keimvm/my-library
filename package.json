@@ -7,7 +7,7 @@
   "license": "Apache-2.0",
   "scripts": {
     "build:assets": "node scripts/build-assets.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p test",
     "build": "npm run build:assets && npm run typecheck",
     "test:unit": "tsx --test test/unit/*.test.ts",
     "test:e2e": "playwright test",

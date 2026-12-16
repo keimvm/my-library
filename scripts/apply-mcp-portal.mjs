@@ -357,6 +357,8 @@ export function buildUpstreamAuthCredentials(server, { originToken, env }) {
   return undefined;
 }
 
+/** @typedef {{ name: string, id: string, client_id: string, client_secret: string, expires_at: string | null }} CreatedServiceToken */
+
 export async function reconcileMcpPortal(
   rawConfig,
   {
@@ -367,7 +369,7 @@ export async function reconcileMcpPortal(
     skipSync = false,
     env = process.env,
     fetchImpl = fetch,
-    onServiceTokenCreated = null,
+    onServiceTokenCreated = /** @type {((token: CreatedServiceToken) => void | Promise<void>) | null} */ (null),
   },
 ) {
   const config = validateMcpPortalConfig(rawConfig);
@@ -605,6 +607,7 @@ export async function reconcileMcpPortal(
   await reconcileAppPolicies(cf, base, portalAppResult.id, portalPolicies, 'mcpPortal', actions, { dryRun });
 
   // 7. Trigger capability sync for each server so status becomes Ready immediately.
+  /** @type {Record<string, { status: string, toolCount?: number, errorDetails?: unknown }>} */
   const syncResults = {};
   if (!dryRun && !skipSync) {
     for (const server of config.servers) {

@@ -11,10 +11,12 @@ const ALWAYS = '(color-index >= 0)';
 const NEVER = '(color-index < 0)';
 
 test('readThemePreference prefers ?theme= over the cookie and ignores unknown values', () => {
-  const cookie = { Cookie: 'CF_Authorization=x; ml_theme=dark' };
-  assert.deepEqual(readThemePreference(new Request('https://a.example/', { headers: cookie })), { theme: 'dark', fromQuery: false });
-  assert.deepEqual(readThemePreference(new Request('https://a.example/?theme=light', { headers: cookie })), { theme: 'light', fromQuery: true });
-  assert.deepEqual(readThemePreference(new Request('https://a.example/?theme=auto', { headers: cookie })), { theme: 'dark', fromQuery: false });
+  const readWithDarkCookie = (query: string) => readThemePreference(new Request('https://a.example/' + query, {
+    headers: { Cookie: 'CF_Authorization=x; ml_theme=dark' },
+  }));
+  assert.deepEqual(readWithDarkCookie(''), { theme: 'dark', fromQuery: false });
+  assert.deepEqual(readWithDarkCookie('?theme=light'), { theme: 'light', fromQuery: true });
+  assert.deepEqual(readWithDarkCookie('?theme=auto'), { theme: 'dark', fromQuery: false });
   for (const value of ['auto', 'evil']) {
     const request = new Request('https://a.example/?theme=evil', { headers: { Cookie: `ml_theme=${value}` } });
     assert.deepEqual(readThemePreference(request), { theme: 'light', fromQuery: false });

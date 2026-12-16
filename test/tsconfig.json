@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node", "@cloudflare/workers-types"]
+  },
+  "include": ["**/*.ts"]
+}

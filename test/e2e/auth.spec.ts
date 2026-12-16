@@ -1,12 +1,6 @@
-import { expect, test } from '@playwright/test';
-import {
-  ADMIN_ORIGIN,
-  TEST_SERVICE_ID,
-  TEST_SERVICE_SECRET,
-  VIEWER_ORIGIN,
-  loginOwnerContext,
-  writeDocument,
-} from './helpers.js';
+import { expect } from '@playwright/test';
+import { test } from './fixtures.js';
+import { ADMIN_ORIGIN, TEST_SERVICE_ID, TEST_SERVICE_SECRET, VIEWER_ORIGIN, writeDocument } from './helpers.js';
 
 test.describe('Authentication & Service Token Isolation', () => {
   test('unauthenticated requests cannot view console, owner API, or direct document URL', async ({ request }) => {
@@ -34,10 +28,7 @@ test.describe('Authentication & Service Token Isolation', () => {
     expect((await request.get(`${VIEWER_ORIGIN}/icons/favicon-32.png`)).status()).toBe(401);
   });
 
-  test('service tokens cannot access the console, documents, or retired ingest routes', async ({
-    request,
-    browser,
-  }) => {
+  test('service tokens cannot access the console, documents, or retired ingest routes', async ({ request, newOwnerContext }) => {
     const doc = await writeDocument('publish_html', {
       project: 'トークン権限検証', title: '権限テスト資料',
       html: '<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>権限テスト資料</title></head><body><p>本文データ</p></body></html>',
@@ -87,14 +78,12 @@ test.describe('Authentication & Service Token Isolation', () => {
     expect((await request.put(`${ADMIN_ORIGIN}/api/ingest/documents/${doc.document_id}`, { headers: svcHeaders })).status()).toBe(403);
 
     // Confirm document still exists for the actual owner.
-    const ctx = await browser.newContext();
-    await loginOwnerContext(ctx);
+    const ctx = await newOwnerContext();
     const ownerRes = await ctx.request.get(`${ADMIN_ORIGIN}/api/owner/documents`, {
       headers: { 'x-my-library-client': 'console' },
     });
     expect(ownerRes.status()).toBe(200);
     const data = await ownerRes.json();
     expect(data.documents.some((d: { id: string }) => d.id === doc.document_id)).toBe(true);
-    await ctx.close();
   });
 });
