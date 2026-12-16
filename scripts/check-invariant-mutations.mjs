@@ -1,19 +1,22 @@
 #!/usr/bin/env node
 /**
- * Proves that test/unit/repo-invariants.test.ts catches what it claims to: breaks each invariant on
- * purpose, runs the matching INV-xx checks, and expects them to fail. Restores the tree via git after
+ * Proves that the repository and trash purge checks catch what they claim to: breaks each invariant on
+ * purpose, runs the matching checks, and expects them to fail. Restores the tree via git after
  * every mutation, so run it on a clean working tree (untracked files are fine).
  *
  * Usage: npm run test:mutations   (after npm run build:assets)
  * Add a mutation here whenever you add or change an invariant check.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEST = 'test/unit/repo-invariants.test.ts';
+const PURGE_TEST = 'test/unit/trash-purge.test.ts';
+const migrationCount = readdirSync(path.join(ROOT, 'migrations')).filter(name => name.endsWith('.sql')).length;
+const migrationNumber = (offset) => String(migrationCount + offset).padStart(4, '0');
 
 const replace = (rel, from, to) => () => {
   const file = path.join(ROOT, rel);
@@ -56,8 +59,8 @@ const MUTATIONS = [
   ['M16', 'INV-04', 'read form ignores the shown version', replace('src/workers/viewer/index.ts', 'await markDocumentReadByViewer(env.DB, doc.id, readUpdatedAt);', 'await markDocumentReadByViewer(env.DB, doc.id, doc.updated_at);')],
   ['M17', 'INV-05', 'state patch can touch trashed rows', replace('src/shared/db.ts', 'WHERE id = ? AND deleted_at IS NULL`)\n', 'WHERE id = ?`)\n')],
   ['M18', 'INV-05', 'permanent delete without trash guard', replace('src/shared/db.ts', "'DELETE FROM documents WHERE id = ? AND deleted_at = ? AND version = ?'", "'DELETE FROM documents WHERE id = ? AND version = ?'")],
-  ['M19', 'INV-06', 'destructive migration', create('migrations/0005_drop.sql', 'DROP TABLE r2_cleanup_queue;\n')],
-  ['M20', 'INV-06', 'migration numbering gap', create('migrations/0007_gap.sql', 'CREATE TABLE x (id TEXT);\n')],
+  ['M19', 'INV-06', 'destructive migration', create(`migrations/${migrationNumber(1)}_drop.sql`, 'DROP TABLE r2_cleanup_queue;\n')],
+  ['M20', 'INV-06', 'migration numbering gap', create(`migrations/${migrationNumber(2)}_gap.sql`, 'CREATE TABLE x (id TEXT);\n')],
   ['M21', 'INV-07', 'extensionless relative import', replace('src/workers/viewer/index.ts', "from '../../shared/db.js'", "from '../../shared/db'")],
   ['M22', 'INV-07', 'registration CLI resurrected', create('src/cli/index.ts', 'export {};\n')],
   // Built at runtime: INV-07 also scans scripts/ and must not see the retired route here.
@@ -66,12 +69,25 @@ const MUTATIONS = [
   ['M25', 'INV-08', 'new runtime dependency', addDependency],
   ['M26', 'INV-08', 'modification notice removed', replace('web/console.js', ' * Modifications for My Library (2026):', ' * Changes:')],
   ['M27', 'INV-08', 'unclassified new web file', create('web/new-helper.js', '// helper\n')],
+  ['M28', 'trash-purge', 'purge a newly trashed revision with the old deadline',
+    replace('src/shared/db.ts', 'DELETE FROM documents WHERE id = ? AND deleted_at = ? AND version = ?',
+      'DELETE FROM documents WHERE id = ? AND deleted_at >= ? AND version = ?')],
+  ['M29', 'trash-purge', 'skip documents exactly 30 days old',
+    replace('src/shared/db.ts', 'deleted_at IS NOT NULL AND deleted_at <= ?', 'deleted_at IS NOT NULL AND deleted_at < ?')],
+  ['M30', 'trash-purge', 'sweep keys still referenced by surviving rows',
+    replace('src/shared/db.ts', 'WHERE NOT EXISTS (SELECT 1 FROM documents d WHERE d.r2_key = q.r2_key)', 'WHERE 1 = 1')],
+  ['M31', 'trash-purge', 'forget the cleanup queue before R2 confirms deletion',
+    replace('src/shared/db.ts', 'await bucket.delete(keys);',
+      "await db.prepare('DELETE FROM r2_cleanup_queue').run();\n    await bucket.delete(keys);")],
 ];
 
 const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' });
-const runChecks = (pattern) => spawnSync('npx', ['tsx', '--test', ...(pattern ? ['--test-name-pattern', pattern] : []), TEST], {
-  cwd: ROOT, encoding: 'utf8',
-});
+const runChecks = (pattern) => {
+  const targets = pattern
+    ? ['--test-name-pattern', pattern, pattern === 'trash-purge' ? PURGE_TEST : TEST]
+    : [TEST, PURGE_TEST];
+  return spawnSync('npx', ['tsx', '--test', ...targets], { cwd: ROOT, encoding: 'utf8' });
+};
 const restore = () => {
   git('checkout', '--', '.');
   git('clean', '-fdq', '--', 'src', 'migrations', 'web', 'themes');
@@ -91,8 +107,10 @@ for (const [id, invariant, label, apply] of MUTATIONS) {
   try {
     apply();
     const result = runChecks(invariant);
-    const caught = result.status !== 0;
-    const failed = result.stdout.split('\n').find((line) => line.trimStart().startsWith('✖ INV'))?.trim() ?? '';
+    const caught = invariant === 'trash-purge'
+      ? result.status === 1 && result.stdout.includes('自動削除の反例') && result.stdout.includes('ERR_ASSERTION')
+      : result.status !== 0;
+    const failed = result.stdout.split('\n').find((line) => line.trimStart().startsWith(`✖ ${invariant}`))?.trim() ?? '';
     console.log(`${id} ${invariant} ${caught ? 'CAUGHT' : 'MISSED'}  ${label}  ${failed}`);
     if (!caught) missed += 1;
   } finally {
