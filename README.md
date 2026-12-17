@@ -6,7 +6,7 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 
 [使い方](#使い方) · [AI 連携](#ai-から登録する) · [手元で試す](#ローカルで試す) · [構成図](#システム構成) · [開発とテスト](#ローカル開発とテスト) · [運用](#設定と運用)
 
-![My Library のホームに並ぶ資料と、スマートフォン幅で開いたハンドドリップの分量早見表](docs/images/overview.png)
+![更新順の読書リストで、ハンドドリップの分量早見表の概要とタグを開いたところ](docs/images/overview.png)
 
 ## 使い方
 
@@ -14,8 +14,8 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 
 サンプルだけ試すなら、リンク先から `coffee.html` をダウンロードしてブラウザーで開きます。書庫への登録も試す場合は、先に [ローカル環境を起動](#ローカルで試す) してください。
 
-1. **登録する**　ホームの「アップロード」で `docs/examples/coffee.html` を選び、プロジェクト名に「おうちコーヒー」と入力して「登録する」を押します。
-2. **開いて使う**　「ハンドドリップの分量早見表」を開き、「2 杯」を選ぶと、豆が **30 g**、お湯が **480 ml** に変わります。右上のチェックを押すと既読になり、一覧に戻ります。
+1. **登録する**　ホーム右上の「＋」から `docs/examples/coffee.html` を選び、プロジェクト名に「おうちコーヒー」と入力して「登録する」を押します。
+2. **開いて使う**　「ハンドドリップの分量早見表」を開き、「2 杯」を選ぶと、豆が **30 g**、お湯が **480 ml** に変わります。読み終えたら右上の「既読にして戻る」を押します。
 3. **更新する**　ホームで資料の「…」→「HTMLを差し替え…」を選ぶと、同じ URL のまま更新できます。前の版も残したい場合は、先に「HTMLをダウンロード」で保存します。
 
 <p align="center">
@@ -26,12 +26,13 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 
 ### タイトルを忘れても、本文から探せる
 
-ホームの「資料を検索」で「**蒸らす**」と入力してみてください。タイトルに含まれない言葉でも、本文の該当箇所が前後の文と一緒に表示されます。パソコンでは <kbd>/</kbd> で検索欄を開けます。
+ホームの検索欄に「**蒸らす**」と入力してみてください。本文の該当箇所が前後の文と一緒に表示されます。パソコンでは <kbd>/</kbd> で検索欄に移れます。「未読」から検索しても既読の資料が見つかります。検索語を消すと元の一覧に戻ります。
 
 ![「蒸らす」で検索し、分量早見表の本文「30 秒蒸らす」が一覧に表示された結果](docs/images/find.png)
 
 - **まとめて読みたいとき**は「プロジェクト別」に切り替えます。「更新順」では、資料の下のプロジェクト名を押すと、そのプロジェクトだけを日付別に読めます。
-- **あとで読みたいとき**は、チェックを押さずにホームへ戻れば未読のままです。よく使う資料には星を付けると、別の端末でも「お気に入り」から開けます。
+- **概要とタグを見るとき**は、行の右端の矢印を押します。星を付けた資料は、別の端末でも「お気に入り」から開けます。
+- **あとで読みたいとき**は「一覧」で戻ると未読のままです。ホームでは左の丸で既読と未読を切り替えます。行を右へ払って現れるボタンでも同じ操作ができます。間違えたら通知の「元に戻す」を押します。
 - **間違えて削除したとき**は「ゴミ箱」から元に戻せます。ゴミ箱に移してから 30 日が経過した資料は、日次処理で完全に削除されます。
 
 ## AI から登録する
@@ -126,7 +127,7 @@ Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクラ
 | コンポーネント | パス / リソース | 役割 |
 | --- | --- | --- |
 | **管理用 Worker** | `src/workers/admin/` (`my-library-admin`) | 管理画面、プロジェクト別一覧、全文・タグ検索、未読/お気に入り同期、プロジェクト移動、HTML ファイルのアップロード（新規登録・本文差し替え）、行メニューの「AIに質問する…」、ゴミ箱（移動・復元・タイトル確認つき完全削除）、日次 Cron Trigger による 30 日経過分の自動完全削除。iPhone のホーム画面から起動したときは、資料を Viewer と同じ処理（`handleDocumentRequest`）で Admin オリジンの `/d/<id>` に表示（iOS は別オリジンを Safari View Controller で開くため） |
-| **閲覧用 Worker** | `src/workers/viewer/` (`my-library-view`) | `/d/<id>` で資料を隔離表示。スクリプトは自動で実行し、通信・WebRTC・動的実行・難読化・入れ子フレームを使う資料だけスクリプト無効で開いて右上の稲妻アイコン（質問アイコンの左隣）で有効化（その表示中のみ、押すとアイコンは消える）。既読ボタン左隣の質問アイコンで ChatGPT・Gemini・Claude から質問先を選択（ゴミ箱内の資料では非表示）。右端のチェックアイコン（`POST /d/<id>/read`、同一オリジンのみ受付）でのみ既読化（開いただけでは未読のまま）。ゴミ箱内の資料は既読ボタンの代わりに「ゴミ箱」表示を出して読み取り専用でプレビュー |
+| **閲覧用 Worker** | `src/workers/viewer/` (`my-library-view`) | `/d/<id>` で資料を隔離表示。スクリプトは自動で実行し、通信・WebRTC・動的実行・難読化・入れ子フレームを使う資料だけスクリプト無効で開いて右上の稲妻アイコン（質問アイコンの左隣）で有効化（その表示中のみ、押すとアイコンは消える）。既読ボタン左隣の質問アイコンで ChatGPT・Gemini・Claude から質問先を選択（ゴミ箱内の資料では非表示）。「既読にして戻る」（`POST /d/<id>/read`、同一オリジンのみ受付）で表示した版を既読にして一覧に戻る。開くだけでは未読のまま。ゴミ箱内の資料は既読ボタンの代わりに「ゴミ箱」表示を出して読み取り専用でプレビュー |
 | **MCP Worker** | `src/workers/mcp/` (`my-library-mcp`) | ステートレスなリモート MCP サーバー（`agents/mcp/server` の `createMcpHandler` + `@modelcontextprotocol/server` v2 + `zod` v4 + Streamable HTTP）。5 ツール＋設計ガイド 1 リソースを提供し、Rate Limiting と Access JWT 検証を強制 |
 | **D1** | `migrations/0001_initial.sql` 〜 `0008_trash_generation.sql` | プロジェクト、資料メタデータ（`summary` / `tags_json` / `source`）、タグ索引（`document_tags`）、NFKC 正規化済み検索索引、状態同期、ゴミ箱（`deleted_at`）、冪等性キー、R2 後片付けキュー |
 | **R2** | `my-library-documents`（非公開） | バージョン付き不変キー（`docs/<id>/v<n>-<rand>.html`）で自己完結型 HTML 本体を保存。`r2.dev` 公開配信・カスタムドメインはいずれも無効 |
@@ -366,7 +367,7 @@ Worker は [db.ts](src/shared/db.ts) から資料を操作します。たとえ�
 | 登録・差し替え・部分編集 | [入力検証と置換](src/shared/document-input.ts)、[入力と応答の型](src/shared/types.ts)、[上限と保持期間](src/shared/document-limits.ts) | [入力と省略値](test/unit/document-input.test.ts)、[更新時の整合性](test/unit/db-consistency.test.ts) |
 | 検索・一覧・本文取得 | [照会と一覧用データの組み立て](src/shared/document-queries.ts)、[検索用の本文抽出](src/shared/html.ts)、[長文の分割と索引の更新](src/shared/document-search.ts) | [検索](test/unit/db-search.test.ts)、[長文と移行](test/unit/document-search.test.ts)、[一覧](test/unit/listing.test.ts) |
 | 既読・移動・ゴミ箱・R2 の回収 | [書き込み処理](src/shared/db.ts)、[管理 API と日次処理](src/workers/admin/index.ts) | [管理 API](test/unit/admin-api.test.ts)、[ゴミ箱](test/unit/db-trash.test.ts)、[削除と復元の競合](test/unit/trash-purge.test.ts) |
-| 管理画面・アップロード | [画面](web/index.html)、[操作](web/console.js)、[アセット生成](scripts/build-assets.mjs) | [一覧操作](test/e2e/console.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
+| 管理画面・アップロード | [画面](web/index.html)、[操作](web/console.js)、[アセット生成](scripts/build-assets.mjs) | [一覧操作](test/e2e/console.spec.ts)、[読書リストと閲覧後の復帰](test/e2e/reading-list.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
 | 閲覧・資料の隔離 | [Viewer](src/workers/viewer/index.ts)、[本文の加工](src/shared/html.ts)、[CSP](src/shared/security.ts) | [閲覧](test/e2e/viewer.spec.ts)、[隔離](test/e2e/isolation.spec.ts) |
 | MCP | [HTTP と認証](src/workers/mcp/index.ts)、[ツール定義と入出力](src/workers/mcp/server.ts) | [ツールの仕様](test/unit/mcp.test.ts)、[登録から閲覧まで](test/e2e/mcp.spec.ts) |
 | 認証・構成 | [認証](src/shared/auth.ts)、[Worker 設定生成](scripts/configure-workers.mjs) | [アクセス制御](test/unit/auth-and-security.test.ts)、[設定生成](test/unit/configure-workers.test.ts) |
