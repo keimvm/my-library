@@ -102,6 +102,10 @@ test.describe('Console and viewer appearance', () => {
     const notFoundRes = await page.goto(`${VIEWER_ORIGIN}/d/doesnotexist999`);
     expect(notFoundRes?.status()).toBe(404);
     await expectIconLinks();
+    expect(await background(page.locator('body'))).toBe('rgb(241, 245, 251)');
+    await page.goto(`${VIEWER_ORIGIN}/d/doesnotexist999?theme=dark`);
+    expect(await background(page.locator('body'))).toBe('rgb(17, 27, 44)');
+    await expect(page.getByRole('link', { name: 'My Library 一覧へ戻る' })).toBeInViewport();
   });
 
   test('applies the selected dark mode to the console, viewer shell, and dark-aware mobile tables', async ({ newOwnerContext }) => {
@@ -136,13 +140,14 @@ html{background:var(--bg);color-scheme:light dark}body{margin:0;padding:80px 16p
     // Console: the dark site theme paints the page and the browser chrome.
     await page.goto(`${ADMIN_ORIGIN}/?theme=dark`);
     await expect(page.locator('.row-wrap').filter({ hasText: darkAware.title })).toBeVisible();
-    expect(await background(page.locator('html'))).toBe('rgb(20, 20, 19)');
-    const darkChrome = page.locator('meta[name="theme-color"][content="#141413"]');
+    expect(await background(page.locator('html'))).toBe('rgb(17, 27, 44)');
+    expect(await background(page.locator('#mybriefs-pull-to-refresh'))).toBe('rgb(29, 42, 64)');
+    const darkChrome = page.locator('meta[name="theme-color"][content="#111b2c"]');
     expect(await darkChrome.evaluate((meta) => matchMedia(meta.getAttribute('media') ?? '').matches)).toBe(true);
 
     // Viewer: the shell turns dark and the document's own dark palette applies inside the frame.
     await page.goto(`${darkAware.url}?theme=dark`);
-    expect(await background(page.locator('body'))).toBe('rgb(20, 20, 19)');
+    expect(await background(page.locator('body'))).toBe('rgb(17, 27, 44)');
     const darkFrame = page.frameLocator('#document-sandbox');
     expect(await background(darkFrame.locator('body'))).toBe('rgb(20, 20, 19)');
     // Folded cards use the dark panel so the page's light text stays readable.
@@ -179,34 +184,34 @@ html{background:var(--bg);color-scheme:light dark}</style></head>
     const row = page.locator('.row-wrap').filter({ hasText: doc.title });
     await expect(row).toBeVisible();
     await expect(toggle).toHaveAttribute('aria-label', /表示: ライト/);
-    expect(await background(page.locator('html'))).toBe('rgb(250, 249, 245)');
+    expect(await background(page.locator('html'))).toBe('rgb(241, 245, 251)');
     await page.emulateMedia({ colorScheme: 'light' });
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-label', /表示: ダーク/);
-    expect(await background(page.locator('html'))).toBe('rgb(20, 20, 19)');
+    expect(await background(page.locator('html'))).toBe('rgb(17, 27, 44)');
 
     // Opening a document carries the mode to the viewer origin, which keeps it and cleans the URL.
     await row.locator('a.row').click();
     await page.waitForURL(doc.url);
     await expect(toggle).toHaveAttribute('aria-label', /表示: ダーク/);
-    expect(await background(page.locator('body'))).toBe('rgb(20, 20, 19)');
+    expect(await background(page.locator('body'))).toBe('rgb(17, 27, 44)');
     const frame = page.frameLocator('#document-sandbox');
     expect(await background(frame.locator('html'))).toBe('rgb(20, 20, 19)');
     // Titles and prose that mention the media query are shown as written.
     await expect(page).toHaveTitle(`${doc.title}｜My Library`);
     await expect(frame.locator('code')).toHaveText('@media (prefers-color-scheme: dark)');
     await page.reload();
-    expect(await background(page.locator('body'))).toBe('rgb(20, 20, 19)');
+    expect(await background(page.locator('body'))).toBe('rgb(17, 27, 44)');
 
     // Back to light from the viewer on a dark device; the console follows when returning home.
     await page.emulateMedia({ colorScheme: 'dark' });
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-label', /表示: ライト/);
-    expect(await background(page.locator('body'))).toBe('rgb(250, 249, 245)');
+    expect(await background(page.locator('body'))).toBe('rgb(241, 245, 251)');
     expect(await background(frame.locator('html'))).toBe('rgb(250, 249, 245)');
     await page.locator('.home-btn').click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);
     await expect(toggle).toHaveAttribute('aria-label', /表示: ライト/);
-    expect(await background(page.locator('html'))).toBe('rgb(250, 249, 245)');
+    expect(await background(page.locator('html'))).toBe('rgb(241, 245, 251)');
   });
 });

@@ -41,7 +41,7 @@ test.describe('Document lifecycle and downloads', () => {
       expect(head.headers()['cache-control']).toContain('no-store');
 
       await page.goto(origin + documentPath);
-      await expect(page.getByRole('button', { name: '既読にする' })).toBeVisible();
+      await expect(page.getByRole('button', { name: '既読にして戻る' })).toBeVisible();
       await expect(page.getByRole('link', { name: 'HTMLをダウンロード' })).toHaveCount(0);
     }
 
@@ -96,7 +96,8 @@ test.describe('Document lifecycle and downloads', () => {
       const manifest = await manifestRes.json();
       expect(manifest.name).toBe('My Library');
       expect(manifest.display).toBe('standalone');
-      expect(manifest.theme_color).toBe('#faf9f5');
+      expect(manifest.theme_color).toBe('#f1f5fb');
+      expect(manifest.background_color).toBe('#f1f5fb');
 
       await macPage.goto(`${ADMIN_ORIGIN}/`);
       await iphonePage.goto(`${ADMIN_ORIGIN}/`);
@@ -139,12 +140,12 @@ test.describe('Document lifecycle and downloads', () => {
       await iphonePage.goto(reg1.url);
       const frame = iphonePage.frameLocator('#document-sandbox');
       await expect(frame.locator('h1')).toHaveText(titleV1);
-      await expect(iphonePage.locator('a.home-btn')).toHaveAttribute('href', `${ADMIN_ORIGIN}/`);
+      await expect(iphonePage.locator('a.home-btn')).toHaveAttribute('href', `${ADMIN_ORIGIN}/#from=${reg1.document_id}`);
 
       await macPage.reload();
       await expect(macDocument.locator('.dot.on').first()).toBeVisible();
 
-      const readButton = iphonePage.getByRole('button', { name: '既読にする' });
+      const readButton = iphonePage.getByRole('button', { name: '既読にして戻る' });
       await expect(readButton).toBeInViewport();
       await readButton.click();
       await iphonePage.waitForURL(`${ADMIN_ORIGIN}/`);
@@ -158,7 +159,10 @@ test.describe('Document lifecycle and downloads', () => {
 
       await iphonePage.goto(reg1.url);
       await expect(iphonePage.getByRole('img', { name: '既読済み' })).toBeVisible();
-      await expect(iphonePage.getByRole('button', { name: '既読にする' })).toHaveCount(0);
+      await expect(iphonePage.getByRole('button', { name: '既読にして戻る' })).toHaveCount(0);
+      await iphonePage.getByRole('link', { name: '既読・戻る' }).click();
+      await iphonePage.waitForURL(`${ADMIN_ORIGIN}/`);
+      await expect(iphoneDocument.locator('.dot.read')).toBeVisible();
     });
 
     await test.step('Search by body on Mac and by title on iPhone', async () => {

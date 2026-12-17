@@ -1,24 +1,17 @@
 /* Derived from HTML共有くん's light theme (Apache License 2.0).
    Copyright 2026 Minoru Onda
-   Modified for My Library (2026): warm paper and ink from brief.css, hairlines around project
-   lists, and a terracotta accent for unread status and the active filter.
-   --t-base is required: the build uses it for the light theme-color. */
+   Modified for My Library (2026): blue reading list on white cards. */
 :root {
-  --t-head: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", sans-serif;
-  --t-head-weight: 600;
-  --t-base: #faf9f5;
-  --t-bar: #faf9f5;
-  --t-bar-line: #14141338;
-  --t-title: #141413;
-  --t-link: #4f70a0;
-  --t-dot: #c15f3c;
-  --t-line: #14141338;
-  --t-row-line: #1414131c;
-  --t-hover: #f1efe8;
-  --t-focus: rgba(193, 95, 60, .18);
-  --t-r: .9rem;
-  --t-surface: #fffffe;
-  --t-surface-solid: #fffffe;
-  --t-surface-shadow: inset 0 0 0 1px #1414131c;
-  --t-chip-bg: #efede6;
+  --t-base: #f1f5fb;
+  --panel: #fff;
+  --ink: #152c49;
+  --sub: #526682;
+  --line: #e4ebf4;
+  --soft: #edf3fc;
+  --accent: #105fc9;
+  --primary: #1465d7;
+  --accent-soft: #e1eeff;
+  --gold: #966006;
+  --danger: #af2c25;
+  --danger-soft: #fef3f2;
 }

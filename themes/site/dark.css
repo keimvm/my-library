@@ -1,23 +1,17 @@
-/* Site theme "light", dark-mode palette: the dark values of the html skill's brief.css
-   (warm near-black paper, light ink, a softer terracotta accent).
-   Applied when dark mode is selected. It redefines the --t-* variables
-   of light.css, so _base.css places them exactly as in light mode.
-   --t-base is required: the build uses it for the dark theme-color. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --t-base: #141413;
-    --t-bar: #141413;
-    --t-bar-line: #faf9f529;
-    --t-title: #faf9f5;
-    --t-link: #7191c0;
-    --t-dot: #d97757;
-    --t-line: #faf9f529;
-    --t-row-line: #faf9f517;
-    --t-hover: #292926;
-    --t-focus: rgba(217, 119, 87, .25);
-    --t-surface: #1f1f1d;
-    --t-surface-solid: #1f1f1d;
-    --t-surface-shadow: inset 0 0 0 1px #faf9f517;
-    --t-chip-bg: #292926;
+    --t-base: #111b2c;
+    --panel: #1d2a40;
+    --ink: #eff6ff;
+    --sub: #b7c8da;
+    --line: #304057;
+    --soft: #283851;
+    --accent: #85c0ff;
+    --primary: #1763bd;
+    --accent-soft: #233e62;
+    --gold: #fac360;
+    --danger: #ff9988;
+    --danger-soft: #3b1c1a;
   }
+  .project-icon { filter: brightness(1.52) saturate(.84); }
 }

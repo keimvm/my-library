@@ -76,6 +76,7 @@ test.describe('HTML upload and replacement', () => {
     await expect(row).toBeVisible();
     await expect(row.locator('.proj-badge')).toHaveText(project);
     await expect(row.locator('.t')).toHaveText(titleV1);
+    await row.locator('[data-action="expand"]').click();
     await expect(row.locator('.doc-summary')).toHaveText('管理画面からのアップロード確認');
     await expect(row.locator('.tag-btn', { hasText: '#直接登録' })).toBeVisible();
     await expect(row.locator('.dot.on')).toBeVisible();
@@ -91,7 +92,7 @@ test.describe('HTML upload and replacement', () => {
 
     await page.goto(viewerHref);
     await expect(page.frameLocator('#document-sandbox').locator('h1')).toHaveText(titleV1);
-    await page.getByRole('button', { name: '既読にする' }).click();
+    await page.getByRole('button', { name: '既読にして戻る' }).click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);
     await expect(documentRow(page, docId).locator('.dot.read').first()).toBeVisible();
 

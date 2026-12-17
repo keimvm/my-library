@@ -83,17 +83,21 @@ test.describe('Viewer navigation, reading and home screen', () => {
     await expect(page.getByRole('button', { name: 'この資料を信頼して操作を有効にする' })).toHaveCount(0);
 
     // The read button sits at the top-right edge, aligned vertically with the home button, visible without scrolling.
-    const readButton = page.getByRole('button', { name: '既読にする' });
+    const home = page.getByRole('link', { name: 'My Library 一覧へ戻る' });
+    const readButton = page.getByRole('button', { name: '既読にして戻る' });
+    await expect(home).toHaveText('一覧', { useInnerText: true });
+    await expect(home).toHaveAttribute('href', `${ADMIN_ORIGIN}/#from=${documentId}`);
+    await expect(readButton).toHaveText('既読にして戻る', { useInnerText: true });
     await expect(readButton).toBeInViewport();
     const viewportWidth = page.viewportSize()!.width;
-    const homeBox = await page.locator('a.home-btn').boundingBox();
+    const homeBox = await home.boundingBox();
     const readBox = await readButton.boundingBox();
+    const article = await page.locator('#document-sandbox').boundingBox();
+    expect(article!.y).toBeGreaterThanOrEqual(readBox!.y + readBox!.height);
+    expect(article!.y + article!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
     expect(Math.abs(readBox!.y + readBox!.height / 2 - (homeBox!.y + homeBox!.height / 2))).toBeLessThanOrEqual(1);
     expect(Math.abs(viewportWidth - (readBox!.x + readBox!.width) - homeBox!.x)).toBeLessThanOrEqual(1);
     expect(readBox!.x).toBeGreaterThan(viewportWidth / 2);
-    // Icon only, same size as the home button.
-    await expect(readButton).toHaveText('');
-    expect(Math.abs(readBox!.width - homeBox!.width)).toBeLessThanOrEqual(1);
 
     // Cross-site and origin-less posts cannot change read state.
     const foreign = await context.request.post(readUrl, {
@@ -107,6 +111,40 @@ test.describe('Viewer navigation, reading and home screen', () => {
     await readButton.click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);
     await expect(documentRow(page, documentId).locator('.dot.read').first()).toBeVisible();
+  });
+
+  test('viewer toolbar fits both labels and all controls at 320px and returns the read document ID', async ({ ownerPage: page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    const doc = await writeDocument('publish_html', {
+      project: '閲覧操作',
+      title: `狭幅の操作確認-${Date.now()}`,
+      html: '<p>操作の確認</p><script>function load() { return fetch("/data"); }</script>',
+    });
+    await page.goto(`${doc.url}?theme=dark`);
+    const home = page.getByRole('link', { name: 'My Library 一覧へ戻る' });
+    const read = page.getByRole('button', { name: '既読にして戻る' });
+    await expect(home).toHaveText('一覧', { useInnerText: true });
+    await expect(read).toHaveText('既読にして戻る', { useInnerText: true });
+    const controls = [
+      home,
+      page.getByRole('button', { name: /表示: ダーク/ }),
+      page.getByRole('button', { name: 'この資料を信頼して操作を有効にする' }),
+      page.getByRole('button', { name: 'この資料についてAIに質問する' }),
+      read,
+    ];
+    let right = 0;
+    for (const control of controls) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      expect(await control.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      const box = await control.boundingBox();
+      expect(box!.x).toBeGreaterThanOrEqual(right);
+      right = box!.x + box!.width;
+    }
+
+    await Promise.all([
+      page.waitForURL(`${ADMIN_ORIGIN}/?theme=dark#read=${doc.document_id}`, { waitUntil: 'commit' }),
+      read.click(),
+    ]);
   });
 
   test('home screen app opens documents on the console origin with the same isolation', async ({ newOwnerContext }) => {
@@ -153,7 +191,7 @@ test.describe('Viewer navigation, reading and home screen', () => {
     });
     expect(foreign.status()).toBe(403);
 
-    await page.getByRole('button', { name: '既読にする' }).click();
+    await page.getByRole('button', { name: '既読にして戻る' }).click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);
     await expect(documentRow(page, documentId).locator('.dot.read').first()).toBeVisible();
   });

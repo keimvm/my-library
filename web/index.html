@@ -8,9 +8,8 @@
   - Supply the upload limit and trash retention period from the shared document settings.
   - Added a timeline / project view switch, compact project links on rows, and date sections
     based on the individual documents in the timeline.
-  - Gave document titles more space, limited summaries to one line, and simplified tag buttons.
-  - Reworked the home toolbar, filters, and document lists for desktop and phone widths;
-    phone filters split the row into equal tabs, and project names sit below document titles in size.
+  - Added reading list cards, an always-visible search field, collapsible details, swipe actions,
+    and a modal action sheet for both desktop and phone widths.
   - Adapted console dashboard for Cloudflare Workers + D1 + R2 backend (/api/owner/*).
   - Replaced static list.json/localStorage sync with real-time server-backed sync for
     read/unread and favorite state across devices.
@@ -30,8 +29,6 @@
   - Opens documents through the console origin's /d/<id> when launched from the iOS home screen,
     which shows other origins in an in-app browser.
   - Moved inline console script into /console.js so ADMIN_CSP requires no 'unsafe-inline' script-src.
-  - Recolored the console to match the documents written with the html skill (brief.css): warm grays
-    on flat paper, hairlines instead of shadows, ink primary buttons, and terracotta accents for unread and selection.
   - Dropped web/page-list.js (its date helpers moved into /console.js) and styles for elements this
     console never renders.
 -->
@@ -48,337 +45,227 @@
 <!-- APP_ICON_LINKS -->
 <link rel="manifest" href="/app.webmanifest" crossorigin="use-credentials">
 <meta name="apple-mobile-web-app-title" content="My Library">
-<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#141413" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f1f5fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111b2c" media="(prefers-color-scheme: dark)">
 <script src="/pull-to-refresh.js" defer></script>
 <script src="/ask-ai.js" defer></script>
 <script src="/theme-toggle.js" defer></script>
 <script src="/console.js" defer></script>
 <style>
 :root {
-  /* Colors follow the html skill's brief.css: warm paper, ink, hairlines, and one accent. */
-  --ink: #141413;
-  --sub: #4c4b45;
-  --mut: #6e6c65;
-  --line: #e1dfd9;
-  --line-strong: #14141338;
-  --soft: #f1efe8;
-  --gold: #e0a526;
-  --danger: #d92d20;
-  --danger-soft: #fef3f2;
-  --panel: #fffffe;
-  --field: #fffffe;
-  --placeholder: #a3a19a;
-  --ink-faint: var(--mut);
-  --accent: #4f70a0;
-  --accent-strong: #3d5a85;
-  --accent-soft: #f1efe8;
-  --focus-ring: rgba(193, 95, 60, .18);
-  --star: var(--gold);
-  --chip: #f1efe8;
-  --shadow: 0 12px 32px rgba(20, 20, 19, .12);
-  --safe-top-inset: env(safe-area-inset-top, 0px);
-  --toolbar-height: 4.5rem;
-  --filters-height: 3rem;
-  --gutter: clamp(1.15rem, 3vw, 2.75rem);
+  --line-strong: color-mix(in srgb, var(--sub) 45%, transparent);
+  --focus-ring: var(--accent-soft);
+  --shadow: 0 20px 75px #040d1f29;
 }
 * { box-sizing: border-box; }
-html, body { min-height: 100%; }
-html { scroll-padding-top: calc(var(--safe-top-inset) + var(--toolbar-height) + var(--filters-height)); }
+[hidden] { display: none !important; }
+html { scroll-padding-block: 1rem 5rem; }
+html:has(dialog[open]) { overflow: hidden; overscroll-behavior: none; }
 body {
-  margin: 0;
-  color: var(--ink);
-  font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
-  font-size: 15px;
-  -webkit-text-size-adjust: 100%;
+  margin: 0; font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent;
 }
-.app { display: flex; min-height: 100dvh; }
-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-#home { flex: 1; display: block; }
-
-/* ── Library toolbar ── */
-.topbar {
-  position: sticky; top: 0; z-index: 12;
-  padding-top: var(--safe-top-inset);
+button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  border: 0; padding: 0; background: transparent; color: inherit; font: inherit; line-height: 1.4;
+  cursor: pointer; transition: background .14s, color .14s, transform .14s;
 }
-.topbar-inner, .chips, .home-content, .filter-note {
-  max-width: 68rem; margin-inline: auto;
+button:active { transform: scale(.965); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.icon-btn {
+  flex: none; width: 36px; height: 36px; border-radius: 50%; color: var(--sub);
+}
+.icon-btn:focus-visible, .read-toggle:focus-visible, .more:focus-visible,
+.swipe-read:focus-visible, .tag-btn:focus-visible { outline-offset: -3px; }
+.topbar svg, .chips svg, .view-switch svg, .row-wrap svg, .th svg, .waiting svg,
+#row-menu svg, #toast svg, .empty svg {
+  flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor;
+  stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.75;
+}
+.topbar, .home-content {
+  margin-inline: auto;
   padding-right: max(var(--gutter), env(safe-area-inset-right));
   padding-left: max(var(--gutter), env(safe-area-inset-left));
 }
-.topbar-inner {
-  height: var(--toolbar-height);
-  display: flex; align-items: center; gap: .75rem;
+.topbar {
+  --gutter: 30px; max-width: 1060px; display: flex; align-items: center; gap: 16px;
+  padding-top: env(safe-area-inset-top); min-height: calc(90px + env(safe-area-inset-top));
 }
-.brand, .tb-btn, #search-toggle, #search-clear, .chip {
-  display: inline-flex; align-items: center; justify-content: center;
-  padding: 0; border: 0; border-radius: .6rem;
-  background: transparent; color: inherit; font: inherit;
-  cursor: pointer; -webkit-tap-highlight-color: transparent;
-  transition: background .15s ease, color .15s ease;
+.brand { flex: none; gap: 10px; font: bold 20px/1.1 -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: -.9px; }
+.brand img { border-radius: 24%; }
+.topbar-actions { display: flex; align-items: center; gap: 14px; }
+#upload-open {
+  min-height: 38px; padding: 0 15px; border-radius: 24px; color: white; background: var(--primary);
+  box-shadow: 0 3px 6px #004dbe26, inset 0 1px 2px #ffffff45; font-size: 13px; font-weight: 600;
 }
-.brand {
-  flex: none; gap: .65rem;
-  margin-left: -.45rem; padding: .35rem .45rem;
-  font-size: 1.25rem; letter-spacing: -.025em;
-}
-.brand img { width: 2rem; height: 2rem; }
-.topbar-actions {
-  margin-left: auto; margin-right: -.5rem;
-  display: flex; align-items: center; gap: .75rem;
-}
-.tb-btn, #search-toggle, #search-clear { flex: none; width: 2.5rem; height: 2.5rem; }
-.tb-btn svg, #search-toggle svg, .chip svg, .tname-btn svg, .icon-btn svg, .proj-badge svg, .view-switch svg {
-  width: 1.15rem; height: 1.15rem; flex: none;
-  fill: none; stroke: currentColor; stroke-width: 1.75;
-  stroke-linecap: round; stroke-linejoin: round;
-}
-#upload-open { width: auto; gap: .5rem; padding-inline: 1rem; font-size: .84rem; font-weight: 600; }
-
-/* ── Search ── */
+#upload-open svg { width: 20px; height: 20px; }
 .search {
-  display: flex; align-items: center;
-  width: min(22rem, 31vw); height: 2.5rem;
-  border: 1px solid var(--line); border-radius: .6rem;
-  background: var(--panel); color: var(--mut);
+  display: flex; align-items: center; margin-left: auto; height: 38px; width: 100%; max-width: 284px;
+  background: var(--panel); color: var(--sub); border: 1px solid var(--line); border-radius: 15px;
 }
-.search:focus-within { box-shadow: 0 0 0 3px var(--focus-ring); }
-#search-toggle { width: 100%; height: 100%; padding: 0 .65rem 0 .8rem; gap: .55rem; font-size: .85rem; }
-#search-toggle kbd {
-  margin-left: auto; padding: 0 .35rem; border: 1px solid var(--line); border-radius: .28rem;
-  font: inherit; font-size: .75rem;
-}
-body.searching #search-toggle { width: 2.5rem; color: var(--ink); }
-body.searching #search-toggle :is(span, kbd, .search-icon),
-body:not(.searching) #search-toggle .back-icon { display: none; }
+.search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring); }
+.search button { width: 38px; height: 36px; border-radius: 50%; }
+.search button:focus-visible { outline-offset: -4px; }
 #q {
-  display: none; flex: 1; min-width: 0; height: 100%; padding: 0;
-  border: 0; background: transparent; color: var(--ink);
-  font: inherit; font-size: 16px;
+  flex: 1; min-width: 0; padding: 0; border: 0; outline: none; appearance: none;
+  background: transparent; color: var(--ink); font: inherit; font-size: 13px; line-height: 34px;
 }
-body.searching #q { display: block; }
-#q:focus { outline: 0; }
-#q::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
-#search-clear { display: none; width: 2.2rem; font-size: 1.1rem; }
-body.searching.has-query #search-clear { display: flex; }
-
-/* ── Filters ── */
-.chips { display: flex; gap: clamp(1rem, 2.6vw, 2rem); overflow-x: auto; scrollbar-width: none; }
-.chips::-webkit-scrollbar { display: none; }
-.chips:empty, body.searching .chips { display: none; }
+#q::placeholder { color: var(--sub); opacity: 1; }
+#q::-webkit-search-cancel-button, #q:placeholder-shown ~ #search-clear, #q:not(:placeholder-shown) ~ kbd { display: none; }
+.search kbd {
+  margin-right: 10px; min-width: 19px; border: 1px solid var(--line); border-radius: 4px;
+  text-align: center; font: 12px/18px -apple-system, sans-serif;
+}
+.home-content { --gutter: 24px; max-width: 846px; padding-block: 8px calc(100px + env(safe-area-inset-bottom)); }
+.chips { display: flex; align-items: center; justify-content: center; gap: 6px; }
 .chip {
-  flex: none; height: var(--filters-height); gap: .45rem;
-  border-radius: 0; border-bottom: 3px solid transparent;
-  font-size: .875rem; font-weight: 550; white-space: nowrap;
+  min-height: 41px; padding: 0 16px; gap: 9px; border-radius: 24px;
+  font-weight: 560; color: var(--sub); white-space: nowrap;
 }
-.chip:focus-visible { outline-offset: -3px; }
-.chip[data-filter="trash"] { margin-left: auto; }
-.chip .n {
-  min-width: 1.35rem; padding: 0 .4rem; border-radius: .45rem;
-  font-size: .73rem; line-height: 1.3rem; font-variant-numeric: tabular-nums;
+.chip .n, .tcount { font-size: 13px; font-weight: 500; white-space: nowrap; }
+.heading { display: flex; align-items: center; gap: 11px; min-height: 98px; padding-top: 14px; }
+.tray { flex: none; color: #3479ed; }
+.chips:has([data-filter="unread"].on) + .heading .tray { color: #087d79; }
+.chips:has([data-filter="favorite"].on) + .heading .tray { color: #d88210; }
+.chips:has([data-filter="trash"].on) + .heading .tray { color: #79859d; }
+h1 { margin: 0; font-size: 26px; line-height: 1.35; letter-spacing: -.035em; overflow-wrap: anywhere; }
+.tcount, .filter-note, .trash-note { font-size: 13px; color: var(--sub); }
+.view-switch {
+  display: flex; flex: none; gap: 2px; padding: 3px; margin-left: auto; border-radius: 11px;
+  background: color-mix(in srgb, var(--sub) 10%, transparent);
 }
-.chip.on { font-weight: 650; }
-.filter-note {
-  margin-block: 1.4rem 0;
-  font-size: .875rem; color: var(--sub); overflow-wrap: anywhere;
+.view-switch button { height: 29px; padding: 0 10px; border-radius: 8px; color: var(--sub); font-size: 12px; font-weight: 550; }
+.view-switch svg { width: 15px; height: 15px; }
+.view-switch [aria-pressed="true"] {
+  color: var(--ink); background: var(--panel); font-weight: 600; box-shadow: 0 1px 3px #16375b22;
 }
-.filter-note:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .85rem; }
-.filter-note .tname { flex: 1; font-size: 1.15rem; }
-.filter-note .tcount + span { flex-basis: 100%; }
-.focus-back {
-  padding: .45rem .75rem;
-  border: 1px solid var(--line-strong); border-radius: .5rem;
-  background: var(--panel); color: var(--ink);
-  font: inherit; font-size: .82rem; font-weight: 600; cursor: pointer;
-}
+.filter-note { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; overflow-wrap: anywhere; }
+.focus-back { color: var(--accent); min-height: 34px; flex: none; }
+.waiting { display: flex; align-items: center; gap: 12px; padding: 24px 8px; font-size: 15px; color: var(--sub); overflow-wrap: anywhere; }
+.waiting svg { color: var(--accent); animation: waiting 1s ease-in-out infinite alternate; }
+@keyframes waiting { from { opacity: .65; transform: translateX(-3px); } to { transform: translateX(3px); } }
+mark { color: inherit; background: #ffda6466; border-radius: 2px; }
 
-/* ── Periods and projects ── */
-.home-content { padding-block: 1.25rem calc(3.5rem + env(safe-area-inset-bottom)); }
-.view-switch:not([hidden]) {
-  float: right; display: flex; gap: .15rem; margin-left: .6rem;
-  padding: .2rem; border-radius: .7rem; background: var(--chip);
+.theme + .theme, .dgroup + .dgroup { margin-top: 20px; }
+.dhead, .th {
+  display: flex; align-items: center; gap: 9px; padding: 12px 22px 0; margin: 0;
+  color: var(--accent); font-size: 14px; font-weight: 600; line-height: 28px;
 }
-.view-switch button {
-  display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
-  min-height: 2rem; padding: 0 .8rem; border: 0; border-radius: .5rem;
-  font: inherit; font-size: .815rem; color: var(--sub); background: transparent;
-  cursor: pointer; -webkit-tap-highlight-color: transparent;
+.tname-btn, .proj-badge { min-width: 0; gap: 6px; text-align: left; overflow-wrap: anywhere; }
+.tname-btn { min-height: 36px; }
+.project-icon { width: 16px; height: 16px; }
+.row-wrap { position: relative; overflow: clip; touch-action: pan-y pinch-zoom; }
+.swipe-read {
+  position: absolute; inset: 0 auto 0 0; width: 90px; visibility: hidden;
+  background: #117455; color: white; font-weight: 600; flex-direction: column;
 }
-.view-switch svg { width: 1rem; height: 1rem; }
-.view-switch button[aria-pressed="true"] {
-  color: var(--ink); font-weight: 650; background: var(--panel);
-  box-shadow: 0 1px 3px #14141314, 0 0 0 1px var(--t-row-line);
+.row-wrap:is(.revealed, .dragging) .swipe-read { visibility: visible; }
+.row-wrap.revealed .row-surface { transform: translateX(90px); }
+.row-wrap.dragging .row-surface { transition: none; user-select: none; }
+.row-surface {
+  position: relative; padding: 0 16px 0 10px; background: var(--panel);
+  transition: transform .29s cubic-bezier(.16,.76,.36,1.08);
 }
-.view-switch button:hover { color: var(--ink); }
-.dgroup + .dgroup { margin-top: 1.65rem; }
-.dhead {
-  display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .65rem;
-  margin: 0 0 .8rem; font-size: 1rem; font-weight: 650; line-height: 1.5;
+.row-wrap:not(:last-child) .row-surface::after {
+  content: ""; position: absolute; left: 62px; right: 20px; bottom: 0; height: 1px; background: var(--line);
 }
-.view-switch:not([hidden]) + #tiles > :first-child .dhead { min-height: 2.4rem; align-content: center; }
-.dcount {
-  color: var(--mut); font-size: .8rem; font-weight: 450;
-}
-.dbody { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
-.theme { min-width: 0; padding: 1px; }
-.th {
-  display: flex; align-items: center; gap: .8rem;
-  padding: .75rem 1.35rem; border-bottom: 1px solid var(--line);
-}
-.tname { min-width: 0; margin: 0; font-size: 1rem; line-height: 1.5; overflow-wrap: anywhere; }
-.tname-btn {
-  display: inline-flex; align-items: center; gap: .6rem;
-  padding: 0; border: 0; background: transparent; text-align: left;
-  cursor: pointer; text-underline-offset: .2em;
-}
-.tname-btn svg { color: var(--mut); }
-.tname-btn::after {
-  content: ""; width: .35rem; height: .35rem; flex: none;
-  border-top: 1.5px solid var(--mut); border-right: 1.5px solid var(--mut); transform: rotate(45deg);
-}
-@media (hover: hover) { .tname-btn:hover { text-decoration: underline; } }
-.th .tname { font-size: .875rem; }
-.tcount { margin-left: auto; font-size: .8rem; color: var(--mut); white-space: nowrap; }
-
-/* ── Documents ── */
-.row-wrap {
-  --indent: 1.25rem;
-  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto;
-  gap: .4rem 1.25rem; align-items: start;
-  padding: 1.125rem .75rem .875rem 1.35rem;
-  transition: background .12s ease;
-}
-.row-wrap:first-child { border-top-left-radius: inherit; border-top-right-radius: inherit; }
-.row-wrap:last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
-.row-wrap + .row-wrap { border-top: 1px solid var(--line); }
+.row-line { display: flex; align-items: center; gap: 6px; padding: 13px 0; min-height: 81px; }
+.row-main { min-width: 0; flex: 1; }
 .row {
-  display: grid; grid-template-columns: var(--indent) minmax(0, 1fr);
-  color: inherit; font: inherit; text-decoration: none; cursor: pointer;
+  display: block; text-decoration: none; font-size: 16px; letter-spacing: .01em; line-height: 1.55;
+  color: inherit; font-weight: 450; overflow-wrap: anywhere;
 }
-/* The stretched link also covers the metadata. Project links, tags and actions sit above it. */
-.row::before { content: ""; position: absolute; inset: 0; border-radius: inherit; }
-.row .dot { position: relative; width: .5rem; height: .5rem; margin-top: .5rem; border-radius: 50%; }
-.row .dot.read {
-  width: 1rem; height: 1rem; margin: .25rem 0 0 -.25rem;
-  display: inline-flex; align-items: center; justify-content: center;
-  background: var(--chip); color: var(--mut);
+.row.is-unread { font-weight: 630; }
+.row::before { content: ""; position: absolute; inset: 0; }
+.row:focus-visible { outline: none; }
+.row-surface:has(.row:focus-visible) { outline: 2px solid var(--accent); outline-offset: -3px; }
+.read-toggle, .row-actions, .proj-badge, .expand, .detail { position: relative; }
+.read-toggle, .trash-status { flex: none; width: 46px; height: 46px; display: grid; place-items: center; border-radius: 50%; }
+.dot {
+  display: grid; place-items: center; width: 21px; height: 21px; border-radius: 50%;
+  border: 1.6px solid var(--accent); color: var(--accent);
 }
-.row .dot.read svg {
-  width: .68rem; height: .68rem;
-  fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
-}
-.row-main { position: relative; min-width: 0; overflow-wrap: anywhere; }
-.row .t, .snippet {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
-}
-.row .t { font-size: 1.0625rem; line-height: 1.5; font-weight: 500; }
-.row.is-unread .t { font-weight: 650; }
-.doc-summary, .snippet { margin-top: .375rem; font-size: .85rem; line-height: 1.6; color: var(--mut); }
-.doc-summary { max-width: 48em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.snippet { text-wrap: pretty; }
-.row-foot, .row-meta, .row-tags {
-  display: flex; align-items: center; flex-wrap: wrap;
-  gap: .35rem .5rem; min-width: 0; overflow-wrap: anywhere;
-}
+.dot.on::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.dot.read { border-color: var(--sub); color: var(--sub); background: var(--soft); }
+.dot svg { width: 15px; height: 15px; stroke-width: 2.4; }
+.read-toggle { z-index: 1; }
+.read-toggle:active { transform: scale(.85); }
 .row-foot {
-  grid-column: 1; padding-left: var(--indent); column-gap: 1rem;
-  font-size: .76rem; color: var(--mut); font-variant-numeric: tabular-nums;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; margin-top: 3px;
+  color: var(--sub); font-size: 12.5px;
 }
-.proj-badge {
-  padding: .12rem .5rem; border: 0; border-radius: .35rem;
-  background: var(--chip); color: var(--sub); font: inherit; font-weight: 500; line-height: 1.45;
+.row-foot time { white-space: nowrap; }
+.proj-badge { min-height: 26px; max-width: 100%; }
+.proj-badge svg, .tname-btn svg { width: 16px; height: 16px; }
+.row-actions { display: flex; }
+.row-line .icon-btn { width: 40px; height: 40px; }
+.row-line .icon-btn svg { width: 19px; height: 19px; }
+.row-more svg { fill: currentColor; stroke: none; }
+.star[aria-busy="true"], .read-toggle[aria-busy="true"] .dot { outline: 2px dotted var(--accent); }
+.expand svg { transition: transform .25s ease; }
+.expand[aria-expanded="true"] svg { transform: rotate(180deg); }
+.detail {
+  display: grid; grid-template-rows: 0fr; padding: 0 35px 0 52px;
+  transition: grid-template-rows .28s cubic-bezier(.25,.78,.28,1);
 }
-button.proj-badge {
-  position: relative; display: inline-flex; align-items: center; gap: .35rem;
-  min-height: 1.6rem; min-width: 0; max-width: min(100%, 22rem); cursor: pointer;
+.detail > div { min-height: 0; overflow: hidden; visibility: hidden; }
+.detail.open { grid-template-rows: 1fr; }
+.detail.open > div { visibility: visible; }
+.doc-summary, .snippet, .doc-info {
+  margin: 0 0 6px; color: var(--sub); line-height: 1.6; overflow-wrap: anywhere;
 }
-.proj-badge svg { width: .92rem; height: .92rem; }
-.proj-badge span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row-meta time { white-space: nowrap; }
-@media (hover: hover) { button.proj-badge:hover { background: var(--t-focus); color: var(--ink); } }
-.row-tags { gap: .15rem .25rem; }
+.detail > div > :last-child { margin-bottom: 15px; }
+.row-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag-btn {
-  position: relative; max-width: 100%; min-height: 1.5rem;
-  padding: .12rem .4rem; border: 0; border-radius: .35rem;
-  background: transparent; color: inherit; font: inherit; line-height: 1.45;
-  overflow-wrap: anywhere; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  padding: 0 8px; min-height: 26px; border-radius: 8px;
+  font-size: 12.5px; color: var(--sub); background: var(--soft); overflow-wrap: anywhere;
 }
-.tag-btn.on { background: var(--ink); color: var(--panel); }
-@media (hover: hover) { .tag-btn:hover { text-decoration: underline; text-underline-offset: .16em; } }
-.row-actions {
-  grid-area: 1 / 2 / 3; position: relative; margin-top: -.38rem;
-  display: flex; align-items: center; gap: .1rem;
-}
-.icon-btn {
-  width: 2.25rem; height: 2.25rem; padding: 0;
-  display: inline-flex; align-items: center; justify-content: center;
-  border: 0; border-radius: .55rem; background: transparent; color: var(--ink-faint);
-  cursor: pointer; transition: color .14s ease, background .14s ease, transform .14s ease;
-  -webkit-tap-highlight-color: transparent;
-}
-.icon-btn:active { transform: scale(.86); }
-.star.on svg { fill: currentColor; }
-.star.on { color: var(--star); }
-.icon-btn.row-more svg { fill: currentColor; stroke: none; }
-@media (hover: hover) {
-  .icon-btn:hover { background: var(--panel); color: var(--ink); }
-  .star:hover { color: var(--star); }
-}
-
-.more {
-  display: block; width: 100%; padding: .8rem 1.35rem;
-  border: 0; border-top: 1px solid var(--line); border-radius: 0 0 var(--t-r) var(--t-r);
-  background: transparent; font: inherit; font-size: .84rem;
-  text-align: left; cursor: pointer;
-}
-.focus-day .row .t { display: block; }
+.tag-btn.on { background: var(--accent-soft); color: var(--accent); }
+.more { width: 100%; padding: 12px; color: var(--accent); border-top: 1px solid var(--line); }
 .timeline-more { display: block; margin: 1rem auto 0; }
-.empty { padding: 4rem 1rem; text-align: center; color: var(--mut); font-size: .9rem; line-height: 1.8; overflow-wrap: anywhere; }
-
-/* ── Trash view ── */
-.trash-note { margin: 0; font-size: .82rem; line-height: 1.6; color: var(--mut); }
+.empty {
+  display: grid; justify-items: center; gap: 14px; padding: 80px 10px;
+  text-align: center; color: var(--sub); overflow-wrap: anywhere;
+}
+.empty svg { width: 40px; height: 40px; }
+.trash-note { margin: 0 0 16px; }
 .purge-in { color: var(--danger); font-weight: 600; }
-.icon-btn.restore { color: var(--accent); }
-@media (hover: hover) { .icon-btn.restore:hover { color: var(--accent-strong); } }
+.restore { color: var(--accent); }
 
-/* ── Row popover action menu ── */
-#menu-dismiss { position: fixed; inset: 0; z-index: 40; background: transparent; }
-#menu-dismiss[hidden], #row-menu[hidden], #toast[hidden] { display: none; }
 #row-menu {
-  position: fixed; z-index: 41;
-  width: min(14.5rem, calc(100vw - 1.5rem));
-  padding: .38rem;
-  border: 1px solid var(--line-strong); border-radius: 1rem;
-  background: var(--panel);
-  box-shadow: var(--shadow);
+  width: min(380px, 94vw); padding: 16px; max-width: none; max-height: 88dvh; overscroll-behavior: contain;
+  border: 1px solid var(--line); border-radius: 22px;
+  background: var(--panel); color: var(--ink); box-shadow: var(--shadow);
 }
+#row-menu[open] { animation: rise .15s ease-out; }
+dialog::backdrop { background: #0a112455; backdrop-filter: blur(2px); }
+.menu-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 6px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+.menu-head h2 { margin: 0; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
 .menu-item {
-  width: 100%; min-height: 2.5rem; padding: .5rem .7rem;
-  display: flex; align-items: center; gap: .6rem;
-  border: 0; border-radius: .65rem; background: transparent; color: var(--ink);
-  font: inherit; font-size: .84rem; text-align: left; text-decoration: none; cursor: pointer;
+  display: flex; align-items: center; justify-content: flex-start; gap: 12px;
+  width: 100%; min-height: 44px; padding: 0 10px; border-radius: 15px;
+  text-align: left; color: inherit; text-decoration: none;
 }
-.menu-item[hidden] { display: none; }
-.menu-item:not([hidden]) ~ .menu-item:not([hidden]) { border-top: 1px solid var(--line); border-radius: 0; }
-.menu-item:hover { background: var(--chip); }
-.menu-item.danger { color: var(--danger); }
-.menu-item.danger:hover { background: var(--danger-soft); }
+.menu-item.danger { color: var(--danger); margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--line); }
+.menu-item.danger:hover { background: var(--danger-soft); color: var(--danger); }
+@keyframes rise { from { opacity: .6; transform: translateY(3px); } }
+@keyframes sheet { from { opacity: .6; transform: translateY(20%); } }
 
 /* ── Modals (Upload / Move project / Delete with title confirmation) ── */
 .modal-backdrop {
-  position: fixed; inset: 0; z-index: 60;
-  display: grid; place-items: center; padding: 1rem;
-  background: rgba(20, 20, 19, .42);
+  padding: 0; border: 0; background: transparent; color: inherit;
+  width: min(30rem, calc(100% - 2rem)); max-width: none; max-height: none;
+  border-radius: 1.2rem; box-shadow: var(--shadow);
 }
-.modal-backdrop[hidden] { display: none; }
 .modal {
-  width: min(28rem, 100%);
+  width: 100%;
   max-height: calc(100dvh - 2rem);
   overflow-y: auto;
   padding: 1.35rem 1.4rem;
   border-radius: 1.2rem;
   background: var(--panel);
-  box-shadow: 0 24px 60px rgba(20, 20, 19, .18);
+  overscroll-behavior: contain;
 }
 .modal h2 { margin: 0 0 .5rem; font-size: 1.05rem; color: var(--ink); }
 .modal p { margin: .35rem 0 .9rem; font-size: .86rem; line-height: 1.65; color: var(--sub); }
@@ -386,7 +273,7 @@ button.proj-badge {
 .modal input, .modal select {
   width: 100%; min-height: 2.6rem; padding: .5rem .7rem;
   border: 1px solid var(--line-strong); border-radius: .65rem;
-  background: var(--field); color: var(--ink);
+  background: var(--t-base); color: var(--ink);
   font: inherit; font-size: 16px;
 }
 .modal input:focus, .modal select:focus {
@@ -399,7 +286,7 @@ button.proj-badge {
 /* Upload modal: quiet neutral surfaces, one accent color, generous spacing. */
 .upload-modal { width: min(30rem, 100%); padding: 1.6rem 1.6rem 1.35rem; }
 .upload-modal h2 { margin: 0; font-size: 1.1rem; font-weight: 700; letter-spacing: .01em; }
-.upload-modal > p { margin: .4rem 0 1.25rem; font-size: .82rem; line-height: 1.6; color: var(--mut); }
+.upload-modal > p { margin: .4rem 0 1.25rem; font-size: .82rem; line-height: 1.6; color: var(--sub); }
 .upload-modal .field { margin-top: 1rem; }
 .upload-modal [hidden] { display: none; }
 .upload-modal .field > label {
@@ -408,10 +295,10 @@ button.proj-badge {
 .upload-modal input, .upload-modal select {
   min-height: 2.75rem; padding: .55rem .8rem;
   border: 1px solid var(--line-strong); border-radius: .7rem;
-  background: var(--field);
+  background: var(--t-base);
   transition: border-color .15s ease, box-shadow .15s ease;
 }
-.upload-modal input::placeholder { color: var(--placeholder); }
+.upload-modal input::placeholder { color: var(--sub); }
 .upload-modal input:focus, .upload-modal select:focus {
   border-color: var(--ink); box-shadow: 0 0 0 3px var(--focus-ring);
 }
@@ -420,7 +307,7 @@ button.proj-badge {
 .select-wrap::after {
   content: ""; position: absolute; top: 50%; right: .95rem;
   width: .45rem; height: .45rem; margin-top: -.32rem;
-  border-right: 1.5px solid var(--mut); border-bottom: 1.5px solid var(--mut);
+  border-right: 1.5px solid var(--sub); border-bottom: 1.5px solid var(--sub);
   transform: rotate(45deg); pointer-events: none;
 }
 .upload-modal select { appearance: none; -webkit-appearance: none; padding-right: 2.4rem; cursor: pointer; }
@@ -458,17 +345,17 @@ button.proj-badge {
 .dropzone.has-file .icon-file { display: block; }
 .dropzone-text { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
 .dropzone-title { font-size: .9rem; font-weight: 650; color: var(--ink); }
-.dropzone-sub { font-size: .74rem; font-weight: 400; color: var(--mut); }
+.dropzone-sub { font-size: .74rem; font-weight: 400; color: var(--sub); }
 .dropzone-file { font-size: .88rem; font-weight: 650; color: var(--ink); overflow-wrap: anywhere; }
 .upload-modal .dropzone.has-file {
   flex-direction: row; gap: .85rem;
   padding: .85rem 1rem;
   border-style: solid; border-color: var(--line-strong);
-  background: var(--field); text-align: left;
+  background: var(--t-base); text-align: left;
 }
-.dropzone.has-file:hover, .dropzone.has-file:focus-visible { border-color: var(--ink); background: var(--field); }
-.dropzone.has-file .dropzone-icon { background: var(--chip); box-shadow: none; }
-.dropzone.has-file .dropzone-title { font-size: .74rem; font-weight: 500; color: var(--mut); }
+.dropzone.has-file:hover, .dropzone.has-file:focus-visible { border-color: var(--ink); background: var(--t-base); }
+.dropzone.has-file .dropzone-icon { background: var(--soft); box-shadow: none; }
+.dropzone.has-file .dropzone-title { font-size: .74rem; font-weight: 500; color: var(--sub); }
 .dropzone.has-file .dropzone-sub { display: none; }
 
 .upload-optional { margin-top: 1rem; }
@@ -491,19 +378,19 @@ button.proj-badge {
 #drop-overlay {
   position: fixed; inset: 0; z-index: 55;
   display: grid; place-items: center; padding: 1.5rem;
-  background: rgba(20, 20, 19, .34);
+  background: #0a112455;
   pointer-events: none;
 }
 #drop-overlay[hidden] { display: none; }
 .drop-overlay-card {
   padding: 1.4rem 2rem; border: 2px dashed #fff; border-radius: 1.2rem;
-  background: rgba(20, 20, 19, .82); color: #faf9f5;
+  background: #152c49e6; color: #fff;
   font-size: .95rem; font-weight: 700; text-align: center;
 }
 .target-title-box {
   padding: .65rem .8rem; border-radius: .65rem;
-  background: var(--danger-soft); border: 1px solid #fecdca;
-  color: #7a271a; font-size: .88rem; font-weight: 700; overflow-wrap: anywhere;
+  background: var(--danger-soft); border: 1px solid var(--danger);
+  color: var(--danger); font-size: .88rem; font-weight: 700; overflow-wrap: anywhere;
 }
 .modal-error { margin-top: .5rem; color: var(--danger); font-size: .8rem; min-height: 1.1rem; }
 .modal-actions { margin-top: 1.1rem; display: flex; justify-content: flex-end; gap: .55rem; }
@@ -513,187 +400,171 @@ button.proj-badge {
   background: var(--panel); color: var(--ink); font: inherit; font-size: .85rem; font-weight: 650;
   cursor: pointer;
 }
-.btn.primary { border-color: transparent; background: var(--ink); color: var(--panel); }
-.btn.danger { border-color: transparent; background: var(--danger); color: #fff; }
+.btn.primary { border-color: transparent; background: var(--primary); color: white; }
+.btn.danger { border-color: transparent; background: #ac312a; color: #fff; }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 
 #toast {
-  position: fixed; z-index: 70;
-  left: 50%; bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
-  transform: translateX(-50%);
-  padding: .6rem 1.05rem; border-radius: 999px;
-  background: var(--ink); color: var(--panel); font-size: .82rem; font-weight: 600;
-  box-shadow: var(--shadow);
-  max-width: calc(100vw - 2rem); text-align: center;
-  display: flex; align-items: center; justify-content: center; gap: .85rem;
+  position: fixed; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  display: flex; align-items: center; gap: 15px; padding: 8px 12px 8px 20px;
+  width: max-content; max-width: 92%; border-radius: 14px; box-shadow: 0 6px 24px #04121a2b;
+  color: var(--t-base); background: var(--ink); overflow-wrap: anywhere; z-index: 2;
 }
-.toast-action {
-  flex: none; padding: .2rem .15rem; border: 0; background: transparent;
-  color: #e39a7d; font: inherit; font-weight: 750; cursor: pointer;
+#toast button { color: inherit; flex: none; min-height: 36px; }
+#toast button:focus-visible { outline-color: inherit; }
+.toast-action { text-decoration: underline; text-underline-offset: 4px; }
+@media (max-width: 790px) {
+  .home-content { --gutter: 18px; padding-block: 0 calc(78px + env(safe-area-inset-bottom)); }
+  .topbar { --gutter: 18px; gap: 9px; min-height: 0; flex-wrap: wrap; padding-block: calc(12px + env(safe-area-inset-top)) 12px; }
+  .topbar-actions { margin-left: auto; gap: 7px; }
+  #upload-open { padding: 0 11px; }
+  .search { max-width: none; order: 1; height: 40px; flex-basis: 100%; }
+  #q { font-size: 16px; }
+  .chips { justify-content: space-between; gap: 0; }
+  .chip { gap: 5px; padding: 0 6px; font-size: 13px; min-height: 44px; }
+  .heading { gap: 7px; min-height: 75px; padding-block: 20px 14px; }
+  h1 { font-size: 21px; }
+  .view-switch button { height: 34px; }
+  .detail { padding-right: 5px; }
 }
-
-@media (max-width: 46rem) {
-  :root { --gutter: 1rem; --toolbar-height: 3.75rem; --filters-height: 2.75rem; }
-  .topbar-actions { gap: .15rem; }
-  .brand { font-size: 1.1rem; gap: .5rem; }
-  .brand img { width: 1.75rem; height: 1.75rem; }
-  #upload-open, #search-toggle { width: 2.5rem; padding: 0; }
-  #upload-open span, #search-toggle :is(span, kbd) { display: none; }
-  .search { width: auto; background: transparent; color: var(--ink); border-color: transparent; }
-  body.searching .brand .label, body.searching #upload-open, body.searching #theme-toggle { display: none; }
-  body.searching .search, body.searching .topbar-actions { flex: 1; min-width: 0; }
-  body.searching .topbar-actions { margin-right: 0; }
-  .chips { gap: 0; }
-  .chip { flex: 1 1 0; min-width: 0; gap: .3rem; font-size: .82rem; }
-  .chip svg { display: none; }
-  .chip[data-filter="trash"] { margin-left: 0; }
-  .chip .n { min-width: 0; padding-inline: .25rem; font-size: .7rem; }
-  .home-content { padding-top: .9rem; }
-  .dhead { font-size: .94rem; gap: .1rem .45rem; margin-bottom: .6rem; }
-  .dcount { font-size: .75rem; }
-  .view-switch button { font-size: .78rem; padding-inline: .55rem; gap: .3rem; }
-  .view-switch svg { width: .9rem; height: .9rem; }
-  .th { padding: .65rem 1rem; }
-  .th .tname { font-size: .82rem; }
-  .row-wrap { --indent: 1rem; padding: 1rem 1rem .4rem; gap: .35rem; }
-  .row { grid-column: 1 / -1; }
-  .row .t { font-size: 1rem; -webkit-line-clamp: 3; }
-  .doc-summary { font-size: .82rem; }
-  .row-foot { display: contents; }
-  .row-tags { grid-column: 1 / -1; grid-row: 2; padding-left: var(--indent); margin-inline: -.3rem; gap: .15rem 0; }
-  .tag-btn { padding-inline: .3rem; }
-  .row-meta { align-self: center; padding-left: var(--indent); }
-  .row-meta:has(button.proj-badge) { flex-wrap: nowrap; }
-  button.proj-badge { min-height: 1.85rem; }
-  .row-actions { grid-area: auto / 2; margin: 0 -.6rem 0 0; }
-  .icon-btn { width: 2.5rem; height: 2.5rem; }
+@media (max-width: 560px) {
+  .home-content { --gutter: 13px; }
+  .topbar { --gutter: 14px; }
+  .brand { font-size: 19px; }
+  .topbar-actions { flex-direction: row-reverse; }
+  .icon-btn, #upload-open { width: 40px; height: 40px; padding: 0; }
+  .search { border-radius: 12px; }
+  #upload-open span, .search kbd, .chip svg { display: none; }
+  .chip { font-size: 12.5px; gap: 4px; }
+  .chip .n, .tcount { font-size: 12px; }
+  .heading { min-height: 74px; }
+  .tray { width: 36px; height: 36px; }
+  h1 { font-size: 19px; }
+  .view-switch button { width: 39px; padding: 0; }
+  .view-switch svg { width: 17px; height: 17px; }
+  .view-switch span { position: absolute; width: 1px; overflow: hidden; clip-path: inset(50%); }
+  .dhead, .th { padding: 9px 15px 0; }
+  .row-surface { padding: 0 4px 0 3px; }
+  .row-wrap:not(:last-child) .row-surface::after { left: 44px; }
+  .row-line {
+    gap: 0; padding: 7px 0 4px; display: grid; grid-template-columns: 43px minmax(0,1fr) 44px;
+    align-items: start;
+  }
+  .row-line .icon-btn, .read-toggle, .trash-status { width: 44px; height: 44px; }
+  .row-main { display: contents; }
+  .row { grid-area: 1 / 2; padding: 7px 2px 2px 0; font-size: 15.5px; }
+  .row-foot { grid-area: 2 / 2; align-self: center; margin-top: -5px; padding-right: 46px; gap: 2px 8px; font-size: 12px; }
+  .proj-badge { font-size: 12px; min-height: 34px; }
+  .expand { grid-area: 1 / 3; }
+  .row-actions { grid-area: 2 / 2 / 3 / 4; justify-self: end; margin-top: -6px; }
+  .detail { padding-left: 43px; }
+  .tag-btn { min-height: 32px; }
+  #row-menu {
+    width: 100%; margin: auto auto 0; max-height: 90dvh;
+    border-radius: 21px 21px 0 0; padding: 18px 18px max(24px, env(safe-area-inset-bottom));
+  }
+  #row-menu[open] { animation: sheet .22s cubic-bezier(.18,.79,.28,1); }
+  .menu-item { min-height: 48px; font-size: 15px; }
+  #toast { font-size: 13px; gap: 8px; bottom: calc(15px + env(safe-area-inset-bottom)); padding: 6px 10px 6px 15px; }
+  #toast .icon-btn { width: 30px; }
 }
-@media (max-width: 28rem) {
-  :root { --gutter: .8rem; }
-  .chip { font-size: .8rem; gap: .25rem; }
-  .chip .n { padding-inline: 0; }
-}
-@media (max-width: 24rem) {
-  .view-switch svg { display: none; }
-}
-@media (max-width: 22.5rem) {
-  :root { --filters-height: 3rem; }
-  .chip { flex-direction: column; gap: 0; }
-  .chip .n { line-height: 1.05rem; }
-  .view-switch button { padding-inline: .4rem; }
-  .row-meta { gap: .3rem; font-size: .71rem; }
-  button.proj-badge { padding-inline: .3rem; gap: .2rem; }
+@media (max-width: 370px) {
+  .chip .n { position: absolute; clip-path: inset(50%); }
+  .tray { display: none; }
+  .row-foot time:not(.purge-in) { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    scroll-behavior: auto !important;
-    transition-duration: .01ms !important;
-    animation-duration: .01ms !important;
-  }
-}
-/* ── Dark mode: theme surfaces come from themes/site/dark.css;
-   these rules cover the screen's own colors that are not theme variables. ── */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --ink: #faf9f5;
-    --sub: #b0aea5;
-    --mut: #a19f97;
-    --line: #2f2e2b;
-    --line-strong: #faf9f529;
-    --soft: #1c1c1a;
-    --danger: #ff7a6e;
-    --danger-soft: #3b1c1a;
-    --panel: #1f1f1d;
-    --field: #141413;
-    --placeholder: #6f6e68;
-    --accent: #7191c0;
-    --accent-strong: #8fa9d0;
-    --accent-soft: #292926;
-    --focus-ring: rgba(217, 119, 87, .25);
-    --chip: #292926;
-    --shadow: 0 12px 32px rgba(0, 0, 0, .45);
-  }
-  .modal-backdrop { background: rgba(0, 0, 0, .55); }
-  .modal { box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }
-  .target-title-box { border-color: #6e2a23; color: #ffb4a9; }
-  .toast-action { color: #b5532f; }
+  *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+  button:active, .read-toggle:active { transform: none; }
 }
 </style>
 </head>
 <body>
-<div class="app">
-  <main>
-    <div id="home">
-      <header class="topbar">
-        <div class="topbar-inner">
-          <button class="brand" id="brand" type="button" title="トップへ戻る">
-            <img src="/icons/icon-192.png" width="32" height="32" alt="">
-            <span class="label">My Library</span>
-          </button>
-          <div class="topbar-actions">
-            <div class="search" id="search">
-              <button id="search-toggle" type="button" aria-label="資料を検索" aria-keyshortcuts="/" aria-controls="q" aria-expanded="false">
-                <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m20 20-4.5-4.5"/></svg>
-                <svg class="back-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
-                <span>資料を検索</span><kbd aria-hidden="true">/</kbd>
-              </button>
-              <input id="q" type="search" aria-label="タイトル・概要・タグ・本文・プロジェクトで検索" placeholder="すべての資料を検索" autocomplete="off" tabindex="-1">
-              <button id="search-clear" type="button" aria-label="検索語を消す">×</button>
-            </div>
-            <button class="tb-btn icon" id="upload-open" type="button" aria-label="HTMLをアップロード" title="HTMLファイルをアップロード">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m-5 5 5-5 5 5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
-              <span>アップロード</span>
-            </button>
-            <button class="tb-btn icon" id="theme-toggle" type="button" aria-label="表示モードを切り替える" title="表示モードを切り替える">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg>
-            </button>
-          </div>
-        </div>
-        <nav class="chips" id="chips" aria-label="一覧の絞り込み"></nav>
-      </header>
-
-      <div class="filter-note" id="filter-note" hidden></div>
-
-      <div class="home-content">
-        <div class="view-switch" id="view-switch" role="group" aria-label="一覧の表示方法" hidden>
-          <button id="view-recent" type="button" aria-pressed="true" aria-controls="tiles">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l4 2.5"/></svg>
-            更新順
-          </button>
-          <button id="view-projects" type="button" aria-pressed="false" aria-controls="tiles">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 6a2 2 0 0 1 2-2H10l2.5 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z"/></svg>
-            プロジェクト別
-          </button>
-        </div>
-        <div id="tiles" aria-live="polite"></div>
-      </div>
+<header class="topbar">
+  <button class="brand" id="brand" type="button" title="トップへ戻る">
+    <img src="/icons/icon-192.png" width="28" height="28" alt="">
+    My Library
+  </button>
+  <div class="search" id="search" role="search">
+    <button id="search-toggle" type="button" aria-label="資料を検索" aria-controls="q" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m20 20-4.5-4.5"/></svg>
+    </button>
+    <input id="q" type="search" aria-label="タイトル・概要・タグ・本文・プロジェクトで検索" aria-keyshortcuts="/" placeholder="すべての資料を検索" autocomplete="off">
+    <button id="search-clear" type="button" aria-label="検索語を消す">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+    <kbd aria-hidden="true">/</kbd>
+  </div>
+  <div class="topbar-actions">
+    <button class="icon-btn" id="theme-toggle" type="button" aria-label="表示モードを切り替える"></button>
+    <button id="upload-open" type="button" aria-label="HTMLをアップロード" title="HTMLファイルをアップロード">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      <span>資料を追加</span>
+    </button>
+  </div>
+</header>
+<main class="home-content">
+  <nav class="chips" id="chips" aria-label="一覧の絞り込み"></nav>
+  <div class="heading" id="heading" hidden>
+    <svg class="tray" aria-hidden="true" width="46" height="46" viewBox="0 0 48 48">
+      <rect x="4" y="10" width="40" height="32" rx="7" fill="currentColor"/>
+      <g stroke="#a7c3df">
+        <rect x="12" y="5" width="25" height="29" rx="3" fill="#eaf4ff" transform="rotate(10 24 18)"/>
+        <rect x="10" y="6" width="25" height="29" rx="3" fill="white" transform="rotate(-9 24 18)"/>
+      </g>
+      <path d="m14 13 14-2m-13 7 10-1.5" stroke="#9cb1c9" stroke-linecap="round" stroke-width="2"/>
+      <path d="M3 21h11q3 0 5 4h10q2-4 5-4h11l-1 15q0 7-7 7H11q-7 0-7-7z" fill="currentColor"/>
+      <path d="M3 21h11q3 0 5 4h10q2-4 5-4h11l-1 6H4z" fill="#fff" opacity=".17"/>
+      <path d="M20 32h8" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
+    </svg>
+    <h1 id="list-title" tabindex="-1"></h1>
+    <span class="tcount" id="list-count"></span>
+    <div class="view-switch" id="view-switch" role="group" aria-label="一覧の表示方法" hidden>
+      <button id="view-recent" type="button" aria-pressed="true" aria-controls="tiles" title="更新順">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l4 2.5"/></svg>
+        <span>更新順</span>
+      </button>
+      <button id="view-projects" type="button" aria-pressed="false" aria-controls="tiles" title="プロジェクト別">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 6a2 2 0 0 1 2-2H10l2.5 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z"/></svg>
+        <span>プロジェクト別</span>
+      </button>
     </div>
-  </main>
-</div>
+  </div>
+  <div class="filter-note" id="filter-note" hidden></div>
+  <div id="tiles"></div>
+  <span class="sr-only" id="announce" role="status"></span>
+</main>
 
-<div id="menu-dismiss" hidden></div>
-<div id="row-menu" role="menu" aria-label="資料の操作" hidden>
-  <button class="menu-item" id="menu-read-toggle" type="button" role="menuitem"></button>
-  <button class="menu-item" id="menu-move" type="button" role="menuitem">プロジェクトを移動…</button>
-  <button class="menu-item" id="menu-replace" type="button" role="menuitem">HTMLを差し替え…</button>
-  <a class="menu-item" id="menu-download" role="menuitem">HTMLをダウンロード</a>
-  <button class="menu-item" id="menu-copy-url" type="button" role="menuitem">閲覧URLをコピー</button>
-  <button class="menu-item" id="menu-ask-ai" type="button" role="menuitem" aria-haspopup="dialog">AIに質問する…</button>
-  <button class="menu-item danger" id="menu-delete" type="button" role="menuitem">ゴミ箱に移動</button>
-  <button class="menu-item" id="menu-restore" type="button" role="menuitem" hidden>元に戻す</button>
-  <button class="menu-item danger" id="menu-purge" type="button" role="menuitem" hidden>今すぐ完全に削除…</button>
-</div>
+<dialog id="row-menu" aria-labelledby="menu-title">
+  <div class="menu-head">
+    <h2 id="menu-title"></h2>
+    <button class="icon-btn" id="menu-dismiss" type="button" aria-label="閉じる">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div role="menu" aria-label="資料の操作">
+    <button class="menu-item" id="menu-read-toggle" type="button" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4.5 12 5 5 10-11"/></svg><span></span></button>
+    <button class="menu-item" id="menu-move" type="button" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2z"/></svg>プロジェクトを移動…</button>
+    <button class="menu-item" id="menu-replace" type="button" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 0 1 13-4l3 3m0-5v5h-5M20 14a8 8 0 0 1-13 4l-3-3m0 5v-5h5"/></svg>HTMLを差し替え…</button>
+    <a class="menu-item" id="menu-download" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>HTMLをダウンロード</a>
+    <button class="menu-item" id="menu-copy-url" type="button" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 15l6-6M10 7l3-3a5 5 0 0 1 7 7l-3 3M14 17l-3 3a5 5 0 0 1-7-7l3-3"/></svg>閲覧URLをコピー</button>
+    <button class="menu-item" id="menu-ask-ai" type="button" role="menuitem" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v13H9l-5 4zM8 9h8m-8 4h5"/></svg>AIに質問する…</button>
+    <button class="menu-item danger" id="menu-delete" type="button" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>ゴミ箱に移動</button>
+    <button class="menu-item" id="menu-restore" type="button" role="menuitem" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3.5 10a8.5 8.5 0 1 1 1.1 7"/></svg>元に戻す</button>
+    <button class="menu-item danger" id="menu-purge" type="button" role="menuitem" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>今すぐ完全に削除…</button>
+  </div>
+</dialog>
 
 <div id="drop-overlay" aria-hidden="true" hidden>
   <div class="drop-overlay-card">HTMLファイルをドロップしてアップロード</div>
 </div>
 
-<div class="modal-backdrop" id="upload-modal-backdrop" hidden>
-  <div class="modal upload-modal" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
+<dialog class="modal-backdrop" aria-labelledby="upload-modal-title" id="upload-modal-backdrop">
+  <div class="modal upload-modal">
     <h2 id="upload-modal-title">HTMLファイルをアップロード</h2>
     <p id="upload-modal-desc"></p>
-    <input id="upload-file-input" class="sr-only" type="file" accept=".html,.htm,text/html">
-    <label for="upload-file-input" class="dropzone" id="upload-dropzone" tabindex="0">
+    <input id="upload-file-input" class="sr-only" type="file" accept=".html,.htm,text/html" tabindex="-1">
+    <label for="upload-file-input" class="dropzone" id="upload-dropzone" tabindex="0" role="button">
       <span class="dropzone-icon" aria-hidden="true">
         <svg class="icon-upload" viewBox="0 0 24 24"><path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>
         <svg class="icon-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="m9 14 2 2 4-4"/></svg>
@@ -732,10 +603,10 @@ button.proj-badge {
       <button class="btn primary" id="upload-submit" type="button" disabled>登録する</button>
     </div>
   </div>
-</div>
+</dialog>
 
-<div class="modal-backdrop" id="move-modal-backdrop" hidden>
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="move-modal-title">
+<dialog class="modal-backdrop" aria-labelledby="move-modal-title" id="move-modal-backdrop">
+  <div class="modal">
     <h2 id="move-modal-title">プロジェクトを移動</h2>
     <p id="move-modal-desc"></p>
     <label for="move-project-select">既存のプロジェクトから選ぶ</label>
@@ -748,10 +619,10 @@ button.proj-badge {
       <button class="btn primary" id="move-submit" type="button">移動する</button>
     </div>
   </div>
-</div>
+</dialog>
 
-<div class="modal-backdrop" id="delete-modal-backdrop" hidden>
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+<dialog class="modal-backdrop" aria-labelledby="delete-modal-title" id="delete-modal-backdrop">
+  <div class="modal">
     <h2 id="delete-modal-title">資料を完全に削除</h2>
     <p>この操作は取り消せません。完全に削除すると、ゴミ箱・閲覧URLのすべてから本文が消去されます。確認のため、以下のタイトルを入力してください。</p>
     <div class="target-title-box" id="delete-target-title"></div>
@@ -763,7 +634,7 @@ button.proj-badge {
       <button class="btn danger" id="delete-submit" type="button" disabled>完全に削除</button>
     </div>
   </div>
-</div>
+</dialog>
 
 <div id="toast" role="status" hidden></div>
 

@@ -146,6 +146,7 @@ test.describe('Remote MCP and shared library', () => {
       await expect(row.locator('.proj-badge')).toHaveText(project);
       await expect(row.locator('.dot.on')).toBeVisible();
 
+      await row.locator('[data-action="expand"]').click();
       await expect(row.locator('.doc-summary')).toHaveText('Cloudflare Access Managed OAuthとWorkers MCPの設計概要');
       await expect(row.locator('.row-foot time')).toHaveAttribute('title', /登録元: chatgpt/);
       await expect(row.locator('.tag-btn')).toHaveText(['#MCP', '#Cloudflare', '#日本語タグ']);
@@ -153,6 +154,8 @@ test.describe('Remote MCP and shared library', () => {
       await expect(desktopPage.locator('#filter-note')).toContainText('タグ「日本語タグ」を表示中');
       await expect(desktopPage.locator('.row-wrap')).not.toHaveCount(0);
       for (const tagRow of await desktopPage.locator('.row-wrap').all()) {
+        const expand = tagRow.locator('[data-action="expand"]');
+        if (await expand.getAttribute('aria-expanded') === 'false') await expand.click();
         await expect(tagRow.locator('.tag-btn', { hasText: '#日本語タグ' })).toBeVisible();
       }
       await desktopPage.locator('#filter-note .focus-back').click();
@@ -176,7 +179,7 @@ test.describe('Remote MCP and shared library', () => {
 
       const beforeRead = await mcpPost(toolCall(41, 'get_document', { document_id: docId }));
       expect((beforeRead.json.result as DocumentResult).structuredContent.is_read).toBe(false);
-      const readButton = mobilePage.getByRole('button', { name: '既読にする' });
+      const readButton = mobilePage.getByRole('button', { name: '既読にして戻る' });
       await readButton.click();
       await mobilePage.waitForURL(`${ADMIN_ORIGIN}/`);
     });
