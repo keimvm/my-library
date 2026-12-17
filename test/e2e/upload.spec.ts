@@ -159,14 +159,35 @@ test.describe('HTML upload and replacement', () => {
     await expect(page.locator('#upload-title-input')).toHaveValue(title);
     await page.locator('#upload-project-select').selectOption({ label: project });
     let dropResponse = true;
+    const uploadHeld = Promise.withResolvers<void>();
     await page.route(`${ADMIN_ORIGIN}/api/owner/documents`, async (route) => {
       if (route.request().method() !== 'POST' || !dropResponse) return route.continue();
       dropResponse = false;
       await route.fetch();
+      await uploadHeld.promise;
       await route.abort('connectionreset');
     });
     await page.locator('#upload-submit').click();
+    try {
+      await expect(page.locator('#upload-cancel')).toBeDisabled();
+      await expect(page.locator('#upload-submit')).toBeDisabled();
+      await expect(page.locator('#upload-file-input')).toBeDisabled();
+      await expect(page.locator('#upload-title-input')).toBeDisabled();
+      await page.locator('#upload-dropzone').evaluate((zone) => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File([], 'empty.html'));
+        zone.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
+      });
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#upload-file-meta')).toHaveText('retry.html');
+      await expect(page.locator('#upload-modal-backdrop')).toBeVisible();
+    } finally {
+      uploadHeld.resolve();
+    }
     await expect(page.locator('#upload-modal-error')).not.toBeEmpty();
+    await expect(page.locator('#upload-cancel')).toBeEnabled();
+    await expect(page.locator('#upload-file-input')).toBeEnabled();
+    await expect(page.locator('#upload-title-input')).toBeEditable();
     await page.locator('#upload-submit').click();
     await expect(page.locator('#upload-modal-backdrop')).toBeHidden();
     const uploaded = page.locator(`.row-wrap:has(.t:text-is("${title}"))`);

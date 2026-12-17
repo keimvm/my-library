@@ -1,5 +1,3 @@
-const MAX_SEARCH_TEXT_LENGTH = 200_000;
-
 // An HTML comment as browsers parse it: `<!-->` and `<!--->` close immediately, `--!>` also ends a
 // comment, and the body never runs past the first end (so backtracking cannot stretch one comment over
 // later markup). Otherwise markup the browser executes, such as a script ahead of the viewer guard,
@@ -70,13 +68,13 @@ export function extractSearchText(html: string): string {
     .replace(/<svg\b[^<>]*class\s*=\s*["'][^"']*\bbrief-defs\b[^"']*["'][^<>]*>[\s\S]*?(?:<\/svg\s*>|$)/gi, ' ')
     .replace(/<(head|template)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ');
 
-  const plain = normalizeForSearch(decodeHtmlEntities(withoutNoise.replace(/<[^<>]+>/g, ' ')))
+  // Inline formatting can split a single word. Keep explicit whitespace and block separators.
+  const text = withoutNoise
+    .replace(/<\/?(?:a|abbr|b|bdi|bdo|cite|code|del|dfn|em|i|ins|kbd|mark|q|s|samp|small|span|strong|sub|sup|time|u|var|wbr)(?=[\s/>])[^<>]*>/gi, '')
+    .replace(/<[^<>]+>/g, ' ');
+  return normalizeForSearch(decodeHtmlEntities(text))
     .replace(/\s+/g, ' ')
     .trim();
-
-  return plain.length > MAX_SEARCH_TEXT_LENGTH
-    ? plain.slice(0, MAX_SEARCH_TEXT_LENGTH)
-    : plain;
 }
 
 /** Unicode normalization shared by stored search columns and search queries. */

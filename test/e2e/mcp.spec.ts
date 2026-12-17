@@ -17,6 +17,22 @@ type DocumentResult = { isError?: boolean; structuredContent: Record<string, unk
 type SearchResult = { isError?: boolean; structuredContent: { documents: { document_id: string; url: string }[] } };
 
 test.describe('Remote MCP and shared library', () => {
+  test('a 5 MiB HTML file full of JSON escapes round-trips through both upload routes', async ({ ownerPage: page }) => {
+    const start = '<pre>';
+    const end = '</pre>';
+    const html = start + '"'.repeat(5 * 1024 * 1024 - start.length - end.length) + end;
+    const payload = { title: 'エスケープ', project: '容量確認', html };
+    const { document_id: id } = await writeDocument('publish_html', payload);
+    const headers = { 'x-my-library-client': 'console', origin: ADMIN_ORIGIN, 'sec-fetch-site': 'same-origin' };
+    const created = await page.request.post(`${ADMIN_ORIGIN}/api/owner/documents`, { headers, data: payload });
+    expect(created.status()).toBe(201);
+    for (const docId of [id, (await created.json()).document.id]) {
+      const download = await page.request.get(`${ADMIN_ORIGIN}/d/${docId}/download`);
+      expect(download.status()).toBe(200);
+      expect((await download.body()).equals(Buffer.from(html))).toBe(true);
+    }
+  });
+
   test('rejects unauthenticated, wrong-token, and service-token requests to /mcp', async () => {
     const noAuth = await fetch(MCP_ENDPOINT, {
       method: 'POST',

@@ -128,7 +128,7 @@ Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクラ
 | **管理用 Worker** | `src/workers/admin/` (`my-library-admin`) | 管理画面、プロジェクト別一覧、全文・タグ検索、未読/お気に入り同期、プロジェクト移動、HTML ファイルのアップロード（新規登録・本文差し替え）、行メニューの「AIに質問する…」、ゴミ箱（移動・復元・タイトル確認つき完全削除）、日次 Cron Trigger による 30 日経過分の自動完全削除。iPhone のホーム画面から起動したときは、資料を Viewer と同じ処理（`handleDocumentRequest`）で Admin オリジンの `/d/<id>` に表示（iOS は別オリジンを Safari View Controller で開くため） |
 | **閲覧用 Worker** | `src/workers/viewer/` (`my-library-view`) | `/d/<id>` で資料を隔離表示。スクリプトは自動で実行し、通信・WebRTC・動的実行・難読化・入れ子フレームを使う資料だけスクリプト無効で開いて右上の稲妻アイコン（質問アイコンの左隣）で有効化（その表示中のみ、押すとアイコンは消える）。既読ボタン左隣の質問アイコンで ChatGPT・Gemini・Claude から質問先を選択（ゴミ箱内の資料では非表示）。右端のチェックアイコン（`POST /d/<id>/read`、同一オリジンのみ受付）でのみ既読化（開いただけでは未読のまま）。ゴミ箱内の資料は既読ボタンの代わりに「ゴミ箱」表示を出して読み取り専用でプレビュー |
 | **MCP Worker** | `src/workers/mcp/` (`my-library-mcp`) | ステートレスなリモート MCP サーバー（`agents/mcp/server` の `createMcpHandler` + `@modelcontextprotocol/server` v2 + `zod` v4 + Streamable HTTP）。5 ツール＋設計ガイド 1 リソースを提供し、Rate Limiting と Access JWT 検証を強制 |
-| **D1** | `migrations/0001_initial.sql` 〜 `0006_document_listing.sql` | プロジェクト、資料メタデータ（`summary` / `tags_json` / `source`）、タグ索引（`document_tags`）、NFKC 正規化済み検索索引、状態同期、ゴミ箱（`deleted_at`）、冪等性キー、R2 後片付けキュー |
+| **D1** | `migrations/0001_initial.sql` 〜 `0008_trash_generation.sql` | プロジェクト、資料メタデータ（`summary` / `tags_json` / `source`）、タグ索引（`document_tags`）、NFKC 正規化済み検索索引、状態同期、ゴミ箱（`deleted_at`）、冪等性キー、R2 後片付けキュー |
 | **R2** | `my-library-documents`（非公開） | バージョン付き不変キー（`docs/<id>/v<n>-<rand>.html`）で自己完結型 HTML 本体を保存。`r2.dev` 公開配信・カスタムドメインはいずれも無効 |
 | **Cloudflare Access** | `config/access.example.json`, `scripts/apply-access.mjs` | Admin・Viewer は本人 GitHub SSO、MCP は本人 GitHub SSO + Managed OAuth（DCR 有効）の計 3 アプリ |
 | **MCP Server Portal** | `config/mcp-portal.example.json`, `scripts/apply-mcp-portal.mjs` | AI クライアントの共通入口 `https://mcp.example.com/mcp`。Portal 用 Access アプリ（本人 GitHub SSO + Managed OAuth / DCR + ローカルエージェント用 Service Token）、上流 MCP サーバー `my-library`、Origin 専用 Service Token、DNS CNAME を管理 |
@@ -189,7 +189,7 @@ Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクラ
 
 #### 2. `search_documents`
 
-検索語と検索対象をともに NFKC 正規化して照合するため、全角・半角の違いを問わず一致します。検索結果に HTML 全文は含めません。
+検索語と検索対象をともに NFKC 正規化して照合するため、全角・半角の違いを問わず一致します。強調やリンクのタグをまたぐ語も検索できます。長文の検索用テキストは D1 に分割して保存し、20 万文字を超えた部分も検索対象にします。検索結果に HTML 全文は含めません。
 
 - **入力**:
   - `query`（必須, 最大 300 文字）: 検索キーワード（空文字で最新一覧を取得可能）
@@ -238,7 +238,7 @@ Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクラ
 
 ### セキュリティ・制限値
 
-- **サイズ上限**: HTML 既定 5 MiB（`MAX_MCP_HTML_BYTES`）、HTTP JSON ボディ 6 MiB。
+- **サイズ上限**: HTML の標準上限は UTF-8 で 5 MiB（`MAX_MCP_HTML_BYTES`）です。通常の MCP リクエストは 6 MiB までです。`publish_html` と `update_document` は、HTML 原本とその他の JSON 部分の合計が 6 MiB 以内なら、エスケープ後の送信サイズが 11 MiB までのリクエストを受け付けます。管理画面の登録・差し替えも送信サイズは 11 MiB までです。
 - **レート制限**: Cloudflare Workers Rate Limitingにより、全体 60 回/60 秒（`MCP_RATE_LIMITER`）、書き込みツール 20 回/60 秒（`MCP_WRITE_RATE_LIMITER`）。
 - **オリジン・CSRF 保護**: `createMcpHandler` による `Host` / `Origin` 検証に加え、MCP ではブラウザ Cookie を受け付けず `Cf-Access-Jwt-Assertion` ヘッダのみを検証します。
 - **機密ログ抑止**: HTML 本文・JWT・Bearer トークン・シークレットは一切ログ出力しません。
@@ -364,7 +364,7 @@ Worker は [db.ts](src/shared/db.ts) から資料を操作します。たとえ�
 | 変更したい箇所 | 主な実装 | 関連するテスト |
 | --- | --- | --- |
 | 登録・差し替え・部分編集 | [入力検証と置換](src/shared/document-input.ts)、[入力と応答の型](src/shared/types.ts)、[上限と保持期間](src/shared/document-limits.ts) | [入力と省略値](test/unit/document-input.test.ts)、[更新時の整合性](test/unit/db-consistency.test.ts) |
-| 検索・一覧・本文取得 | [照会と一覧用データの組み立て](src/shared/document-queries.ts)、[検索用の本文抽出](src/shared/html.ts) | [検索](test/unit/db-search.test.ts)、[一覧](test/unit/listing.test.ts) |
+| 検索・一覧・本文取得 | [照会と一覧用データの組み立て](src/shared/document-queries.ts)、[検索用の本文抽出](src/shared/html.ts)、[長文の分割と索引の更新](src/shared/document-search.ts) | [検索](test/unit/db-search.test.ts)、[長文と移行](test/unit/document-search.test.ts)、[一覧](test/unit/listing.test.ts) |
 | 既読・移動・ゴミ箱・R2 の回収 | [書き込み処理](src/shared/db.ts)、[管理 API と日次処理](src/workers/admin/index.ts) | [管理 API](test/unit/admin-api.test.ts)、[ゴミ箱](test/unit/db-trash.test.ts)、[削除と復元の競合](test/unit/trash-purge.test.ts) |
 | 管理画面・アップロード | [画面](web/index.html)、[操作](web/console.js)、[アセット生成](scripts/build-assets.mjs) | [一覧操作](test/e2e/console.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
 | 閲覧・資料の隔離 | [Viewer](src/workers/viewer/index.ts)、[本文の加工](src/shared/html.ts)、[CSP](src/shared/security.ts) | [閲覧](test/e2e/viewer.spec.ts)、[隔離](test/e2e/isolation.spec.ts) |
@@ -507,9 +507,12 @@ npm run configure:workers
 npx wrangler d1 migrations apply my-library-db --remote --config src/workers/admin/wrangler.production.jsonc
 ```
 
-`migrations/` の未適用ファイル（`0001`〜`0006`）が既存データを保持したまま適用されます。`0004` はゴミ箱用の `deleted_at` 列を追加します（既存資料はすべて通常の資料のまま）。3 Worker とも `deleted_at` 列を参照するため、**`0004` の適用は各 Worker のデプロイより先に**行ってください（列の追加だけなので、適用後も旧版の Worker はそのまま動きます）。Admin Worker のデプロイで日次 Cron Trigger（毎日 03:17 JST）も登録されます。`0003` で追加された検索正規化キー（`search_meta`）の既存資料分は、マイグレーション後の検索時に Worker が自動補完します（1 リクエスト最大 200 件、残りは次回以降で補完）。`0005` は補完待ちの資料だけを載せる部分インデックスを追加し、補完が済んだ後の検索でこの確認が資料全体を走査しないようにします。
+**Worker のデプロイ前に、`0008` までのマイグレーションを適用してください。** 既存の資料は残ります。
 
-`0006` はゴミ箱の状態・更新日時・作成日時・プロジェクト ID の複合インデックスを追加します。最新の資料を指定件数だけ取り出すときの並べ替えを省き、プロジェクト別の件数と最終更新日時の集計にも使います。`0005` と `0006` はインデックスの追加のみで、適用とデプロイの順序は問いません。
+- `0003` で検索用の正規化キーを、`0004` でゴミ箱に移した日時を保存する列を追加します。Admin Worker のデプロイで日次削除の Cron Trigger が毎日 03:17（日本時間）に設定されます。
+- `0005` と `0006` は検索用データの補完と資料の一覧表示に使うインデックスを追加します。
+- `0007` は長文の検索用テーブルを追加します。既存資料はキーワード検索のたびに最大 4 件ずつ R2 の原本から索引を作り直します。再構築が済むまでは古い索引で検索します。ゴミ箱内の資料は復元後に処理します。新規登録と本文の差し替えは保存時に索引を作ります。
+- `0008` は資料をゴミ箱へ移すたびに増える番号を追加します。手動の完全削除では、確認画面の番号と本文の版が現在の資料と一致するかを確認します。更新前から開いていた管理画面では一覧を再読み込みしてください。
 
 #### 4. 各 Worker をデプロイ
 
@@ -600,7 +603,7 @@ npm run backup
 | AI クライアントの登録で `redirect_uri is not allowed by the account configuration` になる、または自動登録できない | そのクライアントのリダイレクト URI が Portal の許可リストにありません。`config/mcp-portal.local.json` の `portalOAuthAllowedRedirectUris` に追加して `portal:apply` を実行します。このスクリプトは許可リストを設定ファイルの内容で置き換えるため、ダッシュボードで追加した URI も設定ファイルに書いてください。Cloudflare は登録要求に許可外の URI が 1 つでもあると全体を拒否します。 |
 | Codex / Claude Code / Antigravity から Portal への接続が `401` / `403` になる | クライアント専用の Service Token が設定されていない、別クライアントのトークンを使っている、またはトークンが無効化・期限切れになっています。パスワード管理ツールの値と各設定ファイルのヘッダを確認してください。Origin 専用 Service Token をクライアントに使うと拒否されます。 |
 | 認証は通るがツール呼び出しで `401` / `403` が返る | Portal 経由の場合は、`portal:apply` の出力で `sync` が `status: ready` か、`MCP_PORTAL_TOKEN`（Workers Secret と Portal の上流認証情報）と Origin 専用 Service Token が一致しているか確認します（更新手順は [docs/mcp-portal-operations.md](docs/mcp-portal-operations.md) の 5-3 節）。直結の場合は、`src/workers/mcp/wrangler.production.jsonc` の `MCP_ACCESS_AUD` が `apply-access.mjs` 出力の `mcpOwnerAud` と一致しているか、`OWNER_EMAIL` が GitHub アカウントのプライマリ（確認済み）メールアドレスと完全一致しているか確認してください。 |
-| `publish_html` で `payload_too_large`（413）になる | MCP の HTML 上限は既定 5 MiB（HTTP JSON 6 MiB）です。埋め込み画像の解像度や数を下げるか、必要に応じて `wrangler.jsonc` の `MAX_MCP_HTML_BYTES` を調整してください。 |
+| `publish_html` で `payload_too_large`（413）になる | UTF-8 の HTML 原本と、JSON に変換した後の送信サイズを確認してください。[サイズ上限](#セキュリティ制限値)を超える場合は、埋め込み画像の解像度や数を下げてください。 |
 | `get_document` で `document_too_large` になる | 既定の 1 回取得上限は 200,000 文字です。エラー応答内の `chunk_example` に従い `offset` と `max_chars` を指定して分割取得するか、返却された閲覧 URL から直接確認してください。 |
 | グラフや試算が動かない | 通信（`fetch` 等）・WebRTC・`eval`・難読化・`<iframe>` などを使う資料はスクリプトを止めて開きます。右上に稲妻アイコン（「この資料を信頼して操作を有効にする」）が出ていれば、信頼できる資料の場合のみタップしてください（その表示中のみ有効、再読み込みで再確認）。外部通信・外部画像・入れ子フレーム・WebRTC はどの場合も使えないため、それらに依存する資料は動きません。 |
 | 自動実行で問題が起きた | `npx wrangler rollback --config src/workers/viewer/wrangler.production.jsonc` で閲覧用 Worker を直前の版へ戻せます（`npx wrangler deployments list --config src/workers/viewer/wrangler.production.jsonc` で版を確認）。 |

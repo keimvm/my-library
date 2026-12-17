@@ -29,19 +29,19 @@ test('deleteDocumentWithTitleCheck only purges trashed documents, rejects mismat
 
   // A live document can't be permanently deleted; it must go through the trash first.
   await assert.rejects(
-    () => deleteDocumentWithTitleCheck(d1, bucket, created.id, '重要レポート', created.version),
+    () => deleteDocumentWithTitleCheck(d1, bucket, created.id, '重要レポート', created.version, created.trashGeneration),
     (err) => err instanceof HttpError && err.status === 409,
   );
-  await trashDocument(d1, VIEWER, created.id);
+  const { trashGeneration } = await trashDocument(d1, VIEWER, created.id);
 
   await assert.rejects(
-    () => deleteDocumentWithTitleCheck(d1, bucket, created.id, '違うタイトル', created.version),
+    () => deleteDocumentWithTitleCheck(d1, bucket, created.id, '違うタイトル', created.version, trashGeneration),
     (err) => err instanceof HttpError && err.status === 400,
   );
   assert.equal(db.count('documents'), 1);
   assert.equal(r2.objects.size, 1);
 
-  await deleteDocumentWithTitleCheck(d1, bucket, created.id, '重要レポート', created.version);
+  await deleteDocumentWithTitleCheck(d1, bucket, created.id, '重要レポート', created.version, trashGeneration);
   assert.equal(db.count('documents'), 0);
   assert.equal(r2.objects.size, 0);
 });
@@ -56,10 +56,10 @@ test('deleteDocumentWithTitleCheck aborts when the document was updated after co
   await updateDocument(d1, bucket, VIEWER, created.id, {
     html: '<html><title>Report</title><body>v2</body></html>',
   });
-  await trashDocument(d1, VIEWER, created.id);
+  const { trashGeneration } = await trashDocument(d1, VIEWER, created.id);
 
   await assert.rejects(
-    () => deleteDocumentWithTitleCheck(d1, bucket, created.id, 'Report', 1),
+    () => deleteDocumentWithTitleCheck(d1, bucket, created.id, 'Report', 1, trashGeneration),
     (err) => err instanceof HttpError && err.status === 409,
   );
   assert.equal(db.count('documents'), 1);
@@ -73,14 +73,14 @@ test('deleteDocumentWithTitleCheck keeps the document if it is restored between 
     title: 'Report',
     html: '<html><title>Report</title><body>v1</body></html>',
   });
-  await trashDocument(d1, VIEWER, created.id);
+  const { trashGeneration } = await trashDocument(d1, VIEWER, created.id);
   // Simulate a restore landing right after the title check, before the delete batch runs.
   db.beforeNextBatch = async () => {
     db.sql.prepare('UPDATE documents SET deleted_at = NULL WHERE id = ?').run(created.id);
   };
 
   await assert.rejects(
-    () => deleteDocumentWithTitleCheck(d1, bucket, created.id, 'Report', created.version),
+    () => deleteDocumentWithTitleCheck(d1, bucket, created.id, 'Report', created.version, trashGeneration),
     (err) => err instanceof HttpError && err.status === 409,
   );
   assert.equal(db.count('documents'), 1);
@@ -93,17 +93,19 @@ test('permanent deletion rechecks the version in the delete batch even when the 
   const { id, title, version } = await createDocument(d1, bucket, VIEWER, {
     project: 'Alpha', title: 'Report', html: '<p>v1</p>',
   });
-  const { deletedAt } = await trashDocument(d1, VIEWER, id, version);
+  const { deletedAt, trashGeneration } = await trashDocument(d1, VIEWER, id, version);
+  assert.ok(deletedAt);
 
   db.beforeNextBatch = async () => {
     await restoreDocument(d1, VIEWER, id);
     const updated = await updateDocument(d1, bucket, VIEWER, id, { html: '<p>v2</p>' });
     await trashDocument(d1, VIEWER, id, updated.version);
-    db.sql.prepare('UPDATE documents SET deleted_at = ? WHERE id = ?').run(deletedAt, id);
+    db.sql.prepare('UPDATE documents SET deleted_at = ?, trash_generation = ? WHERE id = ?')
+      .run(deletedAt, trashGeneration, id);
   };
 
   await assert.rejects(
-    () => deleteDocumentWithTitleCheck(d1, bucket, id, title, version),
+    () => deleteDocumentWithTitleCheck(d1, bucket, id, title, version, trashGeneration),
     (err) => err instanceof HttpError && err.status === 409,
   );
   assert.equal(db.doc(id)?.version, 2);
@@ -257,4 +259,25 @@ test('purging a full batch of expired trash stays within a few D1 and R2 calls',
   assert.equal(db.count('documents'), 0);
   assert.equal(db.count('r2_cleanup_queue'), 0);
   assert.equal(r2.objects.size, 0);
+});
+
+test('manual purge cannot remove a new trash entry made in the same millisecond', async (t) => {
+  const { db, d1, bucket, r2 } = createStorage(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
+  const { id, title, version } = await createDocument(d1, bucket, VIEWER, {
+    project: 'P', title: 'Report', html: '<p>same revision</p>',
+  });
+  const first = await trashDocument(d1, VIEWER, id);
+  assert.ok(first.deletedAt);
+  db.beforeNextBatch = async () => {
+    await restoreDocument(d1, VIEWER, id);
+    const second = await trashDocument(d1, VIEWER, id);
+    assert.equal(first.deletedAt, second.deletedAt);
+  };
+  await assert.rejects(
+    deleteDocumentWithTitleCheck(d1, bucket, id, title, version, first.trashGeneration),
+    (err) => err instanceof HttpError && err.status === 409,
+  );
+  assert.equal(db.count('documents'), 1);
+  assert.equal(r2.objects.size, 1);
 });

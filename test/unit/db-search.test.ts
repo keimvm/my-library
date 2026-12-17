@@ -65,11 +65,11 @@ test('project filter matches full-width / half-width names, and projects emptied
   assert.deepEqual(await projectNames(), ['Beta:2']);
 
   // Trashing hides the project at once; purging keeps it hidden.
-  await trashDocument(d1, VIEWER, beta.id);
-  await trashDocument(d1, VIEWER, alpha.id);
+  const trashedBeta = await trashDocument(d1, VIEWER, beta.id);
+  const trashedAlpha = await trashDocument(d1, VIEWER, alpha.id);
   assert.deepEqual(await projectNames(), []);
-  await deleteDocumentWithTitleCheck(d1, bucket, beta.id, 'B', beta.version);
-  await deleteDocumentWithTitleCheck(d1, bucket, alpha.id, 'A', alpha.version);
+  await deleteDocumentWithTitleCheck(d1, bucket, beta.id, 'B', beta.version, trashedBeta.trashGeneration);
+  await deleteDocumentWithTitleCheck(d1, bucket, alpha.id, 'A', alpha.version, trashedAlpha.trashGeneration);
   assert.deepEqual(await projectNames(), []);
 
   // The hidden project row is reused when a document is registered into it again.

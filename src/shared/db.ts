@@ -19,7 +19,8 @@ import {
   rowSummary,
   toDocumentSummary,
 } from './document-queries.js';
-import { buildSearchMeta, extractSearchText, generateRandomId, searchKey, sha256Hex } from './html.js';
+import { searchChunkStatements, searchParts } from './document-search.js';
+import { buildSearchMeta, generateRandomId, searchKey, sha256Hex } from './html.js';
 import type {
   CreateDocumentPayload,
   DocumentRow,
@@ -132,6 +133,38 @@ async function isR2KeyReferenced(db: D1Database, r2Key: string): Promise<boolean
     return row !== null;
   } catch {
     return null;
+  }
+}
+
+/** A failed upload may have committed. Only delete immediately when we know it did not. */
+async function rollbackR2Upload(
+  db: D1Database,
+  bucket: R2Bucket,
+  r2Key: string,
+  referenced: false | null,
+): Promise<void> {
+  async function tryDeleteOrphan(): Promise<boolean> {
+    if (referenced !== false) return false;
+    try {
+      await bucket.delete(r2Key);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  if (await tryDeleteOrphan()) return;
+  try {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO r2_cleanup_queue (r2_key, created_at)
+         SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM documents WHERE r2_key = ?)`,
+      )
+      .bind(r2Key, new Date().toISOString(), r2Key)
+      .run();
+  } catch {
+    // Retry once when D1 is also unavailable. Preserve the original error or idempotent replay.
+    if (!(await tryDeleteOrphan())) console.error('Failed to schedule R2 cleanup after a document write failure');
   }
 }
 
@@ -255,7 +288,7 @@ export async function createDocument(
   const project = await ensureProjectByName(db, projectName, nowIso);
   const documentId = generateRandomId(16);
   const r2Key = newR2Key(documentId, 1);
-  const searchText = extractSearchText(html);
+  const parts = searchParts(html);
 
   // 1. Write HTML object to R2 first under an immutable key.
   await putDocumentHtml(bucket, r2Key, html, { documentId, version: 1, sha256: contentSha256 });
@@ -278,10 +311,10 @@ export async function createDocument(
       db
         .prepare(
           `INSERT INTO documents (
-            id, project_id, title, summary, tags_json, source, search_text, search_meta, r2_key, content_sha256,
+            id, project_id, title, summary, tags_json, source, search_text, search_meta, search_indexed_key, r2_key, content_sha256,
             size_bytes, version, is_favorite, read_version_at, read_state_at,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, NULL, NULL, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, NULL, NULL, ?, ?)`,
         )
         .bind(
           documentId,
@@ -290,14 +323,16 @@ export async function createDocument(
           summary,
           tagsJson,
           source,
-          searchText,
+          parts[0],
           buildSearchMeta(title, summary),
+          r2Key,
           r2Key,
           contentSha256,
           sizeBytes,
           nowIso,
           nowIso,
         ),
+      ...searchChunkStatements(db, documentId, r2Key, parts, false),
       ...buildTagInsertStatements(db, documentId, tags),
       db
         .prepare('UPDATE projects SET updated_at = ? WHERE id = ?')
@@ -308,8 +343,7 @@ export async function createDocument(
   } catch (error) {
     const committed = await isR2KeyReferenced(db, r2Key);
     if (committed !== true) {
-      // Roll back the orphaned R2 object only when D1 confirms no row references it.
-      if (committed === false) await bucket.delete(r2Key).catch(() => {});
+      await rollbackR2Upload(db, bucket, r2Key, committed);
       // A concurrent request with the same key committed first: return its document instead.
       if (cleanIdempotencyKey) {
         const replay = await findIdempotentReplay(db, viewerOrigin, cleanIdempotencyKey, requestHash);
@@ -341,6 +375,7 @@ export async function createDocument(
     createdAt: nowIso,
     updatedAt: nowIso,
     deletedAt: null,
+    trashGeneration: 0,
     purgeAt: null,
     created: true,
   };
@@ -399,7 +434,7 @@ export async function updateDocument(
   if (hasHtml) {
     const { html, sizeBytes } = validateHtmlPayload(payload.html, options.maxHtmlBytes);
     const contentSha256 = await sha256Hex(html);
-    const searchText = extractSearchText(html);
+    const parts = searchParts(html);
     const nextR2Key = newR2Key(validId, nextVersion);
 
     // 1. Write new version under a distinct R2 key so the old version stays intact on failure.
@@ -425,6 +460,7 @@ export async function updateDocument(
                  tags_json = ?,
                  search_text = ?,
                  search_meta = ?,
+                 search_indexed_key = ?,
                  r2_key = ?,
                  content_sha256 = ?,
                  size_bytes = ?,
@@ -437,8 +473,9 @@ export async function updateDocument(
             nextTitle,
             nextSummary,
             nextTagsJson,
-            searchText,
+            parts[0],
             nextSearchMeta,
+            nextR2Key,
             nextR2Key,
             contentSha256,
             sizeBytes,
@@ -447,6 +484,7 @@ export async function updateDocument(
             validId,
             existing.version,
           ),
+        ...searchChunkStatements(db, validId, nextR2Key, parts, true),
         db
           .prepare(
             'UPDATE projects SET updated_at = ? WHERE id = (SELECT project_id FROM documents WHERE id = ? AND r2_key = ?)',
@@ -459,13 +497,13 @@ export async function updateDocument(
       // D1 can report an error for a batch that committed; keep the new object if the row points to it.
       const referenced = await isR2KeyReferenced(db, nextR2Key);
       if (referenced !== true) {
-        if (referenced === false) await bucket.delete(nextR2Key).catch(() => {});
+        await rollbackR2Upload(db, bucket, nextR2Key, referenced);
         throw error;
       }
       committed = true;
     }
     if (!committed) {
-      await bucket.delete(nextR2Key).catch(() => {});
+      await rollbackR2Upload(db, bucket, nextR2Key, false);
       throw new HttpError(409, '資料が同時に更新されました。再度お試しください');
     }
 
@@ -700,7 +738,7 @@ export async function trashDocument(
   const nowIso = new Date().toISOString();
   const results = await db.batch([
     db
-      .prepare('UPDATE documents SET deleted_at = ? WHERE id = ? AND version = ? AND deleted_at IS NULL')
+      .prepare('UPDATE documents SET deleted_at = ?, trash_generation = trash_generation + 1 WHERE id = ? AND version = ? AND deleted_at IS NULL')
       .bind(nowIso, documentId, existing.version),
     db
       .prepare(
@@ -746,10 +784,12 @@ export async function restoreDocument(
  */
 type PurgeTarget = Pick<DocumentRow, 'id' | 'r2_key' | 'deleted_at' | 'version'>;
 
-function purgeStatements(db: D1Database, row: PurgeTarget, nowIso: string): D1PreparedStatement[] {
+function purgeStatements(db: D1Database, row: PurgeTarget, nowIso: string, generation?: number): D1PreparedStatement[] {
+  const remove = 'DELETE FROM documents WHERE id = ? AND deleted_at = ? AND version = ?';
   return [
-    db.prepare('DELETE FROM documents WHERE id = ? AND deleted_at = ? AND version = ?')
-      .bind(row.id, row.deleted_at, row.version),
+    generation === undefined
+      ? db.prepare(remove).bind(row.id, row.deleted_at, row.version)
+      : db.prepare(`${remove} AND trash_generation = ?`).bind(row.id, row.deleted_at, row.version, generation),
     db
       .prepare(
         'DELETE FROM document_tags WHERE document_id = ? AND NOT EXISTS (SELECT 1 FROM documents WHERE id = ?)',
@@ -768,9 +808,14 @@ function purgeStatements(db: D1Database, row: PurgeTarget, nowIso: string): D1Pr
   ];
 }
 
-async function purgeTrashedRow(db: D1Database, bucket: R2Bucket, row: PurgeTarget): Promise<boolean> {
-  const results = await db.batch(purgeStatements(db, row, new Date().toISOString()));
-  if ((results[0]?.meta?.changes ?? 0) !== 1) {
+function didPurgeDocument(result: D1Result | undefined): boolean {
+  // The DELETE targets one primary key, but D1 also counts cascaded tags and search chunks.
+  return (result?.meta?.changes ?? 0) > 0;
+}
+
+async function purgeTrashedRow(db: D1Database, bucket: R2Bucket, row: DocumentRow): Promise<boolean> {
+  const results = await db.batch(purgeStatements(db, row, new Date().toISOString(), row.trash_generation));
+  if (!didPurgeDocument(results[0])) {
     return false;
   }
 
@@ -780,7 +825,7 @@ async function purgeTrashedRow(db: D1Database, bucket: R2Bucket, row: PurgeTarge
 
 /**
  * Permanently deletes one trashed document from the console ("今すぐ完全に削除").
- * Requires the exact title and version the owner confirmed.
+ * Two trash entries can have the same timestamp and content version.
  */
 export async function deleteDocumentWithTitleCheck(
   db: D1Database,
@@ -788,6 +833,7 @@ export async function deleteDocumentWithTitleCheck(
   documentId: string,
   confirmTitle: string,
   expectedVersion: number,
+  expectedTrashGeneration: number,
 ): Promise<{ deletedId: string; title: string }> {
   const existing = await getDocumentRowById(db, documentId, { includeTrashed: true });
   if (!existing) {
@@ -800,7 +846,7 @@ export async function deleteDocumentWithTitleCheck(
   if (confirmTitle.trim() !== existing.title.trim()) {
     throw new HttpError(400, '確認用タイトルが一致しません');
   }
-  if (expectedVersion !== existing.version) {
+  if (expectedVersion !== existing.version || expectedTrashGeneration !== existing.trash_generation) {
     throw new HttpError(409, '資料が更新されています。一覧を再読み込みして確認してください');
   }
 
@@ -840,7 +886,7 @@ export async function purgeExpiredTrash(
     const batches = rows.map((row) => purgeStatements(db, row, nowIso));
     const results = await db.batch(batches.flat());
     const statementsPerRow = batches[0].length;
-    purged = rows.filter((_, index) => (results[index * statementsPerRow]?.meta?.changes ?? 0) === 1).length;
+    purged = rows.filter((_, index) => didPurgeDocument(results[index * statementsPerRow])).length;
   }
   // Purged rows queued their R2 keys; leave room for keys queued earlier.
   await flushPendingR2Cleanups(db, bucket, TRASH_PURGE_BATCH_LIMIT * 2);

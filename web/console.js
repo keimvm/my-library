@@ -25,6 +25,7 @@
  * - Revalidated the open list on return and skipped trash data during search.
  * - Rejected non-UTF-8 uploads, made upload retries idempotent, sent each document's state changes
  *   in order, and replaced the list with a retry prompt when loading it fails.
+ * - Locked the upload form during submission and bound permanent deletion to the confirmed trash entry.
  */
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -966,7 +967,9 @@
   const uploadOptionalFields = $('upload-optional-fields');
   const uploadSummaryInput = $('upload-summary-input');
   const uploadTagsInput = $('upload-tags-input');
+  const uploadMetadataInputs = [uploadProjectSelect, uploadProjectNew, uploadTitleInput, uploadSummaryInput, uploadTagsInput];
   const uploadError = $('upload-modal-error');
+  const uploadCancel = $('upload-cancel');
   const uploadSubmit = $('upload-submit');
   const dropOverlay = $('drop-overlay');
 
@@ -1025,6 +1028,14 @@
     }
   }
 
+  function setUploadSubmitting(submitting) {
+    uploadSubmitting = submitting;
+    for (const control of [uploadCancel, uploadFileInput, ...uploadMetadataInputs]) control.disabled = submitting;
+    const action = uploadMode === 'create' ? '登録する' : '差し替える';
+    uploadSubmit.textContent = submitting ? '送信中…' : action;
+    updateUploadSubmitState();
+  }
+
   function resetUploadFileSelection() {
     // Invalidates any file read still in progress, so it can't fill a reset or reopened modal.
     uploadFileSeq += 1;
@@ -1044,7 +1055,7 @@
   }
 
   async function handleSelectedHtmlFile(file) {
-    if (!file) return;
+    if (uploadSubmitting || !file) return;
     const seq = ++uploadFileSeq;
     uploadError.textContent = '';
     // Drop the previous file until this one is read, so submitting meanwhile can't send the old HTML.
@@ -1090,10 +1101,10 @@
   }
 
   function openCreateUploadModal(initialFile = null) {
+    if (uploadSubmitting) return;
     uploadMode = 'create';
     uploadTargetDoc = null;
     uploadAutoTitle = '';
-    uploadSubmitting = false;
     resetUploadFileSelection();
     uploadModalTitle.textContent = 'HTMLファイルをアップロード';
     uploadModalDesc.textContent = '自己完結型の HTML ファイルを新しい資料として登録します。';
@@ -1128,8 +1139,7 @@
     uploadSummaryInput.value = '';
     uploadTagsInput.value = '';
     uploadError.textContent = '';
-    uploadSubmit.textContent = '登録する';
-    uploadSubmit.disabled = true;
+    setUploadSubmitting(false);
     uploadBackdrop.hidden = false;
     if (initialFile) {
       handleSelectedHtmlFile(initialFile);
@@ -1139,10 +1149,10 @@
   }
 
   function openReplaceUploadModal(doc) {
+    if (uploadSubmitting) return;
     uploadMode = 'replace';
     uploadTargetDoc = doc;
     uploadAutoTitle = '';
-    uploadSubmitting = false;
     resetUploadFileSelection();
     uploadModalTitle.textContent = 'HTMLファイルを差し替え';
     uploadModalDesc.textContent = `「${doc.title}」（v${doc.version}）の本文を新しいHTMLファイルで置き換えます。閲覧URL・お気に入りは維持され、未読に戻ります。`;
@@ -1152,8 +1162,7 @@
     uploadTitleInput.placeholder = doc.title;
     uploadTitleInput.value = doc.title;
     uploadError.textContent = '';
-    uploadSubmit.textContent = '差し替える';
-    uploadSubmit.disabled = true;
+    setUploadSubmitting(false);
     uploadBackdrop.hidden = false;
     uploadDropzone.focus();
   }
@@ -1161,12 +1170,12 @@
   function closeUploadModal() {
     uploadBackdrop.hidden = true;
     uploadTargetDoc = null;
-    uploadSubmitting = false;
     resetUploadFileSelection();
+    setUploadSubmitting(false);
   }
 
   $('upload-open').addEventListener('click', () => openCreateUploadModal());
-  $('upload-cancel').addEventListener('click', closeUploadModal);
+  uploadCancel.addEventListener('click', closeUploadModal);
   uploadBackdrop.addEventListener('click', (event) => {
     if (event.target === uploadBackdrop && !uploadSubmitting) closeUploadModal();
   });
@@ -1182,7 +1191,7 @@
   });
   uploadDropzone.addEventListener('dragover', (event) => {
     event.preventDefault();
-    uploadDropzone.classList.add('is-dragover');
+    if (!uploadSubmitting) uploadDropzone.classList.add('is-dragover');
   });
   uploadDropzone.addEventListener('dragleave', () => {
     uploadDropzone.classList.remove('is-dragover');
@@ -1194,7 +1203,7 @@
     const file = event.dataTransfer?.files?.[0];
     if (file) handleSelectedHtmlFile(file);
   });
-  for (const input of [uploadProjectSelect, uploadProjectNew, uploadTitleInput, uploadSummaryInput, uploadTagsInput]) {
+  for (const input of uploadMetadataInputs) {
     input.addEventListener('input', resetUploadIdempotencyKey);
     input.addEventListener('change', resetUploadIdempotencyKey);
   }
@@ -1209,8 +1218,7 @@
   uploadSubmit.addEventListener('click', async () => {
     if (uploadSubmitting || !uploadHtmlText) return;
     uploadError.textContent = '';
-    uploadSubmitting = true;
-    uploadSubmit.disabled = true;
+    setUploadSubmitting(true);
     try {
       if (uploadMode === 'create') {
         const project = selectedUploadProject();
@@ -1254,8 +1262,7 @@
       }
     } catch (error) {
       uploadError.textContent = error instanceof Error ? error.message : 'アップロードに失敗しました';
-      uploadSubmitting = false;
-      updateUploadSubmitState();
+      setUploadSubmitting(false);
     }
   });
 
@@ -1383,7 +1390,7 @@
     try {
       await api(`/api/owner/documents/${encodeURIComponent(doc.id)}`, {
         method: 'DELETE',
-        body: JSON.stringify({ confirmTitle, expectedVersion: doc.version }),
+        body: JSON.stringify({ confirmTitle, expectedVersion: doc.version, expectedTrashGeneration: doc.trashGeneration }),
       });
       if (modalDoc === doc) closeDeleteModal();
       await loadDocuments();

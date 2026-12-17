@@ -184,10 +184,10 @@ function normalizeOrigin(urlOrOrigin: string): string {
 export async function readBodyWithLimit(
   request: Pick<Request, 'headers' | 'body'>,
   maxBytes: number,
-): Promise<string | null> {
+): Promise<{ text: string; byteLength: number } | null> {
   const declared = Number.parseInt(request.headers.get('content-length') ?? '', 10);
   if (Number.isFinite(declared) && declared > maxBytes) return null;
-  if (!request.body) return '';
+  if (!request.body) return { text: '', byteLength: 0 };
 
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -208,7 +208,7 @@ export async function readBodyWithLimit(
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(bytes);
+  return { text: new TextDecoder().decode(bytes), byteLength: total };
 }
 
 /**

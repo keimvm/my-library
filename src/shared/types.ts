@@ -28,6 +28,7 @@ export interface DocumentSummary extends DocumentInfo {
   readVersionAt: string | null;
   /** Set while the document is in the trash; null for live documents. */
   deletedAt: string | null;
+  trashGeneration: number;
   /** When the daily purge permanently removes a trashed document; null for live documents. */
   purgeAt: string | null;
   snippet?: string;
@@ -53,6 +54,7 @@ export interface DocumentRow {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+  trash_generation: number;
 }
 
 interface DocumentMetadata {
