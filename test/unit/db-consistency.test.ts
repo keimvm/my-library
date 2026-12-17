@@ -43,6 +43,46 @@ test('createDocument rolls back R2 object if D1 write fails and leaves nothing d
   assert.equal(db.count('documents'), 0);
 });
 
+for (const failure of ['registration failure', 'replacement failure', 'update conflict']) {
+  test(`cleanup retries a failed R2 rollback after a document ${failure}`, async (t) => {
+    const { db, r2, d1, bucket } = createStorage(t);
+    const payload = { project: 'Alpha', title: 'Doc', html: '<p>original</p>' };
+    const doc = failure === 'registration failure' ? null : await createDocument(d1, bucket, VIEWER, payload);
+    if (failure === 'update conflict' && doc) {
+      db.beforeNextBatch = () => updateDocument(d1, bucket, VIEWER, doc.id, { title: 'Winner' });
+    } else {
+      db.failNextBatch = true;
+    }
+    r2.failNextDelete = true;
+    const write = doc
+      ? updateDocument(d1, bucket, VIEWER, doc.id, { html: '<p>replacement</p>' })
+      : createDocument(d1, bucket, VIEWER, payload);
+    await assert.rejects(write, failure === 'update conflict'
+      ? (err: unknown) => err instanceof HttpError && err.status === 409
+      : /Simulated D1 batch failure/);
+
+    assert.equal(r2.objects.size, doc ? 2 : 1);
+    await purgeExpiredTrash(d1, bucket);
+    assert.deepEqual([...r2.objects.values()], doc ? [payload.html] : []);
+    assert.equal(db.count('r2_cleanup_queue'), 0);
+    if (doc) assert.equal((await getDocumentWithContent(d1, bucket, VIEWER, doc.id)).html, payload.html);
+  });
+}
+
+test('a failed cleanup queue write retries an unreferenced object without masking the original failure', async (t) => {
+  const { db, r2, d1, bucket } = createStorage(t);
+  db.sql.exec(`CREATE TRIGGER reject_cleanup BEFORE INSERT ON r2_cleanup_queue
+    BEGIN SELECT RAISE(ABORT, 'Cleanup queue unavailable'); END`);
+  db.failNextBatch = true;
+  r2.failNextDelete = true;
+  await assert.rejects(
+    () => createDocument(d1, bucket, VIEWER, { project: 'P', title: 'Doc', html: '<p>text</p>' }),
+    /Simulated D1 batch failure/,
+  );
+  assert.equal(db.count('documents'), 0);
+  assert.equal(r2.objects.size, 0);
+});
+
 test('updateDocument preserves old R2 version if D1 update fails, and cleans up old key on success', async (t) => {
   const { db, r2, d1, bucket } = createStorage(t);
 

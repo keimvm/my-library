@@ -27,7 +27,6 @@ import type { BaseWorkerEnv } from '../../shared/worker-env.js';
 
 const MCP_SERVER_NAME = 'my-library-mcp';
 const MCP_SERVER_VERSION = '1.0.0';
-export const MAX_MCP_REQUEST_BODY_BYTES = 6 * 1024 * 1024; // 6 MiB raw HTTP JSON ceiling
 
 const OAUTH_SECURITY_META = {
   securitySchemes: [{ type: 'oauth2' }],
@@ -301,6 +300,7 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
         const { documents } = await listDocuments(env.DB, env.VIEWER_ORIGIN, {
           query,
           includeProjects: false,
+          bucket: env.DOCUMENTS_BUCKET,
           ...(project ? { projectName: project } : {}),
           ...(tags && tags.length > 0 ? { tags } : {}),
           limit: effectiveLimit,

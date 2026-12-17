@@ -189,6 +189,7 @@ test('owner API returns 201 if the document is trashed after the registration co
 
 test('owner API moves documents to the trash, lists and restores them, and purges only trashed ones', async (t) => {
   const { db, r2, env } = createLocalWorker(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
   const call = async (method: string, path: string, body: Record<string, unknown>) => {
     const response = await adminWorker.fetch(ownerRequest(method, path, body), env);
     return { status: response.status, body: (await response.json()) as { document: DocumentSummary } };
@@ -213,11 +214,11 @@ test('owner API moves documents to the trash, lists and restores them, and purge
     { title: '捨てる資料', project: 'P', html: '<html><body>x</body></html>' },
   );
   const docId = String(created.body.document.id);
-  const purge = (expectedVersion?: number) =>
-    call('DELETE', `/api/owner/documents/${docId}`, { confirmTitle: '捨てる資料', expectedVersion });
+  const purge = (expectedVersion?: number, expectedTrashGeneration?: number) =>
+    call('DELETE', `/api/owner/documents/${docId}`, { confirmTitle: '捨てる資料', expectedVersion, expectedTrashGeneration });
 
   // A live document can't be purged directly.
-  assert.equal((await purge(1)).status, 409);
+  assert.equal((await purge(1, 0)).status, 409);
 
   assert.equal((await call('POST', `/api/owner/documents/${docId}/trash`, { expectedVersion: 2 })).status, 409);
   const trashed = await call('POST', `/api/owner/documents/${docId}/trash`, { expectedVersion: 1 });
@@ -236,13 +237,21 @@ test('owner API moves documents to the trash, lists and restores them, and purge
   assert.deepEqual(listing.documents.map((doc) => doc.id), [docId]);
   assert.deepEqual(listing.trash, []);
 
-  await call('POST', `/api/owner/documents/${docId}/trash`, {});
-  assert.equal((await purge()).status, 400);
-  assert.equal((await purge(0)).status, 400);
-  assert.equal((await purge(2)).status, 409);
+  // An old confirmation is stale after a restore and a second trash, even with the same version.
+  t.mock.timers.tick(1000);
+  const again = await call('POST', `/api/owner/documents/${docId}/trash`, {});
+  const { deletedAt, trashGeneration } = again.body.document;
+  assert.ok(deletedAt);
+  assert.notEqual(deletedAt, trashed.body.document.deletedAt);
+  assert.equal((await purge(1, trashed.body.document.trashGeneration)).status, 409);
+  assert.equal((await purge(1)).status, 400);
+  assert.equal((await purge(1, -1)).status, 400);
+  assert.equal((await purge(undefined, trashGeneration)).status, 400);
+  assert.equal((await purge(0, trashGeneration)).status, 400);
+  assert.equal((await purge(2, trashGeneration)).status, 409);
   assert.ok(db.doc(docId)?.deleted_at);
   assert.equal(r2.objects.size, 1);
-  assert.equal((await purge(1)).status, 200);
+  assert.equal((await purge(1, trashGeneration)).status, 200);
   listing = await list();
   assert.deepEqual(listing.documents, []);
   assert.deepEqual(listing.trash, []);

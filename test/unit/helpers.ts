@@ -82,8 +82,11 @@ export class SqliteD1 {
   }
 
   private runSync(query: string, params: SQLInputValue[]) {
-    const info = this.sql.prepare(query).run(...params);
-    return { meta: { changes: Number(info.changes) } };
+    // D1 counts cascaded deletes in meta.changes as well as the directly affected rows.
+    const total = this.sql.prepare('SELECT total_changes() AS n');
+    const before = Number(total.get()?.n);
+    this.sql.prepare(query).run(...params);
+    return { meta: { changes: Number(total.get()?.n) - before } };
   }
 
   async batch(stmts: BatchStatement[]) {

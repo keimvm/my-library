@@ -35,7 +35,7 @@ test.describe('Console timeline, search and state changes', () => {
     // Open a document and mark it read -> returning to the console keeps "未読" selected and hides the read doc.
     await readRow.locator('a.row').click();
     await page.waitForURL(docRead.url);
-    await page.getByRole('button', { name: '既読にする' }).click();
+    await page.getByRole('button', { name: '既読にして戻る' }).click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);
     await expect(page.locator('.chip[data-filter="unread"]')).toHaveAttribute('aria-pressed', 'true');
     await expect(readRow).toHaveCount(0);
@@ -159,26 +159,38 @@ test.describe('Console timeline, search and state changes', () => {
     expect(Math.abs(await page.evaluate(() => scrollY) - position)).toBeLessThanOrEqual(1);
   });
 
-  test('list rows keep long summaries to one line and show the matching excerpt during search', async ({ ownerPage: page }) => {
+  test('list rows expand to show the full summary and tags and highlight search excerpts', async ({ ownerPage: page }) => {
     const keyword = `照合手順${Date.now().toString(36)}`;
     const summary = '対象範囲と設計上の注意点を整理します。'.repeat(6) + keyword;
-    const doc = await writeDocument('publish_html', {
-      project: '記事一覧', title: '設計メモ', summary, html: '<p>検証の流れ</p>',
+    const created = await page.request.post(`${ADMIN_ORIGIN}/api/owner/documents`, {
+      headers: { 'x-my-library-client': 'console', origin: ADMIN_ORIGIN, 'sec-fetch-site': 'same-origin' },
+      data: { project: '記事一覧', title: '設計メモ', summary, tags: ['設計', '検証'], html: '<p>検証の流れ</p>' },
     });
+    expect(created.status()).toBe(201);
+    const { document: doc } = await created.json();
     await page.goto(`${ADMIN_ORIGIN}/`);
-    const row = documentRow(page, doc.document_id);
+    const row = documentRow(page, doc.id);
     const preview = row.locator('.doc-summary');
+    const expand = row.locator('[data-action="expand"]');
+    await expect(expand).toHaveAttribute('aria-expanded', 'false');
+    await expect(preview).toBeHidden();
+    await expect(row.getByRole('button', { name: '#検証' })).toBeHidden();
+    await expand.click();
+    await expect(expand).toHaveAttribute('aria-expanded', 'true');
+    await expect(preview).toBeVisible();
     await expect(preview).toHaveText(summary);
-    await expect(preview).toHaveAttribute('title', summary);
-    const lines = await preview.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight));
-    expect(lines).toBeCloseTo(1, 1);
+    await expect(row.getByRole('button', { name: '#検証' })).toBeVisible();
+    await expect.poll(() => preview.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight))).toBeGreaterThan(1);
+    expect(await preview.evaluate((el) => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth)).toBe(true);
 
     await page.locator('#search-toggle').click();
     await page.locator('#q').fill(keyword);
-    await expect(row.locator('.snippet')).toContainText(keyword);
+    await expect(row.locator('.snippet mark')).toHaveText(keyword);
+    await expect(row.locator('.snippet mark')).toBeVisible();
     await expect(preview).toBeHidden();
     await page.locator('#search-clear').click();
-    await expect(preview).toBeVisible();
+    await expect(expand).toHaveAttribute('aria-expanded', 'false');
+    await expect(preview).toBeHidden();
     await expect(row.locator('.snippet')).toHaveCount(0);
   });
 

@@ -57,14 +57,14 @@ async function readJsonObject(
   request: Request,
   maxBytes = MAX_CONTROL_JSON_BODY_BYTES,
 ): Promise<Record<string, unknown>> {
-  const rawText = await readBodyWithLimit(request, maxBytes);
-  if (rawText === null) {
+  const raw = await readBodyWithLimit(request, maxBytes);
+  if (raw === null) {
     throw new HttpError(413, 'リクエストサイズの上限を超えています');
   }
 
   let body: unknown;
   try {
-    body = JSON.parse(rawText);
+    body = JSON.parse(raw.text);
   } catch {
     throw new HttpError(400, 'JSONの形式が正しくありません');
   }
@@ -182,7 +182,7 @@ async function handleOwnerApiRoute(request: Request, env: BaseWorkerEnv, url: UR
     const projectId = url.searchParams.get('projectId') ?? undefined;
     const consoleView = url.searchParams.get('view') === 'console';
     const [{ documents, projects }, trash] = await Promise.all([
-      listDocuments(env.DB, env.VIEWER_ORIGIN, { query, projectId }),
+      listDocuments(env.DB, env.VIEWER_ORIGIN, { query, projectId, bucket: env.DOCUMENTS_BUCKET }),
       consoleView && query.trim() ? [] : listTrashedDocuments(env.DB, env.VIEWER_ORIGIN),
     ]);
     if (consoleView) {
@@ -252,18 +252,24 @@ async function handleOwnerApiRoute(request: Request, env: BaseWorkerEnv, url: UR
     return jsonResponse({ document: await restoreDocument(env.DB, env.VIEWER_ORIGIN, documentId) });
   }
 
-  // Permanent deletion: only for documents already in the trash, with title + version confirmation.
+  // Permanent deletion requires the exact trash entry the owner confirmed.
   if (action === undefined && method === 'DELETE') {
     const body = await readJsonObject(request);
     if (typeof body.confirmTitle !== 'string') {
       throw new HttpError(400, '削除の確認用タイトルを指定してください');
+    }
+    const expectedVersion = parseExpectedVersion(body.expectedVersion);
+    const { expectedTrashGeneration } = body;
+    if (typeof expectedTrashGeneration !== 'number' || !Number.isSafeInteger(expectedTrashGeneration) || expectedTrashGeneration < 0) {
+      throw new HttpError(400, 'ゴミ箱の情報が古いため、一覧を再読み込みして確認してください');
     }
     const result = await deleteDocumentWithTitleCheck(
       env.DB,
       env.DOCUMENTS_BUCKET,
       documentId,
       body.confirmTitle,
-      parseExpectedVersion(body.expectedVersion),
+      expectedVersion,
+      expectedTrashGeneration,
     );
     return jsonResponse({ ok: true, ...result });
   }

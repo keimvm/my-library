@@ -4,7 +4,7 @@
  * Licensed under the Apache License, Version 2.0.
  *
  * Modifications for My Library (2026):
- * - Indicator restyled to the My Library warm paper theme with a dark-mode variant.
+ * - Use the reading list palette and ignore gestures in dialogs.
  */
 (() => {
   'use strict';
@@ -38,11 +38,11 @@
         height: 2.35rem;
         display: grid;
         place-items: center;
-        border: 1px solid rgba(20, 20, 19, .22);
+        border: 1px solid var(--line);
         border-radius: 999px;
-        background: #fffffe;
-        color: #141413;
-        box-shadow: 0 .45rem 1.4rem rgba(20, 20, 19, .12);
+        background: var(--panel);
+        color: var(--accent);
+        box-shadow: var(--shadow);
         opacity: 0;
         pointer-events: none;
         transform: translate3d(-50%, -4rem, 0);
@@ -62,14 +62,6 @@
       :host([data-ready]) svg { transform: rotate(180deg); }
       :host([data-refreshing]) svg { animation: spin .65s linear infinite; }
       @keyframes spin { to { transform: rotate(360deg); } }
-      @media (prefers-color-scheme: dark) {
-        :host {
-          border-color: rgba(250, 249, 245, .16);
-          background: #1f1f1d;
-          color: #faf9f5;
-          box-shadow: 0 .45rem 1.4rem rgba(0, 0, 0, .4);
-        }
-      }
       @media (prefers-reduced-motion: reduce) {
         :host, svg { transition: none; }
       }
@@ -131,7 +123,7 @@
   document.addEventListener('touchstart', (event) => {
     innerScrollers = findScrollers(event.target);
     if (refreshing || event.touches.length !== 1 || scrollTop() > 0) return;
-    if (event.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+    if (event.target.closest?.('dialog, input, textarea, select, [contenteditable="true"]')) return;
     const touch = event.touches[0];
     startX = touch.clientX;
     startY = touch.clientY;

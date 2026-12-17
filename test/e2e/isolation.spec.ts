@@ -48,7 +48,7 @@ test.describe('Viewer sandbox and interactive mode', () => {
       const frame = page.frameLocator('#document-sandbox');
 
       const enableScripts = page.getByRole('button', { name: 'この資料を信頼して操作を有効にする' });
-      const readButton = page.getByRole('button', { name: '既読にする' });
+      const readButton = page.getByRole('button', { name: '既読にして戻る' });
       await expect(page.locator('#document-sandbox')).toHaveAttribute('sandbox', '');
       await expect(frame.locator('#probe-status')).toHaveText('running');
 

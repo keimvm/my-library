@@ -4,11 +4,12 @@
  * Licensed under the Apache License, Version 2.0.
  *
  * Modifications for My Library (2026):
+ * - Return to the same reading list and row after viewing a document in this tab.
  * - Use the same upload limit and trash retention period as the Workers.
  * - Render the home timeline in batches by document update date, with links to projects
  *   and a separate project view ordered by name.
- * - Show a matching search excerpt in place of the document summary.
- * - Added filter and project icons, date headings, and responsive document metadata.
+ * - Added expandable reading list rows, highlighted search results and a keyboard-accessible
+ *   action sheet. Support swipe-to-reveal, read undo, and optimistic favorite changes.
  * - Extracted console application script from web/index.html into an external asset so ADMIN_CSP
  *   can drop \x27unsafe-inline\x27 from script-src.
  * - Inlined the JST date helpers of HTML共有くん's web/page-list.js (dateGroup / fmtDateTime /
@@ -25,6 +26,7 @@
  * - Revalidated the open list on return and skipped trash data during search.
  * - Rejected non-UTF-8 uploads, made upload retries idempotent, sent each document's state changes
  *   in order, and replaced the list with a retry prompt when loading it fails.
+ * - Locked the upload form during submission and bound permanent deletion to the confirmed trash entry.
  */
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -96,7 +98,7 @@
     const at = new Date(iso);
     const hm = JST_HOUR_MINUTE.format(at);
     if (daysAgo <= 0) return byProject ? `今日 ${hm}` : hm;
-    if (daysAgo === 1) return `昨日 ${hm}`;
+    if (daysAgo === 1) return byProject ? `昨日 ${hm}` : hm;
     return `${JST_WEEKDAY.format(at)}曜 ${hm}`;
   }
 
@@ -115,7 +117,15 @@
   const OWNER_HEADER = { 'x-my-library-client': 'console' };
   const PROJECT_PREVIEW = 5;
   const TIMELINE_BATCH = 50;
-  const folderIcon = $('view-projects').querySelector('svg');
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const projectIcons = [
+    ['#8063ce', 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'],
+    ['#1878bf', 'm8 8-5 4 5 4m8-8 5 4-5 4M14 4l-4 16'],
+    ['#128269', 'm3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15'],
+    ['#c15c37', 'm4 16 12-12 4 4-12 12-5 1zM13 7l4 4'],
+    ['#97631d', 'M2 5q5-2 10 1 5-3 10-1v14q-5-2-10 1-5 3-10-1zM12 6v14'],
+  ];
+
   const projectNames = new Intl.Collator('ja', { numeric: true });
   const FILTER_STORAGE_KEY = 'my-library:active-filter';
   const FILTER_LABELS = {
@@ -133,7 +143,7 @@
   };
 
   const EMPTY_MESSAGES = {
-    all: '資料はまだ登録されていません。AIクライアント（MCP）または右上のアップロードボタンからHTML資料を登録してください。',
+    all: '資料はまだ登録されていません。AIクライアント（MCP）または右上の「＋」からHTML資料を登録してください。',
     unread: '未読の資料はありません',
     favorite: 'お気に入りの資料はありません',
     trash: `ゴミ箱は空です。削除した資料はここに${trashRetentionDays}日間保管され、その後自動で完全に削除されます。`,
@@ -169,6 +179,9 @@
   let focusTag = null; // normalized tag key (NFKC + lower case), matching the server's tag_lower
   let searchQuery = '';
   let searchTimer = null;
+  let waitingForList = false;
+  let expandedDocId = null;
+  let searchTokens = [];
   let pendingList = null;
   let listEtag = null;
   let listError = null; // message of the last failed list load; the in-memory list is then stale
@@ -178,7 +191,11 @@
   let modalDoc = null;
   const expandedProjects = new Set();
 
-  // `action` adds a button to the toast (e.g. undo) and keeps the toast up a little longer.
+  function hideToast() {
+    clearTimeout(toastTimer);
+    toastEl.hidden = true;
+  }
+
   function showToast(message, action = null) {
     const text = document.createElement('span');
     text.textContent = message;
@@ -189,15 +206,23 @@
       btn.className = 'toast-action';
       btn.textContent = action.label;
       btn.addEventListener('click', () => {
-        toastEl.hidden = true;
-        clearTimeout(toastTimer);
+        hideToast();
         action.onClick();
       });
       toastEl.append(btn);
     }
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'icon-btn';
+    close.setAttribute('aria-label', '通知を閉じる');
+    close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+    close.addEventListener('click', hideToast);
+    toastEl.append(close);
     toastEl.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toastEl.hidden = true; }, action ? 6000 : 2600);
+    toastTimer = setTimeout(() => {
+      if (!toastEl.matches(':hover, :focus-within')) hideToast();
+    }, action ? 8000 : 3200);
   }
 
   async function apiResponse(path, options = {}) {
@@ -242,6 +267,7 @@
       }
       const data = await response.json();
       if (controller.signal.aborted) return;
+      waitingForList = false;
       listEtag = response.headers.get('ETag');
       listError = null;
       allDocuments = Array.isArray(data.documents) ? data.documents : [];
@@ -251,8 +277,13 @@
         projectFocus = null;
       }
       render();
+      if (returnPoint) {
+        restoreReaderPosition(returnPoint);
+        returnPoint = null;
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
+      waitingForList = false;
       listEtag = null;
       console.error(error);
       // The kept list may belong to another query (e.g. a search just closed), so never show it as current.
@@ -263,61 +294,138 @@
     }
   }
 
-  function replaceDocInState(updated) {
-    // The in-memory list no longer represents the validated response. A pending
-    // read may predate the patch, so replace it before it can overwrite the change.
-    listEtag = null;
-    if (pendingList || listError) return loadDocuments();
-    const doc = allDocuments.find((item) => item.id === updated.id);
-    if (!doc) return;
-    // A concurrent edit or move can change ordering, groups, snippets and search membership.
-    if (doc.version !== updated.version || doc.projectId !== updated.projectId) {
-      return loadDocuments();
+  function rowFor(id) {
+    return tilesEl.querySelector(`.row-wrap[data-doc-id="${CSS.escape(id)}"]`);
+  }
+
+  function focusRow(row, action) {
+    const target = row?.querySelector(`[data-action="${action}"]`) ?? row?.querySelector('.row') ?? $('list-title');
+    target.focus({ preventScroll: true });
+    const rect = target.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > innerHeight - 78) target.scrollIntoView({ block: 'center' });
+  }
+
+  function renderPreservingRowPosition(id, action, restoreFocus) {
+    const before = [...tilesEl.querySelectorAll('.row-wrap')];
+    const index = before.findIndex((row) => row.dataset.docId === id);
+    const y = window.scrollY;
+    const positions = new Map();
+    if (!reducedMotion.matches) {
+      for (const row of before) positions.set(row.dataset.docId, row.getBoundingClientRect().top);
     }
-    const wasIncluded = matchesActiveFilter(doc);
-    // Keep the object used by the row handlers and the project's collapsed preview up to date.
-    Object.assign(doc, updated);
-    if (wasIncluded !== matchesActiveFilter(doc)) {
-      render();
-      return;
-    }
-    renderChips();
-    const row = tilesEl.querySelector(`.row-wrap[data-doc-id="${CSS.escape(doc.id)}"]`);
-    if (row) {
-      row.querySelector('.row').classList.toggle('is-unread', doc.isUnread);
-      updateReadMark(row.querySelector('.dot'), doc);
-      updateFavoriteButton(row.querySelector('.star'), doc);
+    render();
+    window.scrollTo(0, y);
+    const after = [...tilesEl.querySelectorAll('.row-wrap')];
+    if (restoreFocus) focusRow(rowFor(id) ?? after[Math.min(index, after.length - 1)], action);
+    for (const row of after) {
+      if (!positions.has(row.dataset.docId)) continue;
+      const delta = positions.get(row.dataset.docId) - row.getBoundingClientRect().top;
+      if (delta && Math.abs(delta) < 240) {
+        row.animate([{ transform: `translateY(${delta}px)` }, { transform: 'none' }],
+          { duration: 240, easing: 'cubic-bezier(.2,.78,.32,1)' });
+      }
     }
   }
 
-  // Tail of each document's state PATCH chain. Responses can arrive out of order, and each
-  // carries the full state, so an earlier one must never land after a later one.
-  const stateQueues = new Map();
+  function pulse(element) {
+    if (reducedMotion.matches) return;
+    element?.animate([.76, 1.26, .96, 1].map((scale) => ({ transform: `scale(${scale})` })),
+      { duration: 340, easing: 'ease-out' });
+  }
 
-  function patchDocState(doc, patch) {
-    const next = (stateQueues.get(doc.id) ?? Promise.resolve()).then(() => sendDocState(doc, patch));
+  const stateQueues = new Map();
+  const favoriteIntents = new Map();
+  const readIntents = new Map();
+  const favoriteValue = (doc) => favoriteIntents.get(doc.id)?.isFavorite ?? doc.isFavorite;
+
+  function refreshRow(doc) {
+    const row = rowFor(doc.id);
+    if (!row?.querySelector('.star')) return;
+    row.querySelector('.row').classList.toggle('is-unread', doc.isUnread);
+    updateReadButtons(row, doc);
+    updateFavoriteButton(row.querySelector('.star'), doc);
+  }
+
+  function syncRowToState(doc, action, restoreFocus) {
+    if (Boolean(rowFor(doc.id)) !== matchesActiveFilter(doc)) {
+      renderPreservingRowPosition(doc.id, action, restoreFocus);
+      return;
+    }
+    renderChips();
+    refreshRow(doc);
+  }
+
+  function replaceDocInState(updated, action, restoreFocus) {
+    listEtag = null;
+    if (pendingList || listError || waitingForList) return loadDocuments();
+    const doc = allDocuments.find((item) => item.id === updated.id);
+    if (!doc) return;
+    // A concurrent edit or move can change ordering, groups, snippets and search membership.
+    if (doc.version !== updated.version || doc.projectId !== updated.projectId) return loadDocuments();
+    Object.assign(doc, updated);
+    syncRowToState(doc, action, restoreFocus);
+  }
+
+  function patchDocState(doc, patch, undo = false) {
+    const isStar = 'isFavorite' in patch;
+    const intents = isStar ? favoriteIntents : readIntents;
+    if (!isStar && intents.has(doc.id)) return;
+    hideToast();
+    const body = patch.isRead === true ? { ...patch, readUpdatedAt: doc.updatedAt } : patch;
+    intents.set(doc.id, body);
+    const row = rowFor(doc.id);
+    if (row) {
+      refreshRow(doc);
+      if (isStar) {
+        pulse(row.querySelector('.star svg'));
+        renderChips();
+      }
+    }
+    const next = (stateQueues.get(doc.id) ?? Promise.resolve()).then(async () => {
+      const action = isStar ? 'favorite' : 'read';
+      let updated;
+      try {
+        ({ document: updated } = await api(`/api/owner/documents/${encodeURIComponent(doc.id)}/state`, {
+          method: 'PATCH', body: JSON.stringify(body),
+        }));
+      } catch (error) {
+        if (intents.get(doc.id) !== body) return;
+        intents.delete(doc.id);
+        const current = allDocuments.find((item) => item.id === doc.id);
+        if (current && !listError && !waitingForList) {
+          syncRowToState(current, action, rowFor(doc.id)?.contains(document.activeElement));
+        }
+        const message = isStar ? '星を保存できず、元に戻しました' : '既読状態を保存できませんでした';
+        const detail = error instanceof Error ? `（${error.message}）` : '';
+        showToast(message + detail, { label: '再試行', onClick: () => patchDocState(doc, body, undo) });
+        return;
+      }
+      const latest = intents.get(doc.id) === body;
+      if (latest) intents.delete(doc.id);
+      const row = rowFor(doc.id);
+      const restoreFocus = !anyModalOpen() && (row?.contains(document.activeElement) || document.activeElement === document.body);
+      const removedStar = isStar && !body.isFavorite && activeFilter === 'favorite' && !projectFocus && !focusTag && !searchQuery.trim();
+      await replaceDocInState(updated, action, restoreFocus);
+      if (!latest || intents.has(doc.id)) return;
+      if (body.isRead && updated.isUnread) {
+        showToast('資料が更新されていたため既読にしませんでした。最新版を確認してください');
+        return;
+      }
+      if (!isStar) pulse(rowFor(doc.id)?.querySelector('.dot'));
+      if (undo) {
+        if (restoreFocus && rowFor(doc.id)) focusRow(rowFor(doc.id), action);
+        showToast('元に戻しました');
+      } else if (!isStar || removedStar) {
+        const message = removedStar ? 'お気に入りから外しました' : body.isRead ? '既読にしました' : '未読に戻しました';
+        const inverse = isStar ? { isFavorite: true } : { isRead: !body.isRead };
+        showToast(message, { label: '元に戻す', onClick: () => patchDocState(updated, inverse, true) });
+      }
+    });
     stateQueues.set(doc.id, next);
     next.finally(() => {
       if (stateQueues.get(doc.id) === next) stateQueues.delete(doc.id);
     });
     return next;
-  }
-
-  async function sendDocState(doc, patch) {
-    // Marking read names the version on screen, so a revision made elsewhere stays unread.
-    const body = patch.isRead === true ? { ...patch, readUpdatedAt: doc.updatedAt } : patch;
-    try {
-      const { document: updated } = await api(`/api/owner/documents/${encodeURIComponent(doc.id)}/state`, {
-        method: 'PATCH',
-        body: JSON.stringify(body),
-      });
-      await replaceDocInState(updated);
-      if (patch.isRead === true && updated.isUnread) {
-        showToast('資料が更新されていたため既読にしませんでした。最新版を確認してください');
-      }
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : '状態の更新に失敗しました');
-    }
   }
 
   const tagKey = (tag) => tag.normalize('NFKC').toLowerCase();
@@ -332,7 +440,7 @@
     if (focusTag && !docTags(doc).some((tag) => tagKey(tag) === focusTag)) return false;
     if (projectFocus || focusTag || searchQuery.trim()) return true;
     if (activeFilter === 'unread') return doc.isUnread;
-    if (activeFilter === 'favorite') return doc.isFavorite;
+    if (activeFilter === 'favorite') return doc.isFavorite || favoriteIntents.has(doc.id);
     return activeFilter === 'all';
   }
 
@@ -345,38 +453,37 @@
   }
 
   function renderChips() {
-    chipsEl.replaceChildren();
-    if (searchQuery.trim()) return;
-
-    const counts = {
+    const libraryCounts = searchQuery.trim() || waitingForList ? null : {
       all: allDocuments.length,
-      unread: allDocuments.filter((d) => d.isUnread).length,
-      favorite: allDocuments.filter((d) => d.isFavorite).length,
+      unread: allDocuments.filter((doc) => doc.isUnread).length,
+      favorite: allDocuments.filter(favoriteValue).length,
       trash: allTrash.length,
     };
-
     for (const [key, labelText] of Object.entries(FILTER_LABELS)) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      const isOn = activeFilter === key && !projectFocus && !focusTag;
-      btn.className = `chip${isOn ? ' on' : ''}`;
-      btn.dataset.filter = key;
+      let btn = chipsEl.querySelector(`[data-filter="${key}"]`);
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chip';
+        btn.dataset.filter = key;
+        btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${FILTER_ICONS[key]}</svg><span>${labelText}</span><span class="n"></span>`;
+        btn.addEventListener('click', () => {
+          projectFocus = null;
+          focusTag = null;
+          expandedDocId = null;
+          setActiveFilter(key);
+          if (searchQuery) closeSearch();
+          else render();
+          window.scrollTo({ top: 0 });
+        });
+        chipsEl.append(btn);
+      }
+      const isOn = activeFilter === key && !projectFocus && !focusTag && !searchQuery.trim();
+      btn.classList.toggle('on', isOn);
       btn.setAttribute('aria-pressed', String(isOn));
-      btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${FILTER_ICONS[key]}</svg>`;
-      const label = document.createElement('span');
-      label.textContent = labelText;
-      const n = document.createElement('span');
-      n.className = 'n';
-      n.textContent = String(counts[key]);
-      btn.append(label, n);
-      btn.addEventListener('click', () => {
-        projectFocus = null;
-        focusTag = null;
-        setActiveFilter(key);
-        render();
-        window.scrollTo({ top: 0 });
-      });
-      chipsEl.append(btn);
+      const total = btn.querySelector('.n');
+      total.hidden = !libraryCounts;
+      total.textContent = libraryCounts?.[key] ?? '';
     }
   }
 
@@ -405,49 +512,49 @@
     }
   }
 
+  function scopeLabel() {
+    const project = allProjects.find((p) => p.id === projectFocus?.id);
+    return [project?.name, focusTag && `#${focusTagLabel()}`].filter(Boolean).join(' / ') || 'すべての資料';
+  }
+
   function renderFilterNote(count) {
+    const query = searchQuery.trim();
+    const scope = scopeLabel();
+    const title = query ? '検索結果' : projectFocus || focusTag || activeFilter === 'all' ? scope : FILTER_LABELS[activeFilter];
+    $('heading').hidden = false;
+    $('list-title').textContent = title;
+    $('list-count').textContent = `${count}件`;
+    $('announce').textContent = `${title}、${count}件`;
     searchInput.placeholder = projectFocus ? 'このプロジェクト内を検索' : focusTag ? 'このタグ内を検索' : 'すべての資料を検索';
-    if (!projectFocus && !focusTag) {
-      filterNoteEl.hidden = true;
-      return;
-    }
-    filterNoteEl.hidden = false;
+    filterNoteEl.hidden = !projectFocus && !focusTag && !query;
     filterNoteEl.replaceChildren();
+    if (filterNoteEl.hidden) return;
     const back = document.createElement('button');
     back.type = 'button';
     back.className = 'focus-back';
-    const source = projectFocus?.tag ? '絞り込み結果' : searchQuery.trim() ? '検索結果' : FILTER_LABELS[activeFilter];
-    back.textContent = `‹ ${source}`;
-    back.addEventListener('click', leaveFocus);
-    filterNoteEl.append(back);
-    if (projectFocus) {
-      const project = allProjects.find((p) => p.id === projectFocus.id);
-      const title = document.createElement('h1');
-      title.className = 'tname';
-      title.textContent = project.name;
-      const total = document.createElement('span');
-      total.className = 'tcount';
-      total.textContent = `${count}件`;
-      filterNoteEl.append(title, total);
-    }
-    if (focusTag) {
-      const text = document.createElement('span');
-      text.textContent = `タグ「${focusTagLabel()}」を表示中`;
-      filterNoteEl.append(text);
-    }
+    const source = projectFocus?.tag ? '絞り込み結果' : query ? '検索結果' : FILTER_LABELS[activeFilter];
+    const focused = projectFocus || focusTag;
+    back.textContent = focused ? `‹ ${source}` : '← 戻る';
+    back.addEventListener('click', focused ? leaveFocus : closeSearch);
+    const text = document.createElement('span');
+    text.textContent = query ? `${scope} から「${query}」を検索` : focusTag ? `タグ「${focusTagLabel()}」を表示中` : scope;
+    filterNoteEl.append(back, text);
   }
 
   function setTagFilter(tag) {
     const key = tagKey(tag);
     focusTag = focusTag === key ? null : key;
     render();
+    if (focusTag) filterNoteEl.querySelector('.focus-back').focus({ preventScroll: true });
     window.scrollTo({ top: 0 });
   }
 
   function updateFavoriteButton(btn, doc) {
-    btn.className = `icon-btn star${doc.isFavorite ? ' on' : ''}`;
-    btn.title = doc.isFavorite ? 'お気に入りを外す' : 'お気に入りに追加';
-    btn.setAttribute('aria-pressed', String(doc.isFavorite));
+    const favorite = favoriteValue(doc);
+    btn.className = `icon-btn star${favorite ? ' on' : ''}`;
+    btn.title = favorite ? 'お気に入りを外す' : 'お気に入りに追加';
+    btn.setAttribute('aria-pressed', String(favorite));
+    btn.setAttribute('aria-busy', String(favoriteIntents.has(doc.id)));
     btn.setAttribute('aria-label', `${doc.title}の${btn.title}`);
   }
 
@@ -460,7 +567,7 @@
     btn.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      patchDocState(doc, { isFavorite: !doc.isFavorite });
+      patchDocState(doc, { isFavorite: !favoriteValue(doc) });
     });
     return btn;
   }
@@ -472,7 +579,7 @@
     btn.dataset.action = 'menu';
     btn.title = '資料の操作';
     btn.setAttribute('aria-label', `${doc.title}の操作メニュー`);
-    btn.setAttribute('aria-haspopup', 'menu');
+    btn.setAttribute('aria-haspopup', 'dialog');
     btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>';
     btn.addEventListener('click', (event) => {
       event.preventDefault();
@@ -512,13 +619,49 @@
     dot.innerHTML = doc.isUnread ? '' : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
   }
 
+  const graphemes = new Intl.Segmenter('ja');
+  function highlight(element, text) {
+    const key = searchTokens.length ? tagKey(text) : '';
+    const ranges = [];
+    for (const token of searchTokens) {
+      const start = key.indexOf(token);
+      if (start >= 0) ranges.push([start, start + token.length]);
+    }
+    if (!ranges.length) {
+      element.textContent = text;
+      return;
+    }
+    // Map NFKC expansions (e.g. ㌔) back onto whole source graphemes.
+    const offsets = [];
+    for (const { index, segment } of graphemes.segment(text)) {
+      for (let n = tagKey(segment).length; n > 0; n--) offsets.push(index);
+    }
+    offsets.push(text.length);
+    let cursor = 0;
+    for (const [start, end] of ranges.sort((a, b) => a[0] - b[0])) {
+      const left = Math.max(cursor, offsets[start]);
+      let right = end;
+      while (right < offsets.length && offsets[right] === offsets[end - 1]) right++;
+      if (left >= offsets[right]) continue;
+      const mark = document.createElement('mark');
+      mark.textContent = text.slice(left, offsets[right]);
+      element.append(text.slice(cursor, left), mark);
+      cursor = offsets[right];
+    }
+    element.append(text.slice(cursor));
+  }
+
   function createProjectButton({ projectId, projectName }, docId = null) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = docId ? 'proj-badge' : 'tname tname-btn';
+    let hash = 0;
+    for (const ch of projectId) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+    const [color, path] = projectIcons[hash % projectIcons.length];
+    button.innerHTML = `<svg class="project-icon" viewBox="0 0 24 24" aria-hidden="true" color="${color}"><path d="${path}"/></svg>`;
     const name = document.createElement('span');
-    name.textContent = projectName;
-    button.append(folderIcon.cloneNode(true), name);
+    highlight(name, projectName);
+    button.append(name);
     button.title = `プロジェクト「${projectName}」を表示`;
     button.addEventListener('click', () => {
       projectFocus = {
@@ -532,86 +675,151 @@
     return button;
   }
 
+  function updateReadButtons(row, doc) {
+    const toggle = row.querySelector('[data-action="read"]');
+    updateReadMark(toggle.querySelector('.dot'), doc);
+    toggle.title = doc.isUnread ? '既読にする' : '未読に戻す';
+    toggle.setAttribute('aria-label', `「${doc.title}」を${toggle.title}`);
+    toggle.setAttribute('aria-busy', String(readIntents.has(doc.id)));
+    const swipe = row.querySelector('[data-action="swipe-read"]');
+    swipe.setAttribute('aria-label', toggle.getAttribute('aria-label'));
+    const path = doc.isUnread ? 'm4.5 12 5 5 10-11' : 'M3 4v6h6M3.5 10a8.5 8.5 0 1 1 1.1 7';
+    swipe.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>${doc.isUnread ? '既読' : '未読'}`;
+  }
+
+  function createReadToggle(wrap, doc, trashed) {
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.setAttribute('role', 'img');
+    if (trashed) {
+      const status = document.createElement('span');
+      status.className = 'trash-status';
+      updateReadMark(dot, doc);
+      status.append(dot);
+      return status;
+    }
+    const read = document.createElement('button');
+    read.type = 'button';
+    read.className = 'read-toggle';
+    read.dataset.action = 'read';
+    read.append(dot);
+    const swipe = document.createElement('button');
+    swipe.type = 'button';
+    swipe.className = 'swipe-read';
+    swipe.dataset.action = 'swipe-read';
+    swipe.tabIndex = -1;
+    wrap.append(swipe);
+    const toggle = () => {
+      dismissSwipe();
+      read.focus({ preventScroll: true });
+      patchDocState(doc, { isRead: doc.isUnread });
+    };
+    read.addEventListener('click', toggle);
+    swipe.addEventListener('click', toggle);
+    return read;
+  }
+
+  function setExpanded(button, open) {
+    button.setAttribute('aria-expanded', String(open));
+    button.title = open ? '概要を閉じる' : '概要とタグを表示';
+    button.setAttribute('aria-label', button.title);
+    button.closest('.row-surface').querySelector('.detail').classList.toggle('open', open);
+  }
+
   function createDocumentRow(doc, options = {}) {
     const trashed = Boolean(options.trashed);
     const wrap = document.createElement('div');
     wrap.className = 'row-wrap';
     wrap.dataset.docId = doc.id;
-
+    const surface = document.createElement('div');
+    surface.className = 'row-surface';
+    const line = document.createElement('div');
+    line.className = 'row-line';
+    const main = document.createElement('div');
+    main.className = 'row-main';
     const anchor = document.createElement('a');
     anchor.className = `row${doc.isUnread ? ' is-unread' : ''}`;
-    // The iOS home screen app shows other origins in an in-app browser, so it opens documents
-    // through this origin's /d/<id>, which serves the same isolated viewer shell.
     anchor.href = isStandaloneApp ? `/d/${encodeURIComponent(doc.id)}` : doc.viewerUrl;
     anchor.rel = 'noopener noreferrer';
-    // Carries the display mode to the viewer origin (web/theme-toggle.js).
     anchor.dataset.themeLink = '';
-    // Opening a document does not mark it read; the read button at the end of the document does.
-
-    // Status mark: an accent-colored dot for unread, a quiet check for read.
-    const dot = document.createElement('span');
-    dot.setAttribute('role', 'img');
-    updateReadMark(dot, doc);
-
-    const mainCol = document.createElement('div');
-    mainCol.className = 'row-main';
-
+    anchor.draggable = false;
     const title = document.createElement('div');
     title.className = 't';
-    title.textContent = doc.title;
-    title.title = doc.title;
-    mainCol.append(title);
+    highlight(title, doc.title);
+    anchor.append(title);
 
-    const snippet = searchQuery.trim() && doc.snippet;
-    const previewText = snippet || doc.summary;
-    if (previewText) {
-      const preview = document.createElement('div');
-      preview.className = snippet ? 'snippet' : 'doc-summary';
-      preview.textContent = previewText;
-      preview.title = previewText;
-      mainCol.append(preview);
-    }
-
-    anchor.append(dot, mainCol);
-
-    const actions = document.createElement('div');
-    actions.className = 'row-actions';
-    if (trashed) actions.append(createRestoreButton(doc), createMoreButton(doc));
-    else actions.append(createFavoriteButton(doc), createMoreButton(doc));
-
-    // The footer sits outside the <a> so projects and tags can be real buttons;
-    // the link's ::before still covers it, so clicking the time opens the document.
     const foot = document.createElement('div');
     foot.className = 'row-foot';
-    const meta = document.createElement('div');
-    meta.className = 'row-meta';
-    foot.append(meta);
-    if (options.showProjectBadge) meta.append(createProjectButton(doc, doc.id));
+    if (options.showProjectBadge) foot.append(createProjectButton(doc, doc.id));
+    const time = document.createElement('time');
     if (trashed) {
       const badge = document.createElement('span');
       badge.className = 'proj-badge';
       badge.textContent = doc.projectName;
-      meta.append(badge);
-      const purge = document.createElement('time');
-      purge.className = 'purge-in';
-      purge.dateTime = doc.purgeAt;
-      purge.textContent = purgeLabel(doc);
-      purge.title = `削除 ${fmtDateTime(doc.deletedAt)}\n完全削除予定 ${fmtDateTime(doc.purgeAt)}`;
-      meta.append(purge);
-      wrap.append(anchor, foot, actions);
-      return wrap;
+      foot.append(badge);
+      time.className = 'purge-in';
+      time.dateTime = doc.purgeAt;
+      time.textContent = purgeLabel(doc);
+      time.title = `削除 ${fmtDateTime(doc.deletedAt)}\n完全削除予定 ${fmtDateTime(doc.purgeAt)}`;
+    } else {
+      time.dateTime = doc.updatedAt;
+      time.textContent = shortTime(doc.updatedAt);
+      time.title = `更新 ${fmtDateTime(doc.updatedAt)}${doc.source ? `\n登録元: ${doc.source}` : ''}`;
     }
+    foot.append(time);
+    main.append(anchor, foot);
+    const actions = document.createElement('div');
+    actions.className = 'row-actions';
+    actions.append(trashed ? createRestoreButton(doc) : createFavoriteButton(doc), createMoreButton(doc));
+    line.append(createReadToggle(wrap, doc, trashed), main, actions);
+    surface.append(line);
+    wrap.append(surface);
+    if (!trashed) updateReadButtons(wrap, doc);
 
-    const time = document.createElement('time');
-    time.dateTime = doc.updatedAt;
-    time.textContent = shortTime(doc.updatedAt);
-    time.title = `更新 ${fmtDateTime(doc.updatedAt)}${doc.source ? `\n登録元: ${doc.source}` : ''}`;
-    meta.append(time);
+    const expand = document.createElement('button');
+    expand.type = 'button';
+    expand.className = 'icon-btn expand';
+    expand.dataset.action = 'expand';
+    expand.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+    const detail = document.createElement('div');
+    detail.className = 'detail';
+    detail.id = `details-${doc.id}`;
+    expand.setAttribute('aria-controls', detail.id);
+    const content = document.createElement('div');
+    detail.append(content);
+    line.append(expand);
+    surface.append(detail);
+    const snippet = searchQuery.trim() && doc.snippet;
+    if (snippet || doc.summary) {
+      const preview = document.createElement('p');
+      preview.className = snippet ? 'snippet' : 'doc-summary';
+      highlight(preview, snippet || doc.summary);
+      content.append(preview);
+    }
+    if (!trashed && docTags(doc).length) content.append(createTags(doc));
+    if (!content.childElementCount) {
+      const info = document.createElement('p');
+      info.className = 'doc-info';
+      info.textContent = time.title;
+      content.append(info);
+    }
+    setExpanded(expand, Boolean(searchQuery.trim()) || expandedDocId === doc.id);
+    expand.addEventListener('click', () => {
+      const open = expand.getAttribute('aria-expanded') !== 'true';
+      if (!searchQuery.trim()) {
+        const previous = expandedDocId && rowFor(expandedDocId)?.querySelector('.expand');
+        if (previous && previous !== expand) setExpanded(previous, false);
+        expandedDocId = open ? doc.id : null;
+      }
+      setExpanded(expand, open);
+    });
+    return wrap;
+  }
 
+  function createTags(doc) {
     const tags = docTags(doc);
     const tagList = document.createElement('div');
     tagList.className = 'row-tags';
-    if (tags.length) foot.append(tagList);
     // Rows show at most ROW_TAG_LIMIT tags; a focused tag beyond the limit takes the last slot.
     const shownTags = tags.slice(0, ROW_TAG_LIMIT);
     const focusedTag = tags.slice(ROW_TAG_LIMIT).find((tag) => tagKey(tag) === focusTag);
@@ -621,15 +829,14 @@
       tagBtn.type = 'button';
       const on = focusTag === tagKey(tag);
       tagBtn.className = `tag-btn${on ? ' on' : ''}`;
-      tagBtn.textContent = `#${tag}`;
+      highlight(tagBtn, `#${tag}`);
       tagBtn.setAttribute('aria-pressed', String(on));
       tagBtn.title = on ? 'タグの絞り込みを解除' : `タグ「${tag}」で絞り込む`;
       tagBtn.addEventListener('click', () => setTagFilter(tag));
       tagList.append(tagBtn);
     }
 
-    wrap.append(anchor, foot, actions);
-    return wrap;
+    return tagList;
   }
 
   function groupByProject(docs) {
@@ -697,28 +904,19 @@
     parent.append(card);
   }
 
-  /** A labeled section of the list, appended in display order. */
-  function appendSection(label, countText, id = null) {
-    const wrap = document.createElement('div');
-    wrap.className = 'dgroup';
-    if (id) wrap.id = id;
+  function createDateCard(label, count) {
+    const card = createCard();
+    card.classList.add('dgroup');
     const head = document.createElement('h2');
     head.className = 'dhead';
-    const title = document.createElement('span');
-    title.textContent = label;
-    const count = document.createElement('span');
-    count.className = 'dcount';
-    count.textContent = countText;
-    head.append(title, count);
-    wrap.append(head);
-    tilesEl.append(wrap);
-    return wrap;
-  }
-
-  function createSectionBody() {
-    const body = document.createElement('div');
-    body.className = 'dbody';
-    return body;
+    head.textContent = label;
+    const n = document.createElement('span');
+    n.className = 'sr-only';
+    n.textContent = `${count}件`;
+    head.append(n);
+    card.append(head);
+    tilesEl.append(card);
+    return card;
   }
 
   function createCard() {
@@ -728,10 +926,7 @@
   }
 
   function renderProjects(docs) {
-    const groups = groupByProject(docs);
-    const body = createSectionBody();
-    for (const group of groups) appendProjectCard(body, group);
-    appendSection(`${groups.length}プロジェクト`, `${docs.length}件`).append(body);
+    for (const group of groupByProject(docs)) appendProjectCard(tilesEl, group);
   }
 
   function renderTimeline(docs) {
@@ -748,9 +943,7 @@
       for (; next < Math.min(timelineLimit, docs.length); next++) {
         const label = labels[next];
         if (!card || label !== labels[next - 1]) {
-          card = createCard();
-          if (projectFocus) card.classList.add('focus-day');
-          appendSection(label, `${counts.get(label)}件`).append(card);
+          card = createDateCard(label, counts.get(label));
         }
         card.append(createDocumentRow(docs[next], { showProjectBadge: !projectFocus }));
       }
@@ -790,15 +983,14 @@
     note.className = 'trash-note';
     note.textContent = `削除から${trashRetentionDays}日後に自動で完全に削除されます。タップで中身をプレビューできます。`;
     // Trashed rows open a read-only preview and offer restore / permanent deletion instead of states and tags.
-    const body = createSectionBody();
     const card = createCard();
+    card.id = 'trash-section';
     for (const doc of docs) card.append(createDocumentRow(doc, { trashed: true }));
-    body.append(note, card);
-    appendSection('ゴミ箱', `${docs.length}件`, 'trash-section').append(body);
+    tilesEl.append(note, card);
   }
 
   function renderListError() {
-    viewSwitch.hidden = true;
+    $('heading').hidden = true;
     chipsEl.replaceChildren();
     filterNoteEl.hidden = true;
     const box = document.createElement('div');
@@ -817,11 +1009,27 @@
   function render() {
     timelineObserver?.disconnect();
     timelineObserver = null;
+    dismissSwipe();
     renderedDay = jstDate(new Date());
+    tilesEl.setAttribute('aria-busy', String(waitingForList));
+    if (waitingForList) {
+      $('heading').hidden = true;
+      filterNoteEl.hidden = true;
+      renderChips();
+      const waiting = document.createElement('div');
+      waiting.className = 'waiting';
+      const query = searchQuery.trim();
+      const message = query ? `${scopeLabel()} から「${query}」を検索中…` : '一覧を読み込み中…';
+      waiting.append(searchToggle.querySelector('svg').cloneNode(true), message);
+      tilesEl.replaceChildren(waiting);
+      $('announce').textContent = message;
+      return;
+    }
     if (listError) {
       renderListError();
       return;
     }
+    searchTokens = tagKey(searchQuery).trim().split(/\s+/).filter(Boolean).slice(0, 12);
     const docs = filteredDocuments();
     const inTrash = activeFilter === 'trash' && !searchQuery.trim() && !projectFocus && !focusTag;
     renderChips();
@@ -832,12 +1040,18 @@
     if (docs.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty';
-      if (searchQuery.trim()) {
-        empty.textContent = `「${searchQuery.trim()}」に一致する資料は見つかりませんでした`;
-      } else if (focusTag) {
-        empty.textContent = `タグ「${focusTagLabel()}」の資料はありません`;
-      } else {
-        empty.textContent = EMPTY_MESSAGES[activeFilter];
+      let message = EMPTY_MESSAGES[activeFilter];
+      if (searchQuery.trim()) message = `「${searchQuery.trim()}」に一致する資料は見つかりませんでした`;
+      else if (focusTag) message = `タグ「${focusTagLabel()}」の資料はありません`;
+      empty.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5q5-2 10 1 5-3 10-1v14q-5-2-10 1-5 3-10-1zM12 6v14"/></svg>';
+      empty.append(message);
+      if (searchQuery.trim() || projectFocus || focusTag || activeFilter !== 'all') {
+        const reset = document.createElement('button');
+        reset.type = 'button';
+        reset.className = 'btn';
+        reset.textContent = searchQuery.trim() ? '検索を終了' : 'すべての資料を見る';
+        reset.addEventListener('click', () => searchQuery.trim() ? closeSearch() : $('brand').click());
+        empty.append(reset);
       }
       tilesEl.append(empty);
       return;
@@ -867,8 +1081,7 @@
 
   // ── Row context menu ──
   function closeRowMenu() {
-    rowMenu.hidden = true;
-    menuDismiss.hidden = true;
+    rowMenu.close();
     menuDoc = null;
   }
 
@@ -880,22 +1093,35 @@
     const trashed = Boolean(doc.deletedAt);
     for (const id of LIVE_MENU_ITEMS) $(id).hidden = trashed;
     for (const id of TRASH_MENU_ITEMS) $(id).hidden = !trashed;
-    $('menu-read-toggle').textContent = doc.isUnread ? '既読にする' : '未読に戻す';
+    $('menu-title').textContent = doc.title;
+    $('menu-read-toggle').querySelector('span').textContent = doc.isUnread ? '既読にする' : '未読に戻す';
     $('menu-download').href = `/d/${encodeURIComponent(doc.id)}/download`;
-    const rect = anchorBtn.getBoundingClientRect();
-    rowMenu.hidden = false;
-    menuDismiss.hidden = false;
-    const menuWidth = rowMenu.offsetWidth || 220;
-    const menuHeight = rowMenu.offsetHeight || 180;
-    const left = Math.max(10, Math.min(window.innerWidth - menuWidth - 10, rect.right - menuWidth));
-    const top = rect.bottom + menuHeight + 12 <= window.innerHeight
-      ? rect.bottom + 6
-      : Math.max(10, rect.top - menuHeight - 6);
-    rowMenu.style.left = `${left}px`;
-    rowMenu.style.top = `${top}px`;
+    anchorBtn.focus({ preventScroll: true });
+    rowMenu.showModal();
+    rowMenu.querySelector('.menu-item:not([hidden])').focus();
   }
 
-  menuDismiss.addEventListener('pointerdown', closeRowMenu);
+  rowMenu.addEventListener('keydown', (event) => {
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const items = [...rowMenu.querySelectorAll('.menu-item:not([hidden])')];
+    const index = items.indexOf(document.activeElement);
+    const next = {
+      Home: 0, End: items.length - 1,
+      ArrowDown: (index + 1) % items.length,
+      ArrowUp: (index < 1 ? items.length : index) - 1,
+    };
+    items[next[event.key]].focus();
+  });
+  menuDismiss.addEventListener('click', closeRowMenu);
+  rowMenu.addEventListener('cancel', closeRowMenu);
+  rowMenu.addEventListener('click', (event) => {
+    if (event.target !== rowMenu) return;
+    const rect = rowMenu.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
+      closeRowMenu();
+    }
+  });
   $('menu-download').addEventListener('click', closeRowMenu);
   // Buttons close the menu, then act on the document the menu was opened for.
   const onMenuItem = (id, action) => $(id).addEventListener('click', () => {
@@ -966,7 +1192,9 @@
   const uploadOptionalFields = $('upload-optional-fields');
   const uploadSummaryInput = $('upload-summary-input');
   const uploadTagsInput = $('upload-tags-input');
+  const uploadMetadataInputs = [uploadProjectSelect, uploadProjectNew, uploadTitleInput, uploadSummaryInput, uploadTagsInput];
   const uploadError = $('upload-modal-error');
+  const uploadCancel = $('upload-cancel');
   const uploadSubmit = $('upload-submit');
   const dropOverlay = $('drop-overlay');
 
@@ -1025,6 +1253,14 @@
     }
   }
 
+  function setUploadSubmitting(submitting) {
+    uploadSubmitting = submitting;
+    for (const control of [uploadCancel, uploadFileInput, ...uploadMetadataInputs]) control.disabled = submitting;
+    const action = uploadMode === 'create' ? '登録する' : '差し替える';
+    uploadSubmit.textContent = submitting ? '送信中…' : action;
+    updateUploadSubmitState();
+  }
+
   function resetUploadFileSelection() {
     // Invalidates any file read still in progress, so it can't fill a reset or reopened modal.
     uploadFileSeq += 1;
@@ -1044,7 +1280,7 @@
   }
 
   async function handleSelectedHtmlFile(file) {
-    if (!file) return;
+    if (uploadSubmitting || !file) return;
     const seq = ++uploadFileSeq;
     uploadError.textContent = '';
     // Drop the previous file until this one is read, so submitting meanwhile can't send the old HTML.
@@ -1090,10 +1326,10 @@
   }
 
   function openCreateUploadModal(initialFile = null) {
+    if (uploadSubmitting) return;
     uploadMode = 'create';
     uploadTargetDoc = null;
     uploadAutoTitle = '';
-    uploadSubmitting = false;
     resetUploadFileSelection();
     uploadModalTitle.textContent = 'HTMLファイルをアップロード';
     uploadModalDesc.textContent = '自己完結型の HTML ファイルを新しい資料として登録します。';
@@ -1128,9 +1364,8 @@
     uploadSummaryInput.value = '';
     uploadTagsInput.value = '';
     uploadError.textContent = '';
-    uploadSubmit.textContent = '登録する';
-    uploadSubmit.disabled = true;
-    uploadBackdrop.hidden = false;
+    setUploadSubmitting(false);
+    uploadBackdrop.showModal();
     if (initialFile) {
       handleSelectedHtmlFile(initialFile);
     } else {
@@ -1139,10 +1374,10 @@
   }
 
   function openReplaceUploadModal(doc) {
+    if (uploadSubmitting) return;
     uploadMode = 'replace';
     uploadTargetDoc = doc;
     uploadAutoTitle = '';
-    uploadSubmitting = false;
     resetUploadFileSelection();
     uploadModalTitle.textContent = 'HTMLファイルを差し替え';
     uploadModalDesc.textContent = `「${doc.title}」（v${doc.version}）の本文を新しいHTMLファイルで置き換えます。閲覧URL・お気に入りは維持され、未読に戻ります。`;
@@ -1152,21 +1387,23 @@
     uploadTitleInput.placeholder = doc.title;
     uploadTitleInput.value = doc.title;
     uploadError.textContent = '';
-    uploadSubmit.textContent = '差し替える';
-    uploadSubmit.disabled = true;
-    uploadBackdrop.hidden = false;
+    setUploadSubmitting(false);
+    uploadBackdrop.showModal();
     uploadDropzone.focus();
   }
 
   function closeUploadModal() {
-    uploadBackdrop.hidden = true;
+    uploadBackdrop.close();
     uploadTargetDoc = null;
-    uploadSubmitting = false;
     resetUploadFileSelection();
+    setUploadSubmitting(false);
   }
 
-  $('upload-open').addEventListener('click', () => openCreateUploadModal());
-  $('upload-cancel').addEventListener('click', closeUploadModal);
+  $('upload-open').addEventListener('click', (event) => {
+    event.currentTarget.focus({ preventScroll: true });
+    openCreateUploadModal();
+  });
+  uploadCancel.addEventListener('click', closeUploadModal);
   uploadBackdrop.addEventListener('click', (event) => {
     if (event.target === uploadBackdrop && !uploadSubmitting) closeUploadModal();
   });
@@ -1182,7 +1419,7 @@
   });
   uploadDropzone.addEventListener('dragover', (event) => {
     event.preventDefault();
-    uploadDropzone.classList.add('is-dragover');
+    if (!uploadSubmitting) uploadDropzone.classList.add('is-dragover');
   });
   uploadDropzone.addEventListener('dragleave', () => {
     uploadDropzone.classList.remove('is-dragover');
@@ -1194,7 +1431,7 @@
     const file = event.dataTransfer?.files?.[0];
     if (file) handleSelectedHtmlFile(file);
   });
-  for (const input of [uploadProjectSelect, uploadProjectNew, uploadTitleInput, uploadSummaryInput, uploadTagsInput]) {
+  for (const input of uploadMetadataInputs) {
     input.addEventListener('input', resetUploadIdempotencyKey);
     input.addEventListener('change', resetUploadIdempotencyKey);
   }
@@ -1209,8 +1446,7 @@
   uploadSubmit.addEventListener('click', async () => {
     if (uploadSubmitting || !uploadHtmlText) return;
     uploadError.textContent = '';
-    uploadSubmitting = true;
-    uploadSubmit.disabled = true;
+    setUploadSubmitting(true);
     try {
       if (uploadMode === 'create') {
         const project = selectedUploadProject();
@@ -1254,15 +1490,26 @@
       }
     } catch (error) {
       uploadError.textContent = error instanceof Error ? error.message : 'アップロードに失敗しました';
-      uploadSubmitting = false;
-      updateUploadSubmitState();
+      setUploadSubmitting(false);
     }
   });
 
   // Allow dropping a .html file directly onto the dashboard to start uploading.
   let windowDragDepth = 0;
   const hasDraggedFiles = (event) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
-  const anyModalOpen = () => !uploadBackdrop.hidden || !moveBackdrop.hidden || !deleteBackdrop.hidden;
+  const anyModalOpen = () => Boolean(document.querySelector('dialog[open]'));
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+    const dialog = event.target.closest('dialog[open]');
+    if (!dialog) return;
+    const controls = [...dialog.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex]')]
+      .filter((el) => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length);
+    if (!controls.length) return;
+    event.preventDefault();
+    const current = controls.indexOf(document.activeElement);
+    const next = event.shiftKey ? (current <= 0 ? controls.length : current) - 1 : (current + 1) % controls.length;
+    controls[next].focus();
+  }, true);
 
   window.addEventListener('dragenter', (event) => {
     if (!hasDraggedFiles(event) || anyModalOpen()) return;
@@ -1308,12 +1555,12 @@
     moveNewInput.value = '';
     moveError.textContent = '';
     moveSubmit.disabled = false;
-    moveBackdrop.hidden = false;
+    moveBackdrop.showModal();
     moveSelect.focus();
   }
 
   function closeMoveModal() {
-    moveBackdrop.hidden = true;
+    moveBackdrop.close();
     modalDoc = null;
   }
 
@@ -1354,12 +1601,12 @@
     deleteConfirmInput.value = '';
     deleteError.textContent = '';
     deleteSubmit.disabled = true;
-    deleteBackdrop.hidden = false;
+    deleteBackdrop.showModal();
     deleteConfirmInput.focus();
   }
 
   function closeDeleteModal() {
-    deleteBackdrop.hidden = true;
+    deleteBackdrop.close();
     modalDoc = null;
   }
 
@@ -1383,7 +1630,7 @@
     try {
       await api(`/api/owner/documents/${encodeURIComponent(doc.id)}`, {
         method: 'DELETE',
-        body: JSON.stringify({ confirmTitle, expectedVersion: doc.version }),
+        body: JSON.stringify({ confirmTitle, expectedVersion: doc.version, expectedTrashGeneration: doc.trashGeneration }),
       });
       if (modalDoc === doc) closeDeleteModal();
       await loadDocuments();
@@ -1399,19 +1646,99 @@
     }
   });
 
+  uploadBackdrop.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    if (!uploadSubmitting) closeUploadModal();
+  });
+  moveBackdrop.addEventListener('cancel', closeMoveModal);
+  deleteBackdrop.addEventListener('cancel', closeDeleteModal);
+
+  let drag = null;
+  let revealed = null;
+  let blockClick = false;
+
+  function dismissSwipe() {
+    if (!revealed) return false;
+    revealed.classList.remove('revealed');
+    revealed.querySelector('.swipe-read').tabIndex = -1;
+    revealed = null;
+    return true;
+  }
+
+  document.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || !event.isPrimary || drag) return;
+    blockClick = false;
+    const row = event.target.closest('.row-wrap');
+    if (revealed && !event.target.closest('.swipe-read')) {
+      blockClick = Boolean(event.target.closest('.row'));
+      if (revealed !== row || event.target.closest('button')) dismissSwipe();
+    }
+    if (!row?.querySelector('.swipe-read') || event.target.closest('button, .detail')) return;
+    drag = { row, id: event.pointerId, x: event.clientX, y: event.clientY, start: row === revealed ? 90 : 0 };
+  });
+  document.addEventListener('pointermove', (event) => {
+    if (drag?.id !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.surface) {
+      if (Math.abs(dy) > 6 && Math.abs(dy) >= Math.abs(dx)) {
+        blockClick = true;
+        drag = null;
+        return;
+      }
+      if (Math.abs(dx) <= 9 || !drag.row.isConnected) return;
+      drag.surface = drag.row.querySelector('.row-surface');
+      drag.row.classList.add('dragging');
+      drag.row.setPointerCapture(event.pointerId);
+      blockClick = true;
+    }
+    drag.offset = Math.min(100, Math.max(0, drag.start + dx));
+    drag.surface.style.transform = `translateX(${drag.offset}px)`;
+  });
+  function releaseSwipe(event) {
+    if (drag?.id !== event.pointerId) return;
+    if (drag.surface) {
+      dismissSwipe();
+      if (event.type === 'pointerup' && drag.offset > 48 && drag.row.isConnected) {
+        revealed = drag.row;
+        revealed.classList.add('revealed');
+        revealed.querySelector('.swipe-read').tabIndex = 0;
+      }
+      drag.row.classList.remove('dragging');
+      drag.surface.style.removeProperty('transform');
+    } else if (revealed === drag.row) {
+      dismissSwipe();
+    }
+    drag = null;
+  }
+  document.addEventListener('pointerup', releaseSwipe);
+  document.addEventListener('pointercancel', releaseSwipe);
+  window.addEventListener('blur', () => {
+    if (drag) releaseSwipe({ pointerId: drag.id, type: 'pointercancel' });
+    dismissSwipe();
+  });
+  window.addEventListener('click', (event) => {
+    if (!blockClick || !event.detail) return;
+    blockClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+
   // ── Search interactions ──
   function setSearching(open) {
-    document.body.classList.toggle('searching', open);
     searchToggle.setAttribute('aria-expanded', String(open));
     searchToggle.setAttribute('aria-label', open ? '検索を閉じる' : '資料を検索');
-    searchInput.tabIndex = open ? 0 : -1;
-    if (open) searchInput.focus();
   }
 
   function scheduleSearch(value) {
+    returnPoint = null;
     pendingList?.abort();
     searchQuery = value;
-    document.body.classList.toggle('has-query', value.trim() !== '');
+    expandedDocId = null;
+    timelineLimit = TIMELINE_BATCH;
+    listEtag = null;
+    waitingForList = true;
+    render();
     clearTimeout(searchTimer);
     if (value.trim()) searchTimer = setTimeout(loadDocuments, 180);
     else loadDocuments();
@@ -1426,13 +1753,10 @@
     searchInput.blur();
   }
 
-  searchToggle.addEventListener('mousedown', (event) => {
-    // Keep the search input focused until click runs, so blur doesn't close and reopen on click.
-    if (document.body.classList.contains('searching')) event.preventDefault();
-  });
+  searchToggle.addEventListener('mousedown', (event) => event.preventDefault());
   searchToggle.addEventListener('click', () => {
-    if (document.body.classList.contains('searching')) closeSearch();
-    else setSearching(true);
+    if (searchToggle.getAttribute('aria-expanded') === 'true') closeSearch();
+    else searchInput.focus();
   });
   searchClear.addEventListener('click', () => {
     searchInput.value = '';
@@ -1440,43 +1764,38 @@
     searchInput.focus();
   });
   searchInput.addEventListener('input', (event) => scheduleSearch(event.target.value));
+  searchInput.addEventListener('focus', () => setSearching(true));
   searchInput.addEventListener('blur', (event) => {
-    if (event.relatedTarget === searchToggle) return;
-    if (searchInput.value.trim() === '') setSearching(false);
+    if (event.relatedTarget !== searchToggle && !searchInput.value) setSearching(false);
   });
 
   $('brand').addEventListener('click', () => {
     setView(false);
     projectFocus = null;
     focusTag = null;
+    expandedDocId = null;
     setActiveFilter('all');
-    setSearching(false);
-    if (searchQuery) {
-      clearTimeout(searchTimer);
-      searchInput.value = '';
-      searchQuery = '';
-      document.body.classList.remove('has-query');
-      loadDocuments();
-    } else {
-      render();
-    }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (searchQuery) closeSearch();
+    else render();
+    window.scrollTo({ top: 0 });
   });
 
   window.addEventListener('keydown', (event) => {
+    if (event.isComposing || anyModalOpen()) return;
     if (event.key === 'Escape') {
-      if (!rowMenu.hidden) { closeRowMenu(); return; }
-      if (!uploadBackdrop.hidden) { if (!uploadSubmitting) closeUploadModal(); return; }
-      if (!moveBackdrop.hidden) { closeMoveModal(); return; }
-      if (!deleteBackdrop.hidden) { closeDeleteModal(); return; }
-      if (event.target === searchInput) { closeSearch(); return; }
+      if (dismissSwipe()) return;
+      if (event.target === searchInput || searchQuery) {
+        event.preventDefault();
+        closeSearch();
+        return;
+      }
       if (projectFocus || focusTag) { leaveFocus(); return; }
+      hideToast();
     }
     if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      const tag = event.target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (event.target?.matches('input, textarea, select, [contenteditable]')) return;
       event.preventDefault();
-      setSearching(true);
+      searchInput.focus();
     }
   });
 
@@ -1486,5 +1805,78 @@
     }
   });
 
+  const READER_KEY = 'my-library:reader';
+  tilesEl.addEventListener('click', (event) => {
+    const link = event.target.closest('a.row');
+    if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const row = link.closest('.row-wrap');
+    const rows = [...tilesEl.querySelectorAll('.row-wrap')];
+    const index = rows.indexOf(row);
+    const point = {
+      id: row.dataset.docId,
+      next: rows[index + 1]?.dataset.docId,
+      previous: rows[index - 1]?.dataset.docId,
+      top: row.getBoundingClientRect().top,
+      activeFilter, byProject, projectFocus, focusTag, timelineLimit, searchQuery, expandedDocId,
+      expandedProjects: [...expandedProjects],
+    };
+    history.replaceState({ ...history.state, reader: point }, '');
+    try {
+      sessionStorage.setItem(READER_KEY, JSON.stringify(point));
+    } catch {
+      // Browsers can disable storage. History back still has its own copy.
+    }
+  });
+
+  function readerReturn() {
+    const match = location.hash.match(/^#(read|from)=([a-z0-9_-]{6,64})$/i);
+    if (!match) {
+      if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward') return history.state?.reader;
+      return;
+    }
+    history.replaceState(null, '', location.pathname + location.search);
+    try {
+      const saved = sessionStorage.getItem(READER_KEY);
+      sessionStorage.removeItem(READER_KEY);
+      if (!saved) return;
+      const point = JSON.parse(saved);
+      if (point?.id === match[2] && Array.isArray(point.expandedProjects) && typeof point.searchQuery === 'string') {
+        return { ...point, markedRead: match[1] === 'read' };
+      }
+    } catch {
+      return;
+    }
+  }
+
+  function restoreReaderPosition(point) {
+    const row = rowFor(point.id) ?? (point.next && rowFor(point.next)) ?? (point.previous && rowFor(point.previous));
+    if (row) {
+      row.querySelector('a.row').focus({ preventScroll: true });
+      window.scrollBy({ top: row.getBoundingClientRect().top - point.top, behavior: 'instant' });
+    } else {
+      $('list-title').focus();
+    }
+    if (!point.markedRead) return;
+    const doc = allDocuments.find((item) => item.id === point.id);
+    if (doc?.isRead) {
+      showToast('既読にしました', { label: '元に戻す', onClick: () => patchDocState(doc, { isRead: false }, true) });
+    } else if (doc) {
+      showToast('最新版は未読です。内容を確認してください');
+    }
+  }
+
+  let returnPoint = readerReturn();
+  if (returnPoint) {
+    activeFilter = returnPoint.activeFilter;
+    setView(returnPoint.byProject);
+    projectFocus = returnPoint.projectFocus;
+    focusTag = returnPoint.focusTag;
+    timelineLimit = returnPoint.timelineLimit;
+    expandedDocId = returnPoint.expandedDocId;
+    for (const id of returnPoint.expandedProjects) expandedProjects.add(id);
+    searchQuery = returnPoint.searchQuery;
+    searchInput.value = searchQuery;
+    if (searchQuery.trim()) setSearching(true);
+  }
   loadDocuments();
 })();

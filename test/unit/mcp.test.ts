@@ -455,3 +455,24 @@ test('2025-era MCP clients can publish HTML above the SDK default 4 MiB body lim
   assert.equal(tooLarge.status, 413);
   assert.equal(db.count('documents'), 1);
 });
+
+test('MCP accepts Unicode-escaped Japanese HTML within the original file size limit', async (t) => {
+  const { ownerJwt, fetchMcp, r2 } = await createMcpFixture(t, { env: { MAX_MCP_HTML_BYTES: '5242880' } });
+  const html = '<p>' + 'あ'.repeat(1_400_000) + '</p>';
+  const body = JSON.stringify(toolCall(1, 'publish_html', { title: 'Title', project: 'P', html })).replaceAll('あ', '\\u3042');
+  const response = await fetchMcp(new Request(MCP_URL, {
+    method: 'POST',
+    headers: {
+      host: 'my-library-mcp.example.workers.dev',
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      'mcp-protocol-version': '2025-03-26',
+      'cf-access-jwt-assertion': ownerJwt.token,
+    },
+    body,
+  }));
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.equal(r2.objects.size, 1);
+  assert.ok([...r2.objects.values()][0] === html);
+});

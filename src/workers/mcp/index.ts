@@ -1,5 +1,7 @@
 import { createMcpHandler } from 'agents/mcp/server';
+import { z } from 'zod';
 import { authenticateMcpOwner, isSafeLocalDevMode } from '../../shared/auth.js';
+import { DEFAULT_MCP_MAX_HTML_BYTES, MAX_JSON_UPLOAD_BYTES } from '../../shared/document-limits.js';
 import {
   baseSecurityHeaders,
   jsonResponse,
@@ -8,10 +10,7 @@ import {
   withTransportSecurity,
 } from '../../shared/security.js';
 import type { BaseWorkerEnv } from '../../shared/worker-env.js';
-import {
-  createMyLibraryMcpServer,
-  MAX_MCP_REQUEST_BODY_BYTES,
-} from './server.js';
+import { createMyLibraryMcpServer } from './server.js';
 
 interface McpRequestAuthExtra {
   env: BaseWorkerEnv;
@@ -19,6 +18,7 @@ interface McpRequestAuthExtra {
 }
 
 const MCP_ROUTE = '/mcp';
+const MAX_MCP_REQUEST_BODY_BYTES = MAX_JSON_UPLOAD_BYTES + DEFAULT_MCP_MAX_HTML_BYTES;
 
 const LOCAL_DEV_CORS_OPTIONS = {
   origin: '*',
@@ -100,6 +100,26 @@ function parseJsonOrUndefined(text: string): unknown {
   }
 }
 
+// Only full HTML uploads may use the extra transport space. Count the original UTF-8
+// text once and keep every other JSON-RPC field in the ordinary request budget.
+const htmlUpload = z.looseObject({
+  method: z.literal('tools/call'),
+  params: z.looseObject({
+    name: z.enum(['publish_html', 'update_document']),
+    arguments: z.looseObject({ html: z.string() }),
+  }),
+});
+
+function fitsUploadBudget(body: unknown): boolean {
+  const upload = htmlUpload.safeParse(body);
+  if (!upload.success) return false;
+  const encoder = new TextEncoder();
+  const args = upload.data.params.arguments;
+  const htmlBytes = encoder.encode(args.html).byteLength;
+  args.html = '';
+  return htmlBytes + encoder.encode(JSON.stringify(upload.data)).byteLength <= MAX_JSON_UPLOAD_BYTES;
+}
+
 interface HandleMcpRequestOptions {
   jwksLoader?: Parameters<typeof authenticateMcpOwner>[2];
 }
@@ -163,11 +183,14 @@ export async function handleMcpWorkerFetch(
     // The body is read from a clone so the original request stays readable for the SDK.
     let parsedBody: unknown;
     if (request.method.toUpperCase() === 'POST') {
-      const text = await readBodyWithLimit(request.clone(), MAX_MCP_REQUEST_BODY_BYTES);
-      if (text === null) {
+      const body = await readBodyWithLimit(request.clone(), MAX_MCP_REQUEST_BODY_BYTES);
+      if (body === null) {
         return finish(jsonResponse({ error: 'Payload too large' }, 413));
       }
-      parsedBody = parseJsonOrUndefined(text);
+      parsedBody = parseJsonOrUndefined(body.text);
+      if (body.byteLength > MAX_JSON_UPLOAD_BYTES && !fitsUploadBudget(parsedBody)) {
+        return finish(jsonResponse({ error: 'Payload too large' }, 413));
+      }
     }
 
     const response = await mcpHandler.fetch(request, {

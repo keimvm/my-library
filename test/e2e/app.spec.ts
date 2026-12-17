@@ -4,6 +4,26 @@ import { test, desktop, mobile } from './fixtures.js';
 import { ADMIN_ORIGIN, VIEWER_ORIGIN, documentRow, sampleDocumentHtml, writeDocument } from './helpers.js';
 
 test.describe('Document lifecycle and downloads', () => {
+  test('permanent deletion succeeds when D1 also removes search chunks and tags', async ({ ownerPage: page }) => {
+    const headers = { 'x-my-library-client': 'console', origin: ADMIN_ORIGIN, 'sec-fetch-site': 'same-origin' };
+    const endpoint = `${ADMIN_ORIGIN}/api/owner/documents`;
+    const created = await page.request.post(endpoint, {
+      headers, data: { project: '保管', title: '長文', tags: ['確認'], html: '<p>' + '文'.repeat(405_000) + '巻末</p>' },
+    });
+    expect(created.status()).toBe(201);
+    const { id, viewerUrl } = (await created.json()).document;
+    const path = `${endpoint}/${id}`;
+    const trashed = await page.request.post(`${path}/trash`, { headers, data: {} });
+    expect(trashed.status()).toBe(200);
+    const { title, version, trashGeneration } = (await trashed.json()).document;
+    const removed = await page.request.delete(path, {
+      headers, data: { confirmTitle: title, expectedVersion: version, expectedTrashGeneration: trashGeneration },
+    });
+    expect(removed.status()).toBe(200);
+    expect((await removed.json()).deletedId).toBe(id);
+    expect((await page.request.get(viewerUrl)).status()).toBe(404);
+  });
+
   test('downloads the original HTML from the console row menu without marking it read', async ({ ownerPage: page, context, request }) => {
     const title = "確認 / メモ (案's).HTML";
     const html = '\uFEFF' + sampleDocumentHtml(title, 'ダウンロードする本文');
@@ -21,7 +41,7 @@ test.describe('Document lifecycle and downloads', () => {
       expect(head.headers()['cache-control']).toContain('no-store');
 
       await page.goto(origin + documentPath);
-      await expect(page.getByRole('button', { name: '既読にする' })).toBeVisible();
+      await expect(page.getByRole('button', { name: '既読にして戻る' })).toBeVisible();
       await expect(page.getByRole('link', { name: 'HTMLをダウンロード' })).toHaveCount(0);
     }
 
@@ -76,7 +96,8 @@ test.describe('Document lifecycle and downloads', () => {
       const manifest = await manifestRes.json();
       expect(manifest.name).toBe('My Library');
       expect(manifest.display).toBe('standalone');
-      expect(manifest.theme_color).toBe('#faf9f5');
+      expect(manifest.theme_color).toBe('#f1f5fb');
+      expect(manifest.background_color).toBe('#f1f5fb');
 
       await macPage.goto(`${ADMIN_ORIGIN}/`);
       await iphonePage.goto(`${ADMIN_ORIGIN}/`);
@@ -119,12 +140,12 @@ test.describe('Document lifecycle and downloads', () => {
       await iphonePage.goto(reg1.url);
       const frame = iphonePage.frameLocator('#document-sandbox');
       await expect(frame.locator('h1')).toHaveText(titleV1);
-      await expect(iphonePage.locator('a.home-btn')).toHaveAttribute('href', `${ADMIN_ORIGIN}/`);
+      await expect(iphonePage.locator('a.home-btn')).toHaveAttribute('href', `${ADMIN_ORIGIN}/#from=${reg1.document_id}`);
 
       await macPage.reload();
       await expect(macDocument.locator('.dot.on').first()).toBeVisible();
 
-      const readButton = iphonePage.getByRole('button', { name: '既読にする' });
+      const readButton = iphonePage.getByRole('button', { name: '既読にして戻る' });
       await expect(readButton).toBeInViewport();
       await readButton.click();
       await iphonePage.waitForURL(`${ADMIN_ORIGIN}/`);
@@ -138,7 +159,10 @@ test.describe('Document lifecycle and downloads', () => {
 
       await iphonePage.goto(reg1.url);
       await expect(iphonePage.getByRole('img', { name: '既読済み' })).toBeVisible();
-      await expect(iphonePage.getByRole('button', { name: '既読にする' })).toHaveCount(0);
+      await expect(iphonePage.getByRole('button', { name: '既読にして戻る' })).toHaveCount(0);
+      await iphonePage.getByRole('link', { name: '既読・戻る' }).click();
+      await iphonePage.waitForURL(`${ADMIN_ORIGIN}/`);
+      await expect(iphoneDocument.locator('.dot.read')).toBeVisible();
     });
 
     await test.step('Search by body on Mac and by title on iPhone', async () => {
@@ -220,6 +244,27 @@ test.describe('Document lifecycle and downloads', () => {
       expect(trashedHtml).not.toContain('id="ask-ai"');
       expect(trashedHtml).not.toContain('class="read-form"');
       expect((await macCtx.request.get(`${ADMIN_ORIGIN}/d/${reg1.document_id}/download`)).status()).toBe(404);
+    });
+
+    await test.step('Reject an old confirmation after another device restores and trashes the same version', async () => {
+      await trashRow.locator('button[data-action="menu"]').click();
+      await macPage.locator('#menu-purge').click();
+      await macPage.locator('#delete-confirm-input').fill(titleV2);
+
+      const path = `${ADMIN_ORIGIN}/api/owner/documents/${reg1.document_id}`;
+      const headers = { 'x-my-library-client': 'console', origin: ADMIN_ORIGIN, 'sec-fetch-site': 'same-origin' };
+      for (const action of ['restore', 'trash']) {
+        const response = await iphoneCtx.request.post(`${path}/${action}`, { headers, data: {} });
+        expect(response.status()).toBe(200);
+      }
+
+      const deletion = macPage.waitForResponse((res) => res.url() === path && res.request().method() === 'DELETE');
+      await macPage.locator('#delete-submit').click();
+      expect((await deletion).status()).toBe(409);
+      await expect(macPage.locator('#delete-modal-error')).not.toBeEmpty();
+      expect((await macCtx.request.get(reg1.url)).status()).toBe(200);
+      await macPage.reload();
+      await expect(trashRow).toBeVisible();
     });
 
     await test.step('Require the current title before permanent deletion', async () => {

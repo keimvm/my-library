@@ -1,13 +1,14 @@
 import { assertValidDocumentId, HttpError, normalizeProjectName, normalizeTags } from './document-input.js';
 import { TRASH_RETENTION_MS } from './document-limits.js';
-import { buildSearchMeta, buildSearchSnippet, normalizeForSearch, searchKey, tokenizeSearchQuery } from './html.js';
+import { backfillSearchIndex } from './document-search.js';
+import { buildSearchSnippet, searchKey, tokenizeSearchQuery } from './html.js';
 import type { DocumentContentResult, DocumentRow, DocumentSummary, ProjectSummary } from './types.js';
 
 // Keep storage details out of list queries. Keyword searches add only a window of search_text.
 type SummaryRow = Omit<DocumentRow, 'r2_key' | 'content_sha256' | 'read_state_at'>;
 const SUMMARY_COLUMNS = `d.id, d.project_id, d.title, d.summary, d.tags_json, d.source,
   d.size_bytes, d.version, d.is_favorite, d.read_version_at, d.created_at, d.updated_at,
-  d.deleted_at, p.name AS project_name`;
+  d.deleted_at, d.trash_generation, p.name AS project_name`;
 
 export function trashPurgeAt(deletedAt: string): string {
   return new Date(Date.parse(deletedAt) + TRASH_RETENTION_MS).toISOString();
@@ -70,6 +71,7 @@ export function toDocumentSummary(
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at ?? null,
+    trashGeneration: row.trash_generation,
     purgeAt: row.deleted_at ? trashPurgeAt(row.deleted_at) : null,
     ...(snippet ? { snippet } : {}),
   };
@@ -174,35 +176,8 @@ async function listProjects(db: D1Database): Promise<ProjectSummary[]> {
 /** Chars of search_text read on each side of the earliest match; at least the snippet length (130). */
 const SNIPPET_SOURCE_CONTEXT = 130;
 
-const SEARCH_BACKFILL_BATCH_SIZE = 25;
-const SEARCH_BACKFILL_MAX_BATCHES = 8;
-
-/**
- * Normalize search columns of documents written before migration 0003 (search_meta = '').
- * NFKC is unavailable in SQLite, so this runs in the Worker, bounded per request; any remainder
- * is picked up by the next search.
- */
-async function backfillSearchIndex(db: D1Database): Promise<void> {
-  for (let i = 0; i < SEARCH_BACKFILL_MAX_BATCHES; i += 1) {
-    const pending = await db
-      .prepare(`SELECT id, title, summary, search_text FROM documents WHERE search_meta = '' LIMIT ?`)
-      .bind(SEARCH_BACKFILL_BATCH_SIZE)
-      .all<{ id: string; title: string; summary: string | null; search_text: string }>();
-    const rows = pending.results ?? [];
-    if (rows.length === 0) return;
-    // `search_meta = ''` in the WHERE keeps a concurrent create/update (which writes search_meta) intact.
-    await db.batch(
-      rows.map((row) =>
-        db
-          .prepare(`UPDATE documents SET search_meta = ?, search_text = ? WHERE id = ? AND search_meta = ''`)
-          .bind(buildSearchMeta(row.title, row.summary ?? ''), normalizeForSearch(row.search_text), row.id),
-      ),
-    );
-    if (rows.length < SEARCH_BACKFILL_BATCH_SIZE) return;
-  }
-}
-
 interface ListDocumentsOptions {
+  bucket?: R2Bucket;
   query?: string;
   projectId?: string;
   projectName?: string;
@@ -250,7 +225,7 @@ export async function listDocuments(
   }
 
   if (tokens.length > 0) {
-    await backfillSearchIndex(db);
+    await backfillSearchIndex(db, options.bucket);
   }
   // MCP needs names for keyword/project matching but never needs the console's counts.
   const projects = options.includeProjects === false ? [] : await listProjects(db);
@@ -277,7 +252,13 @@ export async function listDocuments(
 
   // SQLite LOWER folds ASCII only. Japanese and numeric terms can use the stored
   // NFKC text directly, without allocating a lower-cased copy of every body.
-  const bodyFor = (token: string) => /[a-z]/.test(token) ? 'LOWER(d.search_text)' : 'd.search_text';
+  const bodyFor = (token: string) => /[a-z]/.test(token) ? 'LOWER(body)' : 'body';
+  const bodyParts = `(
+    SELECT 0 AS part, d.search_text AS body
+    UNION ALL
+    SELECT part, search_text FROM document_search_chunks
+    WHERE document_id = d.id AND d.search_indexed_key = d.r2_key
+  )`;
   for (const token of tokens) {
     // Project names are few and not normalized in D1, so match them in the Worker with the same normalization.
     const matchingProjectIds = projectKeys
@@ -288,7 +269,8 @@ export async function listDocuments(
       : '';
     // Match literal substrings without D1's byte limit on LIKE patterns.
     whereClauses.push(
-      `(instr(d.search_meta, ?) > 0${projectClause} OR instr(${bodyFor(token)}, ?) > 0
+      `(instr(d.search_meta, ?) > 0${projectClause}
+        OR EXISTS (SELECT 1 FROM ${bodyParts} WHERE instr(${bodyFor(token)}, ?) > 0)
         OR EXISTS (SELECT 1 FROM document_tags dt WHERE dt.document_id = d.id AND instr(dt.tag_lower, ?) > 0))`,
     );
     params.push(token);
@@ -304,22 +286,19 @@ export async function listDocuments(
     params.push(safeLimit);
   }
 
-  // For snippets, read only a window of search_text around its earliest token match instead of the
-  // whole body (up to 200,000 chars per document). The window reaches SNIPPET_SOURCE_CONTEXT chars
-  // past the match on both sides, so buildSearchSnippet cuts the same snippet from it as from the
-  // full text. No match in the body leaves it NULL, and the snippet falls back to the summary.
+  // Return one small window around the earliest body match, even for multi-part documents.
   const selectParams: unknown[] = [];
   let snippetSourceSql = '';
   if (tokens.length > 0) {
-    // MIN ignores NULLs. Compute each match position once, without re-scanning
-    // every matching body for both a WHERE predicate and the aggregate.
     const firstMatch = tokens.length === 1
       ? `NULLIF(instr(${bodyFor(tokens[0])}, ?), 0)`
       : `(SELECT MIN(NULLIF(instr(${bodyFor(tokens.join(''))}, t.value), 0)) FROM json_each(?) t)`;
     snippetSourceSql = `,
-      substr(d.search_text, max(1, ${firstMatch} - ${SNIPPET_SOURCE_CONTEXT}), ?) AS search_text`;
+      (SELECT substr(body, max(1, pos - ${SNIPPET_SOURCE_CONTEXT}), ?)
+       FROM (SELECT part, body, ${firstMatch} AS pos FROM ${bodyParts})
+       WHERE pos IS NOT NULL ORDER BY part LIMIT 1) AS search_text`;
     const longestToken = Math.max(...tokens.map((token) => token.length));
-    selectParams.push(tokens.length === 1 ? tokens[0] : JSON.stringify(tokens), SNIPPET_SOURCE_CONTEXT * 2 + longestToken);
+    selectParams.push(SNIPPET_SOURCE_CONTEXT * 2 + longestToken, tokens.length === 1 ? tokens[0] : JSON.stringify(tokens));
   }
 
   const sql = `

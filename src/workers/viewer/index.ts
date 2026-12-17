@@ -42,8 +42,8 @@ import {
 
 /** Browser chrome matches the selected display mode. */
 const VIEWER_THEME_COLOR_METAS = [
-  '<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">',
-  '<meta name="theme-color" content="#141413" media="(prefers-color-scheme: dark)">',
+  '<meta name="theme-color" content="#f1f5fb" media="(prefers-color-scheme: light)">',
+  '<meta name="theme-color" content="#111b2c" media="(prefers-color-scheme: dark)">',
 ].join('\n');
 
 function adminHomeUrl(env: BaseWorkerEnv): string {
@@ -71,16 +71,21 @@ function documentDownloadHeaders(documentId: string, title: string): Headers {
 
 function renderReadControl(options: {
   documentId: string;
+  adminUrl: string;
   updatedAt: string;
   isRead: boolean;
 }): string {
-  const check = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+  const check = '<path d="m5 12.5 4.5 4.5L19 7.5"/>';
   if (options.isRead) {
-    return `<p class="read-ctl read-done" role="img" aria-label="既読済み" title="既読済み">${check}</p>`;
+    return `<a class="read-ctl read-done" href="${escapeHtmlAttr(options.adminUrl)}" rel="noopener noreferrer" data-theme-link aria-label="既読・戻る">
+      <svg viewBox="0 0 24 24" role="img" aria-label="既読済み">${check}</svg>既読・戻る
+    </a>`;
   }
   return `<form class="read-form" method="post" action="/d/${escapeHtmlAttr(encodeURIComponent(options.documentId))}/read">
     <input type="hidden" name="updated_at" value="${escapeHtmlAttr(options.updatedAt)}">
-    <button type="submit" class="read-ctl read-btn" aria-label="既読にする" title="既読にして一覧へ戻る">${check}</button>
+    <button type="submit" class="read-ctl read-btn" title="既読にして一覧へ戻る">
+      <svg viewBox="0 0 24 24" aria-hidden="true">${check}</svg>既読にして戻る
+    </button>
   </form>`;
 }
 
@@ -147,14 +152,15 @@ ${forceColorScheme(VIEWER_THEME_COLOR_METAS, theme)}
 ${APP_ICON_LINKS}
 <style>${forceColorScheme(`
   :root {
-    --page: #faf9f5;
-    --ctl-bg: rgba(255, 255, 254, .88);
-    --ctl-solid: #fffffe;
-    --ctl-border: rgba(20, 20, 19, .14);
-    --ctl-ink: #4c4b45;
-    --ctl-ink-hover: #141413;
-    --ctl-shadow: 0 2px 8px rgba(20, 20, 19, .08), 0 12px 28px rgba(20, 20, 19, .10);
-    --read-ink: #4f70a0;
+    --paper: #fff;
+    --bar-line: #105fc91c;
+    --ctl-bg: #f1f5fb;
+    --home-bg: #edf3fc;
+    --ctl-hover: #e1eeff;
+    --ctl-ink: #526682;
+    --ctl-ink-hover: #152c49;
+    --focus: #105fc9;
+    --read-bg: #1465d7;
     --done-ink: #0f766e;
     --done-bg: rgba(236, 253, 245, .9);
     --trash-ink: #b42318;
@@ -163,14 +169,15 @@ ${APP_ICON_LINKS}
   /* The selected mode also applies inside the frame when the document has a matching palette. */
   @media (prefers-color-scheme: dark) {
     :root {
-      --page: #141413;
-      --ctl-bg: rgba(31, 31, 29, .88);
-      --ctl-solid: #1f1f1d;
-      --ctl-border: rgba(250, 249, 245, .16);
-      --ctl-ink: #b0aea5;
-      --ctl-ink-hover: #fff;
-      --ctl-shadow: 0 2px 8px rgba(0, 0, 0, .3), 0 12px 28px rgba(0, 0, 0, .38);
-      --read-ink: #7191c0;
+      --paper: #141413;
+      --bar-line: #85c0ff29;
+      --ctl-bg: #111b2c;
+      --home-bg: #283851;
+      --ctl-hover: #233e62;
+      --ctl-ink: #b7c8da;
+      --ctl-ink-hover: #eff6ff;
+      --focus: #85c0ff;
+      --read-bg: #1763bd;
       --done-ink: #2dd4bf;
       --done-bg: rgba(19, 52, 50, .9);
       --trash-ink: #ffb4a9;
@@ -182,120 +189,113 @@ ${APP_ICON_LINKS}
     margin: 0;
     padding: 0;
     width: 100%;
-    background: var(--page);
+    background: var(--ctl-bg);
     overflow-x: hidden;
     font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", sans-serif;
   }
-  .viewer-frame {
-    display: block;
-    width: 100%;
+  body {
+    display: flex;
+    flex-direction: column;
     height: 100vh;
     height: 100dvh;
+  }
+  .viewer-frame {
+    width: 100%;
+    flex: 1;
+    min-height: 0;
     border: 0;
     /* Browsers paint an opaque light canvas behind a document whose color scheme is light (the
        default), so a legacy document stays readable on the dark page without a white flash. */
-    background: var(--page);
+    background: var(--paper);
   }
-  @media (display-mode: standalone) {
-    /* WebKit samples a full-width fixed or sticky surface at the top to suppress its scroll edge blur. */
-    .viewer-frame { position: sticky; top: 0; }
+  .viewer-bar {
+    --inset: 4%;
+    --size: 2.375rem;
+    position: sticky;
+    top: 0;
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    padding: calc(.625rem + env(safe-area-inset-top, 0px)) max(var(--inset), env(safe-area-inset-right, 0px))
+      .625rem max(var(--inset), env(safe-area-inset-left, 0px));
+    background: var(--ctl-bg);
+    border-bottom: 1px solid var(--bar-line);
+    font-size: .8125rem;
+    font-weight: 600;
+    line-height: 1.4;
   }
-  .home-btn, .theme-btn, .enable-scripts, .ask-btn, .read-ctl, .trash-ctl {
-    position: fixed;
-    z-index: 10;
-    top: calc(.5rem + env(safe-area-inset-top, 0px));
-    left: max(.55rem, env(safe-area-inset-left, 0px));
-    width: 2.75rem;
-    height: 2.75rem;
+  .viewer-bar :where(a, button, p) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border: 1px solid var(--ctl-border);
-    border-radius: 50%;
+    flex: none;
+    gap: .4375rem;
+    min-width: var(--size);
+    height: var(--size);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 1rem;
     background: var(--ctl-bg);
     color: var(--ctl-ink);
+    font: inherit;
+    white-space: nowrap;
     text-decoration: none;
-    box-shadow: var(--ctl-shadow);
-    backdrop-filter: blur(20px) saturate(180%);
-    -webkit-backdrop-filter: blur(20px) saturate(180%);
-    -webkit-tap-highlight-color: transparent;
-    transition: background .16s ease, color .16s ease, transform .14s ease;
+    transition: background .16s ease, color .16s ease;
   }
-  /* Display mode toggle, right of the home button. */
-  .theme-btn {
-    left: calc(max(.55rem, env(safe-area-inset-left, 0px)) + 3.25rem);
-    padding: 0;
-    font: inherit;
-    cursor: pointer;
+  .viewer-bar :is(a, button) { cursor: pointer; }
+  .viewer-bar :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .theme-btn { margin-right: auto; }
+  .home-btn, .read-ctl, .trash-ctl { padding: 0 .9375rem; }
+  .home-btn { background: var(--home-bg); color: var(--ctl-ink-hover); }
+  .home-btn:hover, .theme-btn:hover, .enable-scripts:hover, .ask-btn:hover {
+    background: var(--ctl-hover);
+    color: var(--ctl-ink-hover);
   }
-  /* Same frosted round controls as the home button, left of the read control: ask about the document, then
-     (only for documents that need consent) enable scripts. */
-  .ask-btn, .enable-scripts {
-    left: auto;
-    right: calc(max(.55rem, env(safe-area-inset-right, 0px)) + 3.25rem);
-    padding: 0;
-    font: inherit;
-    cursor: pointer;
+  .read-ctl, .trash-ctl { border-radius: 999px; }
+  .read-btn {
+    background: var(--read-bg);
+    color: white;
+    box-shadow: 0 1px 2px #18223320, inset 0 0 0 1px #0001;
   }
-  body:has(.ask-btn) .enable-scripts { right: calc(max(.55rem, env(safe-area-inset-right, 0px)) + 6.5rem); }
-  /* Same frosted round control as the home button, top right. */
-  .read-form { margin: 0; }
-  .read-ctl {
-    left: auto;
-    right: max(.55rem, env(safe-area-inset-right, 0px));
-    margin: 0;
-    padding: 0;
-    font: inherit;
-  }
-  .read-btn { color: var(--read-ink); cursor: pointer; }
+  .read-btn:hover, .read-done:hover { filter: brightness(1.1); }
   .read-btn:disabled { opacity: .6; cursor: default; }
   .read-done { color: var(--done-ink); background: var(--done-bg); }
-  /* Pill in the read control's place while previewing a trashed document. */
-  .trash-ctl {
-    left: auto;
-    right: max(.55rem, env(safe-area-inset-right, 0px));
-    width: auto;
-    margin: 0;
-    padding: 0 .85rem 0 .7rem;
-    gap: .3rem;
-    border-radius: 999px;
-    color: var(--trash-ink);
-    background: var(--trash-bg);
-    font-size: .78rem;
-    font-weight: 700;
-  }
-  body:has(.trash-ctl) .enable-scripts { right: calc(max(.55rem, env(safe-area-inset-right, 0px)) + 6.6rem); }
-  .home-btn:hover, .theme-btn:hover, .enable-scripts:hover, .ask-btn:hover, .read-btn:hover { background: var(--ctl-solid); color: var(--ctl-ink-hover); }
-  .home-btn:active, .theme-btn:active, .enable-scripts:active, .ask-btn:active, .read-btn:active { transform: scale(.94); }
-  .home-btn svg, .theme-btn svg, .enable-scripts svg, .ask-btn svg, .read-ctl svg, .trash-ctl svg {
-    width: 1.15rem;
-    height: 1.15rem;
+  .trash-ctl { color: var(--trash-ink); background: var(--trash-bg); }
+  .viewer-bar svg {
+    width: 1.125rem;
+    height: 1.125rem;
     fill: none;
     stroke: currentColor;
     stroke-width: 1.9;
     stroke-linecap: round;
     stroke-linejoin: round;
   }
-  @media (min-width: 46.0625rem) {
-    .home-btn, .theme-btn, .enable-scripts, .ask-btn, .read-ctl { border-radius: 1rem; }
+  @media (max-width: 40rem) {
+    .viewer-bar { --inset: .625rem; --size: 2.625rem; gap: .1875rem; padding-bottom: .5rem; }
+    .home-btn, .read-ctl, .trash-ctl { padding-inline: .625rem; }
   }
-  @media (prefers-reduced-transparency: reduce) {
-    .home-btn, .theme-btn, .enable-scripts, .ask-btn, .read-ctl, .trash-ctl { background: var(--ctl-solid); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  @media (max-width: 23rem) {
+    .viewer-bar { --inset: .375rem; --size: 2.5rem; gap: .125rem; font-size: .75rem; }
+    .home-btn, .read-ctl, .trash-ctl { padding-inline: .375rem; gap: .25rem; }
+    .viewer-bar svg { width: 1rem; height: 1rem; }
   }
 `, theme)}</style>
 </head>
 <body>
-  <a class="home-btn" href="${safeAdminHref}" rel="noopener noreferrer" data-theme-link aria-label="My Library 一覧へ戻る" title="My Library 一覧へ戻る">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.2 12 4.5l8 6.7M6.4 9.6V19h11.2V9.6"/></svg>
-  </a>
-  <button type="button" id="theme-toggle" class="theme-btn" aria-label="表示モードを切り替える" title="表示モードを切り替える"></button>
-  ${options.requireScriptConsent
-    ? `<button type="button" id="enable-scripts" class="enable-scripts" aria-label="この資料を信頼して操作を有効にする" title="この資料は通信・動的実行・埋め込みフレームなどに関わる処理を含むため、スクリプトを止めています。信頼できる場合のみ有効にしてください">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 5 13.5h6L10.5 21 19 10.5h-6L13 3z"/></svg>
-  </button>`
-    : ''}
-  ${options.askControlHtml}
-  ${options.readControlHtml}
+  <header class="viewer-bar">
+    <a class="home-btn" href="${safeAdminHref}" rel="noopener noreferrer" data-theme-link aria-label="My Library 一覧へ戻る" title="My Library 一覧へ戻る">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>一覧
+    </a>
+    <button type="button" id="theme-toggle" class="theme-btn" aria-label="表示モードを切り替える" title="表示モードを切り替える"></button>
+    ${options.requireScriptConsent
+      ? `<button type="button" id="enable-scripts" class="enable-scripts" aria-label="この資料を信頼して操作を有効にする" title="この資料は通信・動的実行・埋め込みフレームなどに関わる処理を含むため、スクリプトを止めています。信頼できる場合のみ有効にしてください">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 5 13.5h6L10.5 21 19 10.5h-6L13 3z"/></svg>
+    </button>`
+      : ''}
+    ${options.askControlHtml}
+    ${options.readControlHtml}
+  </header>
   <iframe
     id="document-sandbox"
     class="viewer-frame"
@@ -344,17 +344,17 @@ ${VIEWER_THEME_COLOR_METAS}
 <title>資料が見つかりません｜My Library</title>
 ${APP_ICON_LINKS}
 <style>
-  html, body { margin: 0; min-height: 100%; background: #faf9f5; color: #141413; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; display: grid; place-items: center; }
-  main { text-align: center; padding: 2rem 1.5rem; background: #fffffe; border-radius: 1.25rem; box-shadow: inset 0 0 0 1px rgba(20,20,19,.11); max-width: 26rem; }
+  html, body { margin: 0; min-height: 100%; background: #f1f5fb; color: #152c49; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; display: grid; place-items: center; }
+  main { margin: 1rem; text-align: center; padding: 2rem 1.5rem; background: #fff; border-radius: 1.25rem; box-shadow: 0 5px 16px #17385d08; max-width: 26rem; }
   h1 { margin: 0 0 .75rem; font-size: 1.15rem; }
-  p { margin: 0 0 1.25rem; color: #4c4b45; font-size: .9rem; line-height: 1.7; }
+  p { margin: 0 0 1.25rem; color: #526682; font-size: .9rem; line-height: 1.7; }
+  a { display: inline-flex; align-items: center; padding: .75rem 1.1rem; border-radius: 999px; background: #1465d7; color: #fff; text-decoration: none; font-weight: 650; font-size: .85rem; }
   @media (prefers-color-scheme: dark) {
-    html, body { background: #141413; color: #faf9f5; }
-    main { background: #1f1f1d; box-shadow: inset 0 0 0 1px rgba(250,249,245,.09); }
-    p { color: #b0aea5; }
-    main a { background: #faf9f5; color: #141413; }
+    html, body { background: #111b2c; color: #eff6ff; }
+    main { background: #1d2a40; }
+    p { color: #b7c8da; }
+    a { background: #1763bd; }
   }
-  a { display: inline-flex; align-items: center; padding: .6rem 1.1rem; border-radius: 999px; background: #141413; color: #faf9f5; text-decoration: none; font-weight: 650; font-size: .85rem; }
 </style>
 </head>
 <body>
@@ -406,8 +406,9 @@ async function handleMarkRead(
   await markDocumentReadByViewer(env.DB, doc.id, readUpdatedAt);
   return new Response(null, {
     status: 303,
-    // Carries the display mode back to the console origin.
-    headers: baseSecurityHeaders("default-src 'none'", { Location: `${adminHomeUrl}?theme=${theme}` }),
+    headers: baseSecurityHeaders("default-src 'none'", {
+      Location: `${adminHomeUrl}?theme=${theme}#read=${encodeURIComponent(doc.id)}`,
+    }),
   });
 }
 
@@ -478,9 +479,10 @@ export async function handleDocumentRequest(
     VIEWER_INNER_META_CSP,
     VIEWER_HELPERS,
   );
+  const adminUrl = `${homeUrl}#from=${encodeURIComponent(doc.id)}`;
   const shellHtml = renderViewerShell({
     title: doc.title,
-    adminUrl: homeUrl,
+    adminUrl,
     srcdocHtml: preparedDocHtml,
     requireScriptConsent: documentRequiresScriptConsent(rawHtml),
     theme,
@@ -496,6 +498,7 @@ export async function handleDocumentRequest(
       ? renderTrashedNotice(trashPurgeAt(doc.deleted_at))
       : renderReadControl({
         documentId: doc.id,
+        adminUrl,
         updatedAt: doc.updated_at,
         isRead: isRowRead(doc),
       }),

@@ -45,12 +45,16 @@
     dialog.tabIndex = -1;
     dialog.innerHTML = `
       <style>
-        .ask-dialog { --ask-panel: #fffffe; --ask-ink: #141413; --ask-sub: #73726b; --ask-faint: #a3a19a; --ask-line: #1414131c; --ask-line-strong: #14141338; --ask-hover: #f6f5f0; --ask-tile: #f1efe8; --ask-accent: #c15f3c; --ask-field: #faf9f5;
-          width: min(25rem, calc(100vw - 2rem)); box-sizing: border-box; padding: 0; border: 0; border-radius: 1.35rem; background: var(--ask-panel); color: var(--ask-ink); font: inherit; box-shadow: 0 0 0 1px var(--ask-line), 0 2px 6px #14141314, 0 28px 64px -16px #14141347; overflow: hidden; }
+        .ask-dialog { --ask-panel: #fff; --ask-ink: #152c49; --ask-sub: #526682; --ask-faint: #637a9b; --ask-line: #e4ebf4; --ask-line-strong: #ccdaee; --ask-hover: #edf3fc; --ask-tile: #e1eeff; --ask-accent: #105fc9; --ask-field: #f1f5fb;
+          width: min(25rem, calc(100vw - 2rem)); box-sizing: border-box; padding: 0; border: 0; border-radius: 1.35rem; background: var(--ask-panel); color: var(--ask-ink); font: inherit; box-shadow: 0 0 0 1px var(--ask-line), 0 2px 6px #14141314, 0 28px 64px -16px #152c4947; overflow: auto; overscroll-behavior: contain; }
         .ask-dialog[open] { animation: ask-in .2s cubic-bezier(.2, .8, .2, 1); }
         .ask-dialog:focus { outline: none; }
-        .ask-dialog::backdrop { background: rgba(20, 20, 19, .42); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+        .ask-dialog::backdrop { background: rgba(13, 28, 49, .35); }
         @keyframes ask-in { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+        @media (max-width: 40rem) {
+          .ask-dialog { width: 100%; max-width: 100%; max-height: 90dvh; margin: auto auto 0; border-radius: 1.35rem 1.35rem 0 0; padding-bottom: env(safe-area-inset-bottom); }
+          .ask-close { width: 44px; height: 44px; }
+        }
         @media (prefers-reduced-motion: reduce) { .ask-dialog[open] { animation: none; } }
         .ask-head { display: flex; align-items: flex-start; gap: .75rem; padding: 1.35rem 1.35rem 0; }
         .ask-head > div { flex: 1; min-width: 0; }
@@ -59,7 +63,6 @@
         .ask-close { flex: none; display: grid; place-items: center; width: 32px; height: 32px; margin: -.35rem -.45rem 0 0; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--ask-sub); cursor: pointer; transition: background .15s, color .15s; }
         .ask-close:hover { background: var(--ask-tile); color: var(--ask-ink); }
         .ask-close svg { width: 18px; height: 18px; }
-        /* One inset group with hairline dividers, like the console's row menu. */
         .ask-options { display: grid; margin: 1.1rem 1.35rem 1.35rem; border-radius: 1rem; box-shadow: inset 0 0 0 1px var(--ask-line-strong); overflow: hidden; }
         .ask-option { position: relative; display: flex; align-items: center; gap: .85rem; width: 100%; min-height: 64px; margin: 0; padding: .7rem .95rem .7rem .75rem; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; transition: background .15s; }
         .ask-option + .ask-option::before { content: ""; position: absolute; top: 0; right: 0; left: 4.1rem; border-top: 1px solid var(--ask-line); }
@@ -76,12 +79,11 @@
         .ask-option:hover .ask-go { color: var(--ask-accent); transform: translate(1px, -1px); }
         .ask-copy { margin: 1rem 1.35rem 1.35rem; }
         .ask-dialog textarea { display: block; box-sizing: border-box; width: 100%; padding: .75rem .85rem; border: 1px solid var(--ask-line-strong); border-radius: .8rem; background: var(--ask-field); color: inherit; font: inherit; font-size: .82rem; line-height: 1.6; resize: vertical; }
-        .ask-dialog textarea:focus { outline: 0; border-color: var(--ask-ink); box-shadow: 0 0 0 3px rgba(193, 95, 60, .18); }
+        .ask-dialog textarea:focus { outline: 0; border-color: var(--ask-accent); box-shadow: 0 0 0 3px var(--ask-tile); }
         @media (prefers-color-scheme: dark) {
-          .ask-dialog { --ask-panel: #1f1f1d; --ask-ink: #faf9f5; --ask-sub: #9c9a92; --ask-faint: #6b6a64; --ask-line: #faf9f517; --ask-line-strong: #faf9f529; --ask-hover: #262624; --ask-tile: #2c2c29; --ask-accent: #d97757; --ask-field: #141413;
+          .ask-dialog { --ask-panel: #1d2a40; --ask-ink: #eff6ff; --ask-sub: #b7c8da; --ask-faint: #9cb2d2; --ask-line: #304057; --ask-line-strong: #465a77; --ask-hover: #283851; --ask-tile: #233e62; --ask-accent: #85c0ff; --ask-field: #111b2c;
             box-shadow: 0 0 0 1px var(--ask-line-strong), 0 28px 64px -16px #000000b3; }
           .ask-dialog::backdrop { background: rgba(0, 0, 0, .58); }
-          .ask-dialog textarea:focus { box-shadow: 0 0 0 3px rgba(217, 119, 87, .25); }
         }
       </style>
       <div class="ask-head">

@@ -28,9 +28,9 @@
 
   const button = document.getElementById('theme-toggle');
   if (button) {
-    const { next, label, icon } = MODES[current];
+    const { next, label } = MODES[current];
     const text = `表示: ${label}（クリックで${MODES[next].label}に切り替え）`;
-    button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>`;
+    button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${MODES[next].icon}</svg>`;
     button.setAttribute('aria-label', text);
     button.title = text;
     button.addEventListener('click', () => {
