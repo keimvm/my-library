@@ -4,6 +4,8 @@ My Library（個人専用・非公開の HTML 資料書庫。Cloudflare Workers�
 
 ## 検証
 
+[変更箇所とテストの対応](README.md#変更箇所とテストの対応)から実装とテストを探せます。個別実行の例は `npm run test:unit -- db-search.test.ts` と `npm run test:e2e -- upload.spec.ts` です。
+
 - コード変更後は `npm run check`（アセット生成・型チェック・単体テスト）を実行する。認証・既読フォーム・Viewer の隔離など、ブラウザーや Worker を通る変更では `npm test`（E2E を含む）を実行する。
 - セキュリティと設計の不変条件はテストが強制する。`test/unit/repo-invariants.test.ts`（INV-01〜08）と、`auth-and-security`・`html`・`db-consistency`・`mcp`・`admin-api` の各テストが該当する。テストが落ちたらコードを直す。
 - 不変条件のテストや期待値（MCP ツール一覧、依存の許可リスト、上流由来ファイルの一覧など）を変えることは、不変条件そのものの変更にあたる。ユーザーの承認なしに変えない。

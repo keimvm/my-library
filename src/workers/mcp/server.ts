@@ -2,14 +2,18 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import {
   createDocument,
-  DEFAULT_MCP_GET_DOCUMENT_MAX_CHARS,
-  DEFAULT_MCP_MAX_HTML_BYTES,
-  DOCUMENT_ID_PATTERN,
   editDocument,
   getDocumentWithContent,
   HttpError,
   listDocuments,
+  updateDocument,
+} from '../../shared/db.js';
+import {
+  DEFAULT_MCP_GET_DOCUMENT_MAX_CHARS,
+  DEFAULT_MCP_MAX_HTML_BYTES,
+  DOCUMENT_ID_PATTERN,
   MAX_DOCUMENT_EDITS,
+  MAX_HTML_BYTES,
   MAX_IDEMPOTENCY_KEY_LENGTH,
   MAX_PROJECT_NAME_LENGTH,
   MAX_SOURCE_LENGTH,
@@ -17,8 +21,7 @@ import {
   MAX_TAG_LENGTH,
   MAX_TAGS_COUNT,
   MAX_TITLE_LENGTH,
-  updateDocument,
-} from '../../shared/db.js';
+} from '../../shared/document-limits.js';
 import type { DocumentWriteResult } from '../../shared/types.js';
 import type { BaseWorkerEnv } from '../../shared/worker-env.js';
 
@@ -43,6 +46,13 @@ const titleField = z.string().trim().min(1).max(MAX_TITLE_LENGTH);
 const projectField = z.string().trim().min(1).max(MAX_PROJECT_NAME_LENGTH);
 const summaryField = z.string().max(MAX_SUMMARY_LENGTH);
 const tagsField = z.array(z.string().trim().min(1).max(MAX_TAG_LENGTH)).max(MAX_TAGS_COUNT);
+
+const metadataPatchFields = {
+  title: titleField.optional().describe('Optional new title'),
+  project: projectField.optional().describe('Optional new project name'),
+  summary: summaryField.optional().describe('Optional new summary'),
+  tags: tagsField.optional().describe('Optional replacement tag list'),
+};
 
 // Output shape of update_document and edit_document.
 const writeOutputFields = {
@@ -153,7 +163,7 @@ My Library opens documents in a sandbox. Documents that require script consent r
 `;
 
 export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string): McpServer {
-  const maxHtmlBytes = resolvePositiveInt(env.MAX_MCP_HTML_BYTES, DEFAULT_MCP_MAX_HTML_BYTES, 1024, 10 * 1024 * 1024);
+  const maxHtmlBytes = resolvePositiveInt(env.MAX_MCP_HTML_BYTES, DEFAULT_MCP_MAX_HTML_BYTES, 1024, MAX_HTML_BYTES);
   const maxGetDocumentChars = resolvePositiveInt(
     env.MAX_MCP_GET_DOCUMENT_CHARS,
     DEFAULT_MCP_GET_DOCUMENT_MAX_CHARS,
@@ -220,21 +230,14 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
       },
       _meta: OAUTH_SECURITY_META,
     },
-    async ({ title, html, project, summary, tags, source, idempotency_key }) => {
+    async ({ idempotency_key, ...payload }) => {
       try {
         await enforceWriteRateLimit(env, ownerEmail);
         const created = await createDocument(
           env.DB,
           env.DOCUMENTS_BUCKET,
           env.VIEWER_ORIGIN,
-          {
-            title,
-            html,
-            project,
-            ...(summary !== undefined ? { summary } : {}),
-            ...(tags !== undefined ? { tags } : {}),
-            ...(source !== undefined ? { source } : {}),
-          },
+          payload,
           idempotency_key ?? null,
           { maxHtmlBytes },
         );
@@ -454,10 +457,7 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
         document_id: documentIdField,
         expected_version: z.number().int().min(1).optional().describe('Optional optimistic lock: reject with 409 if the current document version does not match'),
         html: z.string().min(1).optional().describe('Optional full replacement self-contained HTML string'),
-        title: titleField.optional().describe('Optional new title'),
-        project: projectField.optional().describe('Optional new project name'),
-        summary: summaryField.optional().describe('Optional new summary'),
-        tags: tagsField.optional().describe('Optional replacement tag list'),
+        ...metadataPatchFields,
       }),
       outputSchema: z.object(writeOutputFields),
       annotations: {
@@ -470,7 +470,7 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
       },
       _meta: OAUTH_SECURITY_META,
     },
-    async ({ document_id, expected_version, html, title, project, summary, tags }) => {
+    async ({ document_id, expected_version, ...changes }) => {
       try {
         await enforceWriteRateLimit(env, ownerEmail);
         const updated = await updateDocument(
@@ -478,14 +478,7 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
           env.DOCUMENTS_BUCKET,
           env.VIEWER_ORIGIN,
           document_id,
-          {
-            ...(expected_version !== undefined ? { expectedVersion: expected_version } : {}),
-            ...(html !== undefined ? { html } : {}),
-            ...(title !== undefined ? { title } : {}),
-            ...(project !== undefined ? { project } : {}),
-            ...(summary !== undefined ? { summary } : {}),
-            ...(tags !== undefined ? { tags } : {}),
-          },
+          { ...changes, expectedVersion: expected_version },
           { maxHtmlBytes },
         );
 
@@ -516,10 +509,7 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
           .min(1)
           .max(MAX_DOCUMENT_EDITS)
           .describe('Ordered list of exact string replacements applied atomically'),
-        title: titleField.optional().describe('Optional new title'),
-        project: projectField.optional().describe('Optional new project name'),
-        summary: summaryField.optional().describe('Optional new summary'),
-        tags: tagsField.optional().describe('Optional replacement tag list'),
+        ...metadataPatchFields,
       }),
       outputSchema: z.object({ ...writeOutputFields, edits_applied: z.number() }),
       annotations: {
@@ -531,7 +521,7 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
       },
       _meta: OAUTH_SECURITY_META,
     },
-    async ({ document_id, expected_version, edits, title, project, summary, tags }) => {
+    async ({ document_id, expected_version, edits, ...metadata }) => {
       try {
         await enforceWriteRateLimit(env, ownerEmail);
         const updated = await editDocument(
@@ -540,12 +530,9 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
           env.VIEWER_ORIGIN,
           document_id,
           {
+            ...metadata,
             expectedVersion: expected_version,
             edits: edits.map((edit) => ({ oldStr: edit.old_str, newStr: edit.new_str })),
-            ...(title !== undefined ? { title } : {}),
-            ...(project !== undefined ? { project } : {}),
-            ...(summary !== undefined ? { summary } : {}),
-            ...(tags !== undefined ? { tags } : {}),
           },
           { maxHtmlBytes },
         );

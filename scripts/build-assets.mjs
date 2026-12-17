@@ -10,14 +10,16 @@
  *   display mode scripts into src/generated/viewer-helpers.ts.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Script } from 'node:vm';
+import { MAX_ADMIN_HTML_BYTES, TRASH_RETENTION_DAYS } from '../src/shared/document-limits.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GENERATED_DIR = path.join(ROOT, 'src', 'generated');
 
-function applyLightTheme(html) {
+function applyTheme(html) {
   const readTheme = (name) => readFileSync(path.join(ROOT, 'themes', 'site', name), 'utf8').trim();
   const lightCss = readTheme('light.css');
   const darkCss = readTheme('dark.css');
@@ -48,44 +50,54 @@ function applyLightTheme(html) {
 const web = (...segments) => path.join(ROOT, 'web', ...segments);
 const JS = 'text/javascript; charset=utf-8';
 
-/** Reads a script inlined into the viewer shell, which must not close its <script> element early. */
-function readShellScript(name) {
-  const code = readFileSync(web(name), 'utf8').trim();
+function readScript(name) {
+  const code = readFileSync(web(name), 'utf8');
+  new Script(code, { filename: `web/${name}` });
+  return code;
+}
+
+function shellScript(assets, name) {
+  const code = assets[`/${name}`].content;
   if (/<\/script/i.test(code)) {
     throw new Error(`web/${name} must not contain "</script"`);
   }
-  return code;
+  return code.trim();
+}
+
+function writeAssetModule(name, source) {
+  const file = path.join(GENERATED_DIR, name);
+  if (existsSync(file) && readFileSync(file, 'utf8') === source) return;
+  writeFileSync(file, source);
 }
 
 function main() {
   mkdirSync(GENERATED_DIR, { recursive: true });
 
-  const textFiles = [
-    ['/console.js', 'console.js', JS],
-    ['/pull-to-refresh.js', 'pull-to-refresh.js', JS],
-    ['/ask-ai.js', 'ask-ai.js', JS],
-    ['/theme-toggle.js', 'theme-toggle.js', JS],
-    ['/app.webmanifest', 'app.webmanifest', 'application/manifest+json; charset=utf-8'],
-  ];
+  const scripts = ['console.js', 'pull-to-refresh.js', 'ask-ai.js', 'theme-toggle.js'];
   // Both Workers serve these icons and use the same links.
   const appIconFiles = [
-    ['/icons/favicon-32.png', 'icons/favicon-32.png', 'image/png', 'rel="icon" sizes="32x32" type="image/png"'],
-    ['/favicon.ico', 'favicon.ico', 'image/x-icon', 'rel="icon" sizes="any"'],
-    ['/icons/apple-touch-icon.png', 'icons/apple-touch-icon.png', 'image/png', 'rel="apple-touch-icon"'],
+    ['/icons/favicon-32.png', 'image/png', 'rel="icon" sizes="32x32" type="image/png"'],
+    ['/favicon.ico', 'image/x-icon', 'rel="icon" sizes="any"'],
+    ['/icons/apple-touch-icon.png', 'image/png', 'rel="apple-touch-icon"'],
   ];
   const binaryFiles = [
     ...appIconFiles,
-    ['/icons/icon-192.png', 'icons/icon-192.png', 'image/png'],
-    ['/icons/icon-512.png', 'icons/icon-512.png', 'image/png'],
-    ['/icons/icon-maskable-512.png', 'icons/icon-maskable-512.png', 'image/png'],
+    ['/icons/icon-192.png', 'image/png'],
+    ['/icons/icon-512.png', 'image/png'],
+    ['/icons/icon-maskable-512.png', 'image/png'],
   ];
 
   const assets = {};
-  for (const [routePath, file, contentType] of textFiles) {
-    assets[routePath] = { contentType, encoding: 'utf8', content: readFileSync(web(file), 'utf8') };
+  for (const name of scripts) {
+    assets[`/${name}`] = { contentType: JS, encoding: 'utf8', content: readScript(name) };
   }
-  for (const [routePath, file, contentType] of binaryFiles) {
-    assets[routePath] = { contentType, encoding: 'base64', content: readFileSync(web(file)).toString('base64') };
+  assets['/app.webmanifest'] = {
+    contentType: 'application/manifest+json; charset=utf-8',
+    encoding: 'utf8',
+    content: readFileSync(web('app.webmanifest'), 'utf8'),
+  };
+  for (const [routePath, contentType] of binaryFiles) {
+    assets[routePath] = { contentType, encoding: 'base64', content: readFileSync(web(routePath)).toString('base64') };
   }
   const viewerIcons = Object.fromEntries(
     appIconFiles.map(([routePath]) => [
@@ -94,14 +106,17 @@ function main() {
     ]),
   );
   // Give browsers a new icon URL whenever the icon bytes change.
-  const iconLinks = appIconFiles.map(([routePath, , , attributes]) => {
+  const iconLinks = appIconFiles.map(([routePath, , attributes]) => {
     const version = createHash('sha256').update(assets[routePath].content, 'base64').digest('hex').slice(0, 12);
     return `<link ${attributes} href="${routePath}?v=${version}">`;
   }).join('\n');
   assets['/index.html'] = {
     contentType: 'text/html; charset=utf-8',
     encoding: 'utf8',
-    content: applyLightTheme(readFileSync(web('index.html'), 'utf8')).replace('<!-- APP_ICON_LINKS -->', iconLinks),
+    content: applyTheme(readFileSync(web('index.html'), 'utf8'))
+      .replace('<!-- APP_ICON_LINKS -->', iconLinks)
+      .replaceAll('{{UPLOAD_LIMIT_MB}}', String(MAX_ADMIN_HTML_BYTES / (1024 * 1024)))
+      .replaceAll('{{TRASH_RETENTION_DAYS}}', String(TRASH_RETENTION_DAYS)),
   };
 
   const adminAssetsSource = `// Auto-generated by scripts/build-assets.mjs. Do not edit manually.
@@ -113,13 +128,12 @@ export interface AdminAsset {
 
 export const ADMIN_ASSETS: Record<string, AdminAsset> = ${JSON.stringify(assets, null, 2)};
 `;
-  writeFileSync(path.join(GENERATED_DIR, 'admin-assets.ts'), adminAssetsSource);
 
   // Inlined into the sandboxed document.
   const viewerHelpers = {
-    mobileTables: readFileSync(web('mobile-tables.js'), 'utf8').trim(),
-    mobileCalendar: readFileSync(web('mobile-calendar.js'), 'utf8').trim(),
-    figZoom: readFileSync(web('fig-zoom.js'), 'utf8').trim(),
+    mobileTables: readScript('mobile-tables.js').trim(),
+    mobileCalendar: readScript('mobile-calendar.js').trim(),
+    figZoom: readScript('fig-zoom.js').trim(),
   };
 
   const viewerHelpersSource = `// Auto-generated by scripts/build-assets.mjs. Do not edit manually.
@@ -132,15 +146,16 @@ export interface ViewerIconAsset {
 
 export const VIEWER_HELPERS: MobileHelperScripts = ${JSON.stringify(viewerHelpers, null, 2)};
 
-export const VIEWER_ASK_AI_SCRIPT = ${JSON.stringify(readShellScript('ask-ai.js'))};
+export const VIEWER_ASK_AI_SCRIPT = ${JSON.stringify(shellScript(assets, 'ask-ai.js'))};
 
-export const VIEWER_THEME_TOGGLE_SCRIPT = ${JSON.stringify(readShellScript('theme-toggle.js'))};
+export const VIEWER_THEME_TOGGLE_SCRIPT = ${JSON.stringify(shellScript(assets, 'theme-toggle.js'))};
 
 export const APP_ICON_LINKS = ${JSON.stringify(iconLinks)};
 
 export const VIEWER_ICON_ASSETS: Record<string, ViewerIconAsset> = ${JSON.stringify(viewerIcons, null, 2)};
 `;
-  writeFileSync(path.join(GENERATED_DIR, 'viewer-helpers.ts'), viewerHelpersSource);
+  writeAssetModule('admin-assets.ts', adminAssetsSource);
+  writeAssetModule('viewer-helpers.ts', viewerHelpersSource);
 }
 
 main();

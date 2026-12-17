@@ -1,9 +1,11 @@
-import type { BrowserContext } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 import { escapeHtmlText } from '../../src/shared/html.js';
+import { firstSseJson, toolCall } from '../mcp.js';
+import { workerOrigins } from './origins.js';
 
-export const ADMIN_ORIGIN = 'http://admin.localhost:8787';
-export const VIEWER_ORIGIN = 'http://viewer.localhost:8788';
-export const MCP_ENDPOINT = 'http://127.0.0.1:8789/mcp';
+const { ADMIN_ORIGIN, VIEWER_ORIGIN, MCP_ORIGIN } = workerOrigins();
+export { ADMIN_ORIGIN, VIEWER_ORIGIN };
+export const MCP_ENDPOINT = `${MCP_ORIGIN}/mcp`;
 export const LOCAL_OWNER_TOKEN = 'local-dev-owner-session-token';
 export const TEST_SERVICE_ID = 'local-dev-ingest-client-id';
 export const TEST_SERVICE_SECRET = 'local-dev-ingest-client-secret';
@@ -39,20 +41,16 @@ export function sampleDocumentHtml(title: string, body: string): string {
 }
 
 export async function loginOwnerContext(context: BrowserContext): Promise<void> {
-  // Set local owner cookies on BOTH distinct origins (admin.localhost and viewer.localhost),
-  // mirroring how Cloudflare Access authenticates both hosts independently.
-  const adminRes = await context.request.post(`${ADMIN_ORIGIN}/__local_dev/login`, {
-    data: { token: LOCAL_OWNER_TOKEN },
-  });
-  if (!adminRes.ok()) {
-    throw new Error(`Admin local login failed: ${adminRes.status()}`);
+  for (const [name, origin] of [['Admin', ADMIN_ORIGIN], ['Viewer', VIEWER_ORIGIN]]) {
+    const response = await context.request.post(`${origin}/__local_dev/login`, {
+      data: { token: LOCAL_OWNER_TOKEN },
+    });
+    if (!response.ok()) throw new Error(`${name} local login failed: ${response.status()}`);
   }
-  const viewerRes = await context.request.post(`${VIEWER_ORIGIN}/__local_dev/login`, {
-    data: { token: LOCAL_OWNER_TOKEN },
-  });
-  if (!viewerRes.ok()) {
-    throw new Error(`Viewer local login failed: ${viewerRes.status()}`);
-  }
+}
+
+export function documentRow(page: Page, id: string) {
+  return page.locator(`.row-wrap[data-doc-id="${id}"]`);
 }
 
 export async function mcpPost(
@@ -74,12 +72,7 @@ export async function mcpPost(
   const contentType = res.headers.get('content-type') ?? '';
   let json: Record<string, unknown> = {};
   if (contentType.includes('text/event-stream')) {
-    const line = text
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => l.startsWith('data:'))
-      .map((l) => l.slice(5).trim())
-      .find((l) => l.startsWith('{'));
+    const line = firstSseJson(text);
     if (line) json = JSON.parse(line) as Record<string, unknown>;
   } else if (text.trim().startsWith('{')) {
     json = JSON.parse(text) as Record<string, unknown>;
@@ -88,9 +81,7 @@ export async function mcpPost(
 }
 
 export async function writeDocument(name: 'publish_html' | 'update_document', args: Record<string, string>) {
-  const { status, json } = await mcpPost({
-    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
-  });
+  const { status, json } = await mcpPost(toolCall(1, name, args));
   const result = json.result as { isError?: boolean; content?: { text?: string }[]; structuredContent?: {
     document_id: string; title: string; url: string; project: string; version: number;
   } } | undefined;

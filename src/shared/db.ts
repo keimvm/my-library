@@ -1,248 +1,57 @@
 import {
-  buildSearchMeta,
-  buildSearchSnippet,
-  extractSearchText,
-  generateRandomId,
-  normalizeForSearch,
-  searchKey,
-  sha256Hex,
-  tokenizeSearchQuery,
-} from './html.js';
+  assertValidDocumentId,
+  HttpError,
+  normalizeIdempotencyKey,
+  normalizeSource,
+  normalizeSummary,
+  normalizeTags,
+  prepareHtmlEdits,
+  requireProjectName,
+  requireTitle,
+  validateHtmlPayload,
+} from './document-input.js';
+import { TRASH_RETENTION_MS } from './document-limits.js';
+import {
+  buildViewerUrl,
+  getDocumentRowById,
+  parseTagsJson,
+  rowSource,
+  rowSummary,
+  toDocumentSummary,
+} from './document-queries.js';
+import { buildSearchMeta, extractSearchText, generateRandomId, searchKey, sha256Hex } from './html.js';
 import type {
-  DocumentContentResult,
-  DocumentHtmlEdit,
+  CreateDocumentPayload,
   DocumentRow,
   DocumentStatePatch,
   DocumentSummary,
-  CreateDocumentPayload,
   DocumentWriteResult,
   EditDocumentPayload,
+  MoveDocumentPayload,
   UpdateDocumentPayload,
-  ProjectSummary,
 } from './types.js';
 
-const MAX_HTML_BYTES = 10 * 1024 * 1024; // 10 MiB (storage ceiling)
-export const DEFAULT_MCP_MAX_HTML_BYTES = 5 * 1024 * 1024; // 5 MiB (MCP default ceiling)
-export const MAX_ADMIN_HTML_BYTES = DEFAULT_MCP_MAX_HTML_BYTES; // 5 MiB (Admin upload ceiling)
-export const MAX_ADMIN_JSON_BODY_BYTES = 7 * 1024 * 1024; // 7 MiB raw JSON body ceiling for Admin upload
-export const DEFAULT_MCP_GET_DOCUMENT_MAX_CHARS = 200_000;
-export const MAX_DOCUMENT_EDITS = 200;
-export const MAX_TITLE_LENGTH = 200;
-export const MAX_PROJECT_NAME_LENGTH = 120;
-export const MAX_SUMMARY_LENGTH = 1000;
-export const MAX_SOURCE_LENGTH = 64;
-export const MAX_TAGS_COUNT = 20;
-export const MAX_TAG_LENGTH = 50;
-export const MAX_IDEMPOTENCY_KEY_LENGTH = 128;
-export const DOCUMENT_ID_PATTERN = /^[A-Za-z0-9_-]{6,64}$/;
+export { applyHtmlEdits, HttpError } from './document-input.js';
+export { MAX_ADMIN_JSON_BODY_BYTES, TRASH_RETENTION_DAYS } from './document-limits.js';
+export {
+  buildViewerUrl,
+  getDocumentRowById,
+  getDocumentWithContent,
+  isRowRead,
+  listDocuments,
+  listTrashedDocuments,
+  loadDocumentObject,
+  toDocumentSummary,
+  trashPurgeAt,
+} from './document-queries.js';
 
-// Keep storage details out of list queries. Keyword searches add only a window of search_text.
-type SummaryRow = Omit<DocumentRow, 'r2_key' | 'content_sha256' | 'read_state_at'>;
-const SUMMARY_COLUMNS = `d.id, d.project_id, d.title, d.summary, d.tags_json, d.source,
-  d.size_bytes, d.version, d.is_favorite, d.read_version_at, d.created_at, d.updated_at,
-  d.deleted_at, p.name AS project_name`;
-
-/** Days a trashed document stays restorable before the daily purge removes it permanently. */
-export const TRASH_RETENTION_DAYS = 30;
-const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 const TRASH_PURGE_BATCH_LIMIT = 50;
-
-export function trashPurgeAt(deletedAt: string): string {
-  return new Date(Date.parse(deletedAt) + TRASH_RETENTION_MS).toISOString();
-}
-
-export class HttpError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
-
-export function buildViewerUrl(viewerOrigin: string, documentId: string): string {
-  const base = viewerOrigin.replace(/\/+$/, '');
-  return `${base}/d/${encodeURIComponent(documentId)}`;
-}
-
-function assertNoNullByte(value: string, label: string): void {
-  if (value.includes('\u0000')) {
-    throw new HttpError(400, `${label}に不正な制御文字が含まれています`);
-  }
-}
-
-function assertValidDocumentId(raw: string): string {
-  const trimmed = typeof raw === 'string' ? raw.trim() : '';
-  if (!DOCUMENT_ID_PATTERN.test(trimmed)) {
-    throw new HttpError(400, '資料IDの形式が正しくありません');
-  }
-  return trimmed;
-}
-
-function normalizeProjectName(raw: string): string {
-  assertNoNullByte(raw, 'プロジェクト名');
-  return raw.replace(/\s+/g, ' ').trim();
-}
-
-/** Normalized project name that must be non-empty and within the length limit. */
-function requireProjectName(raw: string): string {
-  const name = normalizeProjectName(raw);
-  if (!name) {
-    throw new HttpError(400, 'プロジェクト名を指定してください');
-  }
-  if (name.length > MAX_PROJECT_NAME_LENGTH) {
-    throw new HttpError(400, `プロジェクト名は${MAX_PROJECT_NAME_LENGTH}文字以内にしてください`);
-  }
-  return name;
-}
-
-/** Normalized title that must be non-empty and within the length limit. */
-function requireTitle(raw: unknown): string {
-  const title = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
-  assertNoNullByte(title, 'タイトル');
-  if (!title) {
-    throw new HttpError(400, 'タイトルを指定してください');
-  }
-  if (title.length > MAX_TITLE_LENGTH) {
-    throw new HttpError(400, `タイトルは${MAX_TITLE_LENGTH}文字以内にしてください`);
-  }
-  return title;
-}
-
-function normalizeSummary(raw?: string | null): string {
-  if (raw === undefined || raw === null) return '';
-  if (typeof raw !== 'string') {
-    throw new HttpError(400, '概要は文字列で指定してください');
-  }
-  assertNoNullByte(raw, '概要');
-  const cleaned = raw.replace(/\r\n?/g, '\n').trim();
-  if (cleaned.length > MAX_SUMMARY_LENGTH) {
-    throw new HttpError(400, `概要は${MAX_SUMMARY_LENGTH}文字以内にしてください`);
-  }
-  return cleaned;
-}
-
-function normalizeTags(raw?: string[] | null): string[] {
-  if (raw === undefined || raw === null) return [];
-  if (!Array.isArray(raw)) {
-    throw new HttpError(400, 'タグは文字列の配列で指定してください');
-  }
-  const seen = new Set<string>();
-  const normalized: string[] = [];
-  for (const item of raw) {
-    if (typeof item !== 'string') {
-      throw new HttpError(400, 'タグの各要素は文字列で指定してください');
-    }
-    assertNoNullByte(item, 'タグ');
-    const clean = item.replace(/\s+/g, ' ').trim();
-    if (!clean) continue;
-    if (clean.length > MAX_TAG_LENGTH) {
-      throw new HttpError(400, `各タグは${MAX_TAG_LENGTH}文字以内にしてください`);
-    }
-    const key = searchKey(clean);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    normalized.push(clean);
-    if (normalized.length > MAX_TAGS_COUNT) {
-      throw new HttpError(400, `タグは${MAX_TAGS_COUNT}個以内にしてください`);
-    }
-  }
-  return normalized;
-}
-
-function normalizeSource(raw?: string | null): string | null {
-  if (raw === undefined || raw === null) return null;
-  if (typeof raw !== 'string') {
-    throw new HttpError(400, 'sourceは文字列で指定してください');
-  }
-  assertNoNullByte(raw, 'source');
-  const clean = raw.replace(/\s+/g, ' ').trim();
-  if (!clean) return null;
-  if (clean.length > MAX_SOURCE_LENGTH) {
-    throw new HttpError(400, `sourceは${MAX_SOURCE_LENGTH}文字以内にしてください`);
-  }
-  return clean;
-}
-
-function normalizeIdempotencyKey(raw?: string | null): string | null {
-  if (raw === undefined || raw === null) return null;
-  if (typeof raw !== 'string') {
-    throw new HttpError(400, 'idempotency_keyは文字列で指定してください');
-  }
-  const clean = raw.trim();
-  if (!clean) return null;
-  if (/[\u0000-\u001f\u007f]/.test(clean)) {
-    throw new HttpError(400, 'idempotency_keyに制御文字は使用できません');
-  }
-  if (clean.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
-    throw new HttpError(400, `idempotency_keyは${MAX_IDEMPOTENCY_KEY_LENGTH}文字以内にしてください`);
-  }
-  return clean;
-}
-
-function parseTagsJson(raw?: string | null): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
-  } catch {
-    return [];
-  }
-}
-
-export function isRowRead(row: Pick<DocumentRow, 'read_version_at' | 'updated_at'>): boolean {
-  if (!row.read_version_at) return false;
-  return Date.parse(row.read_version_at) >= Date.parse(row.updated_at);
-}
-
-function rowSummary(row: Pick<DocumentRow, 'summary'>): string {
-  return typeof row.summary === 'string' ? row.summary : '';
-}
-
-function rowSource(row: Pick<DocumentRow, 'source'>): string | null {
-  return typeof row.source === 'string' && row.source.trim() ? row.source : null;
-}
-
-export function toDocumentSummary(
-  row: SummaryRow,
-  viewerOrigin: string,
-  searchTokens: string[] = [],
-): DocumentSummary {
-  const isRead = isRowRead(row);
-  const summary = rowSummary(row);
-  const snippet = searchTokens.length > 0
-    ? (buildSearchSnippet(row.search_text ?? '', searchTokens) ?? buildSearchSnippet(summary, searchTokens))
-    : undefined;
-  return {
-    id: row.id,
-    projectId: row.project_id,
-    projectName: row.project_name,
-    title: row.title,
-    summary,
-    tags: parseTagsJson(row.tags_json),
-    source: rowSource(row),
-    viewerUrl: buildViewerUrl(viewerOrigin, row.id),
-    version: row.version,
-    sizeBytes: row.size_bytes,
-    isFavorite: row.is_favorite === 1,
-    isRead,
-    isUnread: !isRead,
-    readVersionAt: row.read_version_at,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    deletedAt: row.deleted_at ?? null,
-    purgeAt: row.deleted_at ? trashPurgeAt(row.deleted_at) : null,
-    ...(snippet ? { snippet } : {}),
-  };
-}
 
 async function ensureProjectByName(
   db: D1Database,
-  rawName: string,
+  name: string,
   nowIso: string,
 ): Promise<{ id: string; name: string }> {
-  const name = requireProjectName(rawName);
-
   const existing = await db
     .prepare('SELECT id, name FROM projects WHERE name = ?')
     .bind(name)
@@ -264,27 +73,6 @@ async function ensureProjectByName(
     throw new Error('Failed to create or load project');
   }
   return resolved;
-}
-
-function validateHtmlPayload(
-  html: unknown,
-  maxBytes = MAX_HTML_BYTES,
-): { html: string; sizeBytes: number } {
-  if (typeof html !== 'string' || !html.trim()) {
-    throw new HttpError(400, 'HTML本文が空です');
-  }
-  assertNoNullByte(html, 'HTML本文');
-  if (!/<[a-z!][^>]*>/i.test(html)) {
-    throw new HttpError(400, '有効なHTMLタグを含むHTML文字列を指定してください');
-  }
-  const sizeBytes = new TextEncoder().encode(html).byteLength;
-  if (sizeBytes > maxBytes) {
-    const limitLabel = maxBytes >= 1024 * 1024
-      ? `${(maxBytes / (1024 * 1024)).toFixed(maxBytes % (1024 * 1024) === 0 ? 0 : 1)}MB`
-      : `${maxBytes} bytes`;
-    throw new HttpError(413, `HTMLサイズの上限（${limitLabel}）を超えています`);
-  }
-  return { html, sizeBytes };
 }
 
 function buildTagInsertStatements(
@@ -444,7 +232,7 @@ export async function createDocument(
   idempotencyKey?: string | null,
   options: WriteDocumentOptions = {},
 ): Promise<CreateDocumentResult> {
-  const { html, sizeBytes } = validateHtmlPayload(payload.html, options.maxHtmlBytes ?? MAX_HTML_BYTES);
+  const { html, sizeBytes } = validateHtmlPayload(payload.html, options.maxHtmlBytes);
   const projectName = requireProjectName(payload.project ?? '');
   const title = requireTitle(payload.title);
   const summary = normalizeSummary(payload.summary);
@@ -558,67 +346,6 @@ export async function createDocument(
   };
 }
 
-function validateDocumentEdits(edits: unknown): DocumentHtmlEdit[] {
-  if (!Array.isArray(edits) || edits.length === 0) {
-    throw new HttpError(400, 'edits には1件以上の置換ペアを指定してください');
-  }
-  if (edits.length > MAX_DOCUMENT_EDITS) {
-    throw new HttpError(400, `edits は1回あたり${MAX_DOCUMENT_EDITS}件以内にしてください`);
-  }
-  const normalized: DocumentHtmlEdit[] = [];
-  for (let i = 0; i < edits.length; i += 1) {
-    const item = edits[i] as Record<string, unknown> | null | undefined;
-    if (!item || typeof item !== 'object' || typeof item.oldStr !== 'string' || typeof item.newStr !== 'string') {
-      throw new HttpError(400, `edits[${i}] には文字列の old_str と new_str を指定してください`);
-    }
-    if (item.oldStr.length === 0) {
-      throw new HttpError(400, `edits[${i}] の old_str が空です`);
-    }
-    assertNoNullByte(item.oldStr, `edits[${i}].old_str`);
-    assertNoNullByte(item.newStr, `edits[${i}].new_str`);
-    if (item.oldStr === item.newStr) {
-      throw new HttpError(400, `edits[${i}] の old_str と new_str が同じです`);
-    }
-    normalized.push({ oldStr: item.oldStr, newStr: item.newStr });
-  }
-  return normalized;
-}
-
-/**
- * Applies ordered exact-substring replacements atomically in memory.
- * Rejects the entire batch if any `oldStr` does not match exactly once.
- * Uses `slice` rather than `String.prototype.replace` so `$&`/`$1`/`$$` in HTML/JS stay literal.
- */
-export function applyHtmlEdits(html: string, edits: DocumentHtmlEdit[]): string {
-  const validated = validateDocumentEdits(edits);
-  let current = html;
-  for (let i = 0; i < validated.length; i += 1) {
-    const { oldStr, newStr } = validated[i];
-    const firstIndex = current.indexOf(oldStr);
-    if (firstIndex === -1) {
-      throw new HttpError(400, `edits[${i}] の old_str が本文内に見つかりませんでした`);
-    }
-    const secondIndex = current.indexOf(oldStr, firstIndex + 1);
-    if (secondIndex !== -1) {
-      let matchCount = 2;
-      let cursor = secondIndex + 1;
-      while (matchCount < 20) {
-        const nextIndex = current.indexOf(oldStr, cursor);
-        if (nextIndex === -1) break;
-        matchCount += 1;
-        cursor = nextIndex + 1;
-      }
-      const countLabel = matchCount >= 20 ? '20か所以上' : `${matchCount}か所`;
-      throw new HttpError(
-        400,
-        `edits[${i}] の old_str が本文内で${countLabel}一致しました。前後の文脈を含めて1か所だけに特定してください`,
-      );
-    }
-    current = current.slice(0, firstIndex) + newStr + current.slice(firstIndex + oldStr.length);
-  }
-  return current;
-}
-
 export async function updateDocument(
   db: D1Database,
   bucket: R2Bucket,
@@ -658,7 +385,7 @@ export async function updateDocument(
 
   // Only change project_id when explicitly requested, so a concurrent move in the console is kept.
   const requestedProject = hasProject
-    ? await ensureProjectByName(db, payload.project ?? '', nowIso)
+    ? await ensureProjectByName(db, requireProjectName(payload.project ?? ''), nowIso)
     : null;
 
   // Omitting `title` keeps the existing title, even when `html` changes.
@@ -670,7 +397,7 @@ export async function updateDocument(
   const nextVersion = existing.version + 1;
 
   if (hasHtml) {
-    const { html, sizeBytes } = validateHtmlPayload(payload.html, options.maxHtmlBytes ?? MAX_HTML_BYTES);
+    const { html, sizeBytes } = validateHtmlPayload(payload.html, options.maxHtmlBytes);
     const contentSha256 = await sha256Hex(html);
     const searchText = extractSearchText(html);
     const nextR2Key = newR2Key(validId, nextVersion);
@@ -821,317 +548,37 @@ export async function editDocument(
   options: WriteDocumentOptions = {},
 ): Promise<DocumentWriteResult> {
   const validId = assertValidDocumentId(documentId);
-  if (!Number.isInteger(payload.expectedVersion) || payload.expectedVersion < 1) {
+  const { edits, ...changes } = payload;
+  if (!Number.isInteger(changes.expectedVersion) || changes.expectedVersion < 1) {
     throw new HttpError(400, 'expected_version は1以上の整数で指定してください');
   }
-  const validatedEdits = validateDocumentEdits(payload.edits);
+  const applyEdits = prepareHtmlEdits(edits);
 
   const existing = await getDocumentRowById(db, validId);
   if (!existing) {
     throw new HttpError(404, '編集対象の資料が見つかりません');
   }
-  if (existing.version !== payload.expectedVersion) {
+  if (existing.version !== changes.expectedVersion) {
     throw new HttpError(
       409,
-      `バージョンが一致しません（指定: v${payload.expectedVersion} / 現在: v${existing.version}）。最新の本文を取得してから再実行してください`,
+      `バージョンが一致しません（指定: v${changes.expectedVersion} / 現在: v${existing.version}）。最新の本文を取得してから再実行してください`,
     );
   }
 
   const object = await bucket.get(existing.r2_key);
   if (!object) {
     const latest = await getDocumentRowById(db, validId);
-    if (latest && latest.version !== payload.expectedVersion) {
+    if (latest && latest.version !== changes.expectedVersion) {
       throw new HttpError(
         409,
-        `バージョンが一致しません（指定: v${payload.expectedVersion} / 現在: v${latest.version}）。最新の本文を取得してから再実行してください`,
+        `バージョンが一致しません（指定: v${changes.expectedVersion} / 現在: v${latest.version}）。最新の本文を取得してから再実行してください`,
       );
     }
     throw new HttpError(404, '資料のHTML本体が見つかりません');
   }
 
-  const currentHtml = await object.text();
-  const nextHtml = applyHtmlEdits(currentHtml, validatedEdits);
-
-  return updateDocument(
-    db,
-    bucket,
-    viewerOrigin,
-    validId,
-    {
-      expectedVersion: payload.expectedVersion,
-      html: nextHtml,
-      ...(payload.title !== undefined ? { title: payload.title } : {}),
-      ...(payload.project !== undefined ? { project: payload.project } : {}),
-      ...(payload.summary !== undefined ? { summary: payload.summary } : {}),
-      ...(payload.tags !== undefined ? { tags: payload.tags } : {}),
-    },
-    options,
-  );
-}
-
-/**
- * Loads a live document. Trashed documents are treated as missing unless `includeTrashed` is set
- * (only the viewer preview and the console's trash operations need them).
- */
-export async function getDocumentRowById(
-  db: D1Database,
-  documentId: string,
-  options: { includeTrashed?: boolean } = {},
-): Promise<DocumentRow | null> {
-  const row = await db
-    .prepare(
-      `SELECT ${SUMMARY_COLUMNS}, d.r2_key, d.content_sha256, d.read_state_at
-       FROM documents d
-       JOIN projects p ON p.id = d.project_id
-       WHERE d.id = ?${options.includeTrashed ? '' : ' AND d.deleted_at IS NULL'}`,
-    )
-    .bind(documentId)
-    .first<DocumentRow>();
-  return row ?? null;
-}
-
-/**
- * Loads a document row and its current R2 object via `read` (get or head). An update can replace and
- * delete the object between the D1 read and the R2 read, so a missing object is read once more from the
- * re-read row. Returns null when the row is gone; `object` is null only when the current object is missing.
- */
-export async function loadDocumentObject<T>(
-  db: D1Database,
-  documentId: string,
-  options: { includeTrashed?: boolean },
-  read: (r2Key: string) => Promise<T | null>,
-): Promise<{ row: DocumentRow; object: T | null } | null> {
-  const row = await getDocumentRowById(db, documentId, options);
-  if (!row) return null;
-  const object = await read(row.r2_key);
-  if (object) return { row, object };
-  const latest = await getDocumentRowById(db, documentId, options);
-  if (!latest) return null;
-  if (latest.r2_key === row.r2_key) return { row: latest, object: null };
-  return { row: latest, object: await read(latest.r2_key) };
-}
-
-export async function getDocumentWithContent(
-  db: D1Database,
-  bucket: R2Bucket,
-  viewerOrigin: string,
-  documentId: string,
-): Promise<DocumentContentResult> {
-  const validId = assertValidDocumentId(documentId);
-  const loaded = await loadDocumentObject(db, validId, {}, (key) => bucket.get(key));
-  if (!loaded) {
-    throw new HttpError(404, '指定された資料が見つかりません');
-  }
-  if (!loaded.object) {
-    throw new HttpError(404, '資料のHTML本体が見つかりません');
-  }
-  const html = await loaded.object.text();
-  return {
-    document: toDocumentSummary(loaded.row, viewerOrigin),
-    html,
-  };
-}
-
-/**
- * Projects that currently hold at least one live document. A project left empty by a move or delete
- * keeps its row (so a concurrent create that just resolved it can still insert) but is hidden,
- * and is reused by name if a document is registered into it again.
- */
-async function listProjects(db: D1Database): Promise<ProjectSummary[]> {
-  const result = await db
-    .prepare(
-      `SELECT p.id, p.name, p.created_at, p.updated_at, d.doc_count
-       FROM projects p
-       JOIN (
-         SELECT project_id, COUNT(*) AS doc_count, MAX(updated_at) AS latest
-         FROM documents WHERE deleted_at IS NULL GROUP BY project_id
-       ) d ON d.project_id = p.id
-       ORDER BY d.latest DESC, p.name ASC`,
-    )
-    .all<{
-      id: string;
-      name: string;
-      created_at: string;
-      updated_at: string;
-      doc_count: number;
-    }>();
-
-  return (result.results ?? []).map((row) => ({
-    id: row.id,
-    name: row.name,
-    documentCount: Number(row.doc_count ?? 0),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }));
-}
-
-/** Chars of search_text read on each side of the earliest match; at least the snippet length (130). */
-const SNIPPET_SOURCE_CONTEXT = 130;
-
-const SEARCH_BACKFILL_BATCH_SIZE = 25;
-const SEARCH_BACKFILL_MAX_BATCHES = 8;
-
-/**
- * Normalize search columns of documents written before migration 0003 (search_meta = '').
- * NFKC is unavailable in SQLite, so this runs in the Worker, bounded per request; any remainder
- * is picked up by the next search.
- */
-async function backfillSearchIndex(db: D1Database): Promise<void> {
-  for (let i = 0; i < SEARCH_BACKFILL_MAX_BATCHES; i += 1) {
-    const pending = await db
-      .prepare(`SELECT id, title, summary, search_text FROM documents WHERE search_meta = '' LIMIT ?`)
-      .bind(SEARCH_BACKFILL_BATCH_SIZE)
-      .all<{ id: string; title: string; summary: string | null; search_text: string }>();
-    const rows = pending.results ?? [];
-    if (rows.length === 0) return;
-    // `search_meta = ''` in the WHERE keeps a concurrent create/update (which writes search_meta) intact.
-    await db.batch(
-      rows.map((row) =>
-        db
-          .prepare(`UPDATE documents SET search_meta = ?, search_text = ? WHERE id = ? AND search_meta = ''`)
-          .bind(buildSearchMeta(row.title, row.summary ?? ''), normalizeForSearch(row.search_text), row.id),
-      ),
-    );
-    if (rows.length < SEARCH_BACKFILL_BATCH_SIZE) return;
-  }
-}
-
-interface ListDocumentsOptions {
-  query?: string;
-  projectId?: string;
-  projectName?: string;
-  tags?: string[];
-  limit?: number;
-  includeProjects?: boolean;
-}
-
-/** Documents in the trash, most recently deleted first. Search and filters don't apply to the trash. */
-export async function listTrashedDocuments(db: D1Database, viewerOrigin: string): Promise<DocumentSummary[]> {
-  const result = await db
-    .prepare(
-      `SELECT ${SUMMARY_COLUMNS}
-       FROM documents d
-       JOIN projects p ON p.id = d.project_id
-       WHERE d.deleted_at IS NOT NULL
-       ORDER BY d.deleted_at DESC, d.updated_at DESC`,
-    )
-    .all<SummaryRow>();
-  return (result.results ?? []).map((row) => toDocumentSummary(row, viewerOrigin));
-}
-
-export async function listDocuments(
-  db: D1Database,
-  viewerOrigin: string,
-  options: ListDocumentsOptions = {},
-): Promise<{ documents: DocumentSummary[]; projects: ProjectSummary[] }> {
-  const tokens = [...new Set(tokenizeSearchQuery(options.query ?? ''))];
-  const whereClauses: string[] = ['d.deleted_at IS NULL'];
-  const params: unknown[] = [];
-
-  if (options.projectId) {
-    whereClauses.push('d.project_id = ?');
-    params.push(options.projectId);
-  }
-
-  if (options.tags && options.tags.length > 0) {
-    const filterTags = normalizeTags(options.tags);
-    for (const tag of filterTags) {
-      whereClauses.push(
-        'EXISTS (SELECT 1 FROM document_tags dt WHERE dt.document_id = d.id AND dt.tag_lower = ?)',
-      );
-      params.push(searchKey(tag));
-    }
-  }
-
-  if (tokens.length > 0) {
-    await backfillSearchIndex(db);
-  }
-  // MCP needs names for keyword/project matching but never needs the console's counts.
-  const projects = options.includeProjects === false ? [] : await listProjects(db);
-  const needsNames = tokens.length > 0 || Boolean(options.projectName?.trim());
-  const names = options.includeProjects === false && needsNames
-    ? (await db.prepare('SELECT id, name FROM projects').all<{ id: string; name: string }>()).results
-    : projects;
-  const projectKeys = needsNames ? names.map(({ id, name }) => ({ id, key: searchKey(name) })) : [];
-
-  if (options.projectName !== undefined && options.projectName.trim() !== '') {
-    // Match project names in the Worker with NFKC + lower case, like keyword search does,
-    // so full-width / half-width variants of a name select the same project.
-    const projectKey = searchKey(normalizeProjectName(options.projectName));
-    const matchingIds = projectKeys
-      .filter((project) => project.key === projectKey)
-      .map((project) => project.id);
-    if (matchingIds.length === 0) {
-      return { documents: [], projects };
-    }
-    // One JSON parameter keeps any number of matching projects under D1's bound-parameter limit.
-    whereClauses.push('d.project_id IN (SELECT value FROM json_each(?))');
-    params.push(JSON.stringify(matchingIds));
-  }
-
-  // SQLite LOWER folds ASCII only. Japanese and numeric terms can use the stored
-  // NFKC text directly, without allocating a lower-cased copy of every body.
-  const bodyFor = (token: string) => /[a-z]/.test(token) ? 'LOWER(d.search_text)' : 'd.search_text';
-  for (const token of tokens) {
-    // Project names are few and not normalized in D1, so match them in the Worker with the same normalization.
-    const matchingProjectIds = projectKeys
-      .filter((project) => project.key.includes(token))
-      .map((project) => project.id);
-    const projectClause = matchingProjectIds.length > 0
-      ? ' OR d.project_id IN (SELECT value FROM json_each(?))'
-      : '';
-    // Match literal substrings without D1's byte limit on LIKE patterns.
-    whereClauses.push(
-      `(instr(d.search_meta, ?) > 0${projectClause} OR instr(${bodyFor(token)}, ?) > 0
-        OR EXISTS (SELECT 1 FROM document_tags dt WHERE dt.document_id = d.id AND instr(dt.tag_lower, ?) > 0))`,
-    );
-    params.push(token);
-    if (matchingProjectIds.length > 0) params.push(JSON.stringify(matchingProjectIds));
-    params.push(token, token);
-  }
-
-  const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
-  let limitSql = '';
-  if (options.limit !== undefined) {
-    const safeLimit = Math.max(1, Math.min(50, Math.trunc(options.limit)));
-    limitSql = 'LIMIT ?';
-    params.push(safeLimit);
-  }
-
-  // For snippets, read only a window of search_text around its earliest token match instead of the
-  // whole body (up to 200,000 chars per document). The window reaches SNIPPET_SOURCE_CONTEXT chars
-  // past the match on both sides, so buildSearchSnippet cuts the same snippet from it as from the
-  // full text. No match in the body leaves it NULL, and the snippet falls back to the summary.
-  const selectParams: unknown[] = [];
-  let snippetSourceSql = '';
-  if (tokens.length > 0) {
-    // MIN ignores NULLs. Compute each match position once, without re-scanning
-    // every matching body for both a WHERE predicate and the aggregate.
-    const firstMatch = tokens.length === 1
-      ? `NULLIF(instr(${bodyFor(tokens[0])}, ?), 0)`
-      : `(SELECT MIN(NULLIF(instr(${bodyFor(tokens.join(''))}, t.value), 0)) FROM json_each(?) t)`;
-    snippetSourceSql = `,
-      substr(d.search_text, max(1, ${firstMatch} - ${SNIPPET_SOURCE_CONTEXT}), ?) AS search_text`;
-    const longestToken = Math.max(...tokens.map((token) => token.length));
-    selectParams.push(tokens.length === 1 ? tokens[0] : JSON.stringify(tokens), SNIPPET_SOURCE_CONTEXT * 2 + longestToken);
-  }
-
-  const sql = `
-    SELECT ${SUMMARY_COLUMNS}${snippetSourceSql}
-    FROM documents d
-    JOIN projects p ON p.id = d.project_id
-    ${whereSql}
-    ORDER BY d.updated_at DESC, d.created_at DESC
-    ${limitSql}
-  `;
-
-  const docsResult = await db.prepare(sql).bind(...selectParams, ...params).all<SummaryRow>();
-
-  const documents = (docsResult.results ?? []).map((row) =>
-    toDocumentSummary(row, viewerOrigin, tokens),
-  );
-
-  return { documents, projects };
+  const html = applyEdits(await object.text());
+  return updateDocument(db, bucket, viewerOrigin, validId, { ...changes, html }, options);
 }
 
 export async function patchDocumentState(
@@ -1193,7 +640,7 @@ export async function moveDocumentProject(
   db: D1Database,
   viewerOrigin: string,
   documentId: string,
-  target: { projectId?: string; projectName?: string },
+  target: MoveDocumentPayload,
 ): Promise<DocumentSummary> {
   const existing = await getDocumentRowById(db, documentId);
   if (!existing) {
@@ -1212,7 +659,7 @@ export async function moveDocumentProject(
       throw new HttpError(404, '移動先のプロジェクトが見つかりません');
     }
   } else if (target.projectName) {
-    destination = await ensureProjectByName(db, target.projectName, nowIso);
+    destination = await ensureProjectByName(db, requireProjectName(target.projectName), nowIso);
   } else {
     throw new HttpError(400, '移動先のプロジェクトを指定してください');
   }
@@ -1298,9 +745,6 @@ export async function restoreDocument(
  * Follow-up statements run only when the row is gone. Returns whether this call removed it.
  */
 type PurgeTarget = Pick<DocumentRow, 'id' | 'r2_key' | 'deleted_at' | 'version'>;
-
-/** Statements per purged row in purgeStatements; the first one deletes the row. */
-const PURGE_STATEMENT_COUNT = 4;
 
 function purgeStatements(db: D1Database, row: PurgeTarget, nowIso: string): D1PreparedStatement[] {
   return [
@@ -1393,8 +837,10 @@ export async function purgeExpiredTrash(
   let purged = 0;
   if (rows.length > 0) {
     const nowIso = new Date().toISOString();
-    const results = await db.batch(rows.flatMap((row) => purgeStatements(db, row, nowIso)));
-    purged = rows.filter((_, index) => (results[index * PURGE_STATEMENT_COUNT]?.meta?.changes ?? 0) === 1).length;
+    const batches = rows.map((row) => purgeStatements(db, row, nowIso));
+    const results = await db.batch(batches.flat());
+    const statementsPerRow = batches[0].length;
+    purged = rows.filter((_, index) => (results[index * statementsPerRow]?.meta?.changes ?? 0) === 1).length;
   }
   // Purged rows queued their R2 keys; leave room for keys queued earlier.
   await flushPendingR2Cleanups(db, bucket, TRASH_PURGE_BATCH_LIMIT * 2);

@@ -1,21 +1,16 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from 'node:sqlite';
+import type { TestContext } from 'node:test';
 
-/** In-memory R2 double that can simulate a single put / delete failure. */
 export class MemoryR2 {
   objects = new Map<string, string>();
-  failNextPut = false;
   failNextDelete = false;
+  getCount = 0;
+  deleteCalls = 0;
 
   async put(key: string, value: string): Promise<void> {
-    if (this.failNextPut) {
-      this.failNextPut = false;
-      throw new Error('Simulated R2 put failure');
-    }
     this.objects.set(key, value);
   }
-
-  getCount = 0;
 
   async get(key: string): Promise<{ text: () => Promise<string> } | null> {
     this.getCount += 1;
@@ -28,8 +23,6 @@ export class MemoryR2 {
     return val === undefined ? null : { size: Buffer.byteLength(val) };
   }
 
-  deleteCalls = 0;
-
   async delete(keys: string | string[]): Promise<void> {
     this.deleteCalls += 1;
     if (this.failNextDelete) {
@@ -40,12 +33,10 @@ export class MemoryR2 {
   }
 }
 
+type BatchStatement = { runSync: () => { meta: { changes: number } } };
+
 const MIGRATIONS_DIR = new URL('../../migrations/', import.meta.url);
 
-/**
- * D1 double backed by node:sqlite running every real migration, so SQL semantics (constraints,
- * conditional statements, transactional batches) match production closely.
- */
 export class SqliteD1 {
   readonly sql = new DatabaseSync(':memory:');
   failNextBatch = false;
@@ -62,19 +53,24 @@ export class SqliteD1 {
     }
   }
 
+  beforeNextBatch?: () => Promise<unknown>;
+  onRows?: (rows: Record<string, SQLOutputValue>[]) => void;
+
   prepare(query: string) {
-    const make = (params: unknown[]) => ({
-      bind: (...next: unknown[]) => {
+    const make = (params: SQLInputValue[]) => ({
+      bind: (...next: SQLInputValue[]) => {
         this.maxBoundParams = Math.max(this.maxBoundParams, next.length);
         return make(next);
       },
       first: async <T>() => {
         this.calls += 1;
-        return (this.sql.prepare(query).get(...(params as never[])) ?? null) as T | null;
+        return (this.sql.prepare(query).get(...params) ?? null) as T | null;
       },
       all: async <T>() => {
         this.calls += 1;
-        return { results: this.sql.prepare(query).all(...(params as never[])) as T[] };
+        const results = this.sql.prepare(query).all(...params);
+        this.onRows?.(results);
+        return { results: results as T[] };
       },
       run: async () => {
         this.calls += 1;
@@ -85,12 +81,17 @@ export class SqliteD1 {
     return make([]);
   }
 
-  private runSync(query: string, params: unknown[]) {
-    const info = this.sql.prepare(query).run(...(params as never[]));
+  private runSync(query: string, params: SQLInputValue[]) {
+    const info = this.sql.prepare(query).run(...params);
     return { meta: { changes: Number(info.changes) } };
   }
 
-  async batch(stmts: Array<{ runSync: () => { meta: { changes: number } } }>) {
+  async batch(stmts: BatchStatement[]) {
+    const interleave = this.beforeNextBatch;
+    if (interleave) {
+      this.beforeNextBatch = undefined;
+      await interleave();
+    }
     this.calls += 1;
     if (this.loseNextBatchResponse) {
       this.loseNextBatchResponse = false;
@@ -104,7 +105,7 @@ export class SqliteD1 {
     return this.runBatch(stmts);
   }
 
-  private runBatch(stmts: Array<{ runSync: () => { meta: { changes: number } } }>) {
+  private runBatch(stmts: BatchStatement[]) {
     this.sql.exec('BEGIN');
     try {
       const results = stmts.map((stmt) => stmt.runSync());
@@ -125,29 +126,10 @@ export class SqliteD1 {
   }
 }
 
-export function base64Url(input: Uint8Array | string): string {
-  const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
-  return Buffer.from(bytes).toString('base64url');
-}
-
-/** Signs `payload` as an RS256 JWT with a fresh key and returns it with the matching JWKS. */
-export async function createRsaJwt(payload: Record<string, unknown>, kid = 'test-kid') {
-  const keyPair = await crypto.subtle.generateKey(
-    {
-      name: 'RSASSA-PKCS1-v1_5',
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: 'SHA-256',
-    },
-    true,
-    ['sign', 'verify'],
-  );
-  const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JsonWebKey & { kid?: string };
-  publicJwk.kid = kid;
-  const headerPart = base64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid }));
-  const payloadPart = base64Url(JSON.stringify(payload));
-  const sig = new Uint8Array(
-    await crypto.subtle.sign('RSASSA-PKCS1-v1_5', keyPair.privateKey, new TextEncoder().encode(`${headerPart}.${payloadPart}`)),
-  );
-  return { token: `${headerPart}.${payloadPart}.${base64Url(sig)}`, jwks: [publicJwk] };
+/** Tests control the doubles directly and pass the same instances to Worker code as bindings. */
+export function createStorage(t: TestContext) {
+  const db = new SqliteD1();
+  t.after(() => db.sql.close());
+  const r2 = new MemoryR2();
+  return { db, r2, d1: db as unknown as D1Database, bucket: r2 as unknown as R2Bucket };
 }

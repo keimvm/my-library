@@ -6,7 +6,7 @@ export interface ProjectSummary {
   updatedAt: string;
 }
 
-export interface DocumentSummary {
+interface DocumentInfo {
   id: string;
   projectId: string;
   projectName: string;
@@ -16,13 +16,16 @@ export interface DocumentSummary {
   source: string | null;
   viewerUrl: string;
   version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DocumentSummary extends DocumentInfo {
   sizeBytes: number;
   isFavorite: boolean;
   isRead: boolean;
   isUnread: boolean;
   readVersionAt: string | null;
-  createdAt: string;
-  updatedAt: string;
   /** Set while the document is in the trash; null for live documents. */
   deletedAt: string | null;
   /** When the daily purge permanently removes a trashed document; null for live documents. */
@@ -52,22 +55,21 @@ export interface DocumentRow {
   deleted_at: string | null;
 }
 
-export interface CreateDocumentPayload {
+interface DocumentMetadata {
   project: string;
   title: string;
-  html: string;
   summary?: string;
   tags?: string[];
+}
+
+export interface CreateDocumentPayload extends DocumentMetadata {
+  html: string;
   source?: string;
 }
 
-export interface UpdateDocumentPayload {
+export interface UpdateDocumentPayload extends Partial<DocumentMetadata> {
   expectedVersion?: number;
-  project?: string;
-  title?: string;
   html?: string;
-  summary?: string;
-  tags?: string[];
 }
 
 export interface DocumentHtmlEdit {
@@ -75,27 +77,12 @@ export interface DocumentHtmlEdit {
   newStr: string;
 }
 
-export interface EditDocumentPayload {
+export interface EditDocumentPayload extends Partial<DocumentMetadata> {
   expectedVersion: number;
   edits: DocumentHtmlEdit[];
-  project?: string;
-  title?: string;
-  summary?: string;
-  tags?: string[];
 }
 
-export interface DocumentWriteResult {
-  id: string;
-  title: string;
-  projectId: string;
-  projectName: string;
-  summary: string;
-  tags: string[];
-  source: string | null;
-  viewerUrl: string;
-  version: number;
-  createdAt: string;
-  updatedAt: string;
+export interface DocumentWriteResult extends DocumentInfo {
   created: boolean;
 }
 

@@ -20,8 +20,7 @@ import {
   withTransportSecurity,
 } from '../../src/shared/security.js';
 import type { BaseWorkerEnv } from '../../src/shared/worker-env.js';
-import { base64Url, createRsaJwt } from './helpers.js';
-
+import { base64Url, createAccessJwt } from './jwt.js';
 
 function makeEnv(overrides: Partial<BaseWorkerEnv> = {}): BaseWorkerEnv {
   return {
@@ -39,16 +38,15 @@ function makeEnv(overrides: Partial<BaseWorkerEnv> = {}): BaseWorkerEnv {
   };
 }
 
+function mcpRequest(headers: Record<string, string>) {
+  return new Request('https://my-library-mcp.example.workers.dev/mcp', { method: 'POST', headers });
+}
+
 test('Cloudflare Access JWT verification allows exact owner email and rejects service tokens or other emails', async () => {
   const now = Math.floor(Date.now() / 1000);
   const env = makeEnv();
 
-  const ownerJwt = await createRsaJwt({
-    aud: ['aud-owner-123'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    email: 'owner@example.com',
-  });
+  const ownerJwt = await createAccessJwt('aud-owner-123', now, { email: 'owner@example.com' });
   const okReq = new Request('https://my-library-admin.example.workers.dev/api/owner/documents', {
     headers: { 'cf-access-jwt-assertion': ownerJwt.token },
   });
@@ -63,12 +61,7 @@ test('Cloudflare Access JWT verification allows exact owner email and rejects se
   assert.equal(afterExpiry, null);
 
   // Different email must be rejected with 403.
-  const otherUserJwt = await createRsaJwt({
-    aud: ['aud-owner-123'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    email: 'stranger@example.com',
-  });
+  const otherUserJwt = await createAccessJwt('aud-owner-123', now, { email: 'stranger@example.com' });
   const otherReq = new Request('https://my-library-admin.example.workers.dev/', {
     headers: { 'cf-access-jwt-assertion': otherUserJwt.token },
   });
@@ -77,12 +70,7 @@ test('Cloudflare Access JWT verification allows exact owner email and rejects se
   if (!otherRes.ok) assert.equal(otherRes.status, 403);
 
   // Service token JWT (has common_name, no email) must be rejected on owner routes even if AUD matches.
-  const svcJwt = await createRsaJwt({
-    aud: ['aud-owner-123'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    common_name: 'svc-client-id-789.access',
-  });
+  const svcJwt = await createAccessJwt('aud-owner-123', now, { common_name: 'svc-client-id-789.access' });
   const svcReq = new Request('https://my-library-admin.example.workers.dev/api/owner/documents', {
     headers: { 'cf-access-jwt-assertion': svcJwt.token },
   });
@@ -91,13 +79,7 @@ test('Cloudflare Access JWT verification allows exact owner email and rejects se
   if (!svcRes.ok) assert.equal(svcRes.status, 403);
 
   // An assertion carrying common_name is rejected explicitly, even alongside the owner email.
-  const svcWithEmailJwt = await createRsaJwt({
-    aud: ['aud-owner-123'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    email: 'owner@example.com',
-    common_name: 'svc-client-id-789.access',
-  });
+  const svcWithEmailJwt = await createAccessJwt('aud-owner-123', now, { email: 'owner@example.com', common_name: 'svc-client-id-789.access' });
   const svcWithEmailReq = new Request('https://my-library-view.example.workers.dev/d/abcdef123456', {
     headers: { 'cf-access-jwt-assertion': svcWithEmailJwt.token },
   });
@@ -157,17 +139,8 @@ test('authenticateMcpOwner enforces dedicated MCP_ACCESS_AUD, exact owner email,
   const env = makeEnv();
 
   // Valid owner JWT with MCP_ACCESS_AUD succeeds.
-  const mcpOwnerJwt = await createRsaJwt({
-    aud: ['aud-mcp-999'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    sub: 'owner-sub-1',
-    exp: now + 600,
-    email: 'owner@example.com',
-  });
-  const okReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: { 'cf-access-jwt-assertion': mcpOwnerJwt.token },
-  });
+  const mcpOwnerJwt = await createAccessJwt('aud-mcp-999', now, { sub: 'owner-sub-1', email: 'owner@example.com' });
+  const okReq = mcpRequest({ 'cf-access-jwt-assertion': mcpOwnerJwt.token });
   const okRes = await authenticateMcpOwner(okReq, env, async () => mcpOwnerJwt.jwks);
   assert.equal(okRes.ok, true);
   if (okRes.ok) {
@@ -176,55 +149,28 @@ test('authenticateMcpOwner enforces dedicated MCP_ACCESS_AUD, exact owner email,
   }
 
   // Cookie-only presentation must be rejected (no ambient cookie CSRF on MCP).
-  const cookieOnlyReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: { cookie: `CF_Authorization=${mcpOwnerJwt.token}` },
-  });
+  const cookieOnlyReq = mcpRequest({ cookie: `CF_Authorization=${mcpOwnerJwt.token}` });
   const cookieRes = await authenticateMcpOwner(cookieOnlyReq, env, async () => mcpOwnerJwt.jwks);
   assert.equal(cookieRes.ok, false);
   if (!cookieRes.ok) assert.equal(cookieRes.status, 401);
 
   // Admin AUD JWT replayed against MCP endpoint must be rejected.
-  const wrongAudJwt = await createRsaJwt({
-    aud: ['aud-owner-123'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    email: 'owner@example.com',
-  });
-  const wrongAudReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: { 'cf-access-jwt-assertion': wrongAudJwt.token },
-  });
+  const wrongAudJwt = await createAccessJwt('aud-owner-123', now, { email: 'owner@example.com' });
+  const wrongAudReq = mcpRequest({ 'cf-access-jwt-assertion': wrongAudJwt.token });
   const wrongAudRes = await authenticateMcpOwner(wrongAudReq, env, async () => wrongAudJwt.jwks);
   assert.equal(wrongAudRes.ok, false);
   if (!wrongAudRes.ok) assert.equal(wrongAudRes.status, 401);
 
   // Different email (third party) must be rejected with 403.
-  const strangerJwt = await createRsaJwt({
-    aud: ['aud-mcp-999'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    email: 'stranger@example.com',
-  });
-  const strangerReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: { 'cf-access-jwt-assertion': strangerJwt.token },
-  });
+  const strangerJwt = await createAccessJwt('aud-mcp-999', now, { email: 'stranger@example.com' });
+  const strangerReq = mcpRequest({ 'cf-access-jwt-assertion': strangerJwt.token });
   const strangerRes = await authenticateMcpOwner(strangerReq, env, async () => strangerJwt.jwks);
   assert.equal(strangerRes.ok, false);
   if (!strangerRes.ok) assert.equal(strangerRes.status, 403);
 
   // Service token JWT must be rejected even with matching AUD.
-  const svcJwt = await createRsaJwt({
-    aud: ['aud-mcp-999'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    common_name: 'svc-client-id-789.access',
-  });
-  const svcReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: { 'cf-access-jwt-assertion': svcJwt.token },
-  });
+  const svcJwt = await createAccessJwt('aud-mcp-999', now, { common_name: 'svc-client-id-789.access' });
+  const svcReq = mcpRequest({ 'cf-access-jwt-assertion': svcJwt.token });
   const svcRes = await authenticateMcpOwner(svcReq, env, async () => svcJwt.jwks);
   assert.equal(svcRes.ok, false);
   if (!svcRes.ok) assert.equal(svcRes.status, 403);
@@ -237,10 +183,7 @@ test('authenticateMcpOwner enforces dedicated MCP_ACCESS_AUD, exact owner email,
 
   // Local-dev Bearer mode cannot be used on remote hostnames.
   const localEnv = makeEnv({ AUTH_MODE: 'local-dev', LOCAL_DEV_MCP_TOKEN: 'dev-secret' });
-  const remoteReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: { authorization: 'Bearer dev-secret' },
-  });
+  const remoteReq = mcpRequest({ authorization: 'Bearer dev-secret' });
   const remoteRes = await authenticateMcpOwner(remoteReq, localEnv);
   assert.equal(remoteRes.ok, false);
 });
@@ -312,29 +255,21 @@ test('ADMIN_CSP disallows unsafe-inline scripts and withTransportSecurity sets H
 test('verifyCloudflareAccessJwt returns null cleanly on malformed signatures, missing kid, or placeholder config', async () => {
   const now = Math.floor(Date.now() / 1000);
   const env = makeEnv();
-  const valid = await createRsaJwt({
-    aud: ['aud-owner-123'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    email: 'owner@example.com',
-  });
-  const [h, p] = valid.token.split('.');
-
-  // Malformed base64url signature must return null (401), never throw (500).
-  const badSig = await verifyCloudflareAccessJwt(`${h}.${p}.!!!invalid-base64!!!`, {
+  const valid = await createAccessJwt('aud-owner-123', now, { email: 'owner@example.com' });
+  const [header, payload] = valid.token.split('.');
+  const verification = {
     teamDomain: env.ACCESS_TEAM_DOMAIN!,
     expectedAud: env.OWNER_ACCESS_AUD!,
     jwksLoader: async () => valid.jwks,
-  });
+  };
+
+  // Malformed base64url signature must return null (401), never throw (500).
+  const badSig = await verifyCloudflareAccessJwt(`${header}.${payload}.!!!invalid-base64!!!`, verification);
   assert.equal(badSig, null);
 
   // Missing kid header must be rejected.
   const noKidHeader = base64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
-  const noKid = await verifyCloudflareAccessJwt(`${noKidHeader}.${p}.AAAA`, {
-    teamDomain: env.ACCESS_TEAM_DOMAIN!,
-    expectedAud: env.OWNER_ACCESS_AUD!,
-    jwksLoader: async () => valid.jwks,
-  });
+  const noKid = await verifyCloudflareAccessJwt(`${noKidHeader}.${payload}.AAAA`, verification);
   assert.equal(noKid, null);
 
   // Placeholder OWNER_ACCESS_AUD fails closed with 403.
@@ -361,22 +296,14 @@ test('authenticateMcpOwner supports defense-in-depth Portal origin auth while ke
     MCP_ALLOW_DIRECT_OWNER_OAUTH: 'true',
   });
 
-  const originSvcJwt = await createRsaJwt({
-    aud: ['aud-mcp-999'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    common_name: originClientId,
-  });
+  const originSvcJwt = await createAccessJwt('aud-mcp-999', now, { common_name: originClientId });
 
   // 1. Valid Portal origin request (Access Service Token JWT + X-MCP-Portal-Token + Access headers) succeeds.
-  const portalOkReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: {
-      'cf-access-jwt-assertion': originSvcJwt.token,
-      'cf-access-client-id': originClientId,
-      'cf-access-client-secret': 'cfast_example_secret',
-      [MCP_PORTAL_TOKEN_HEADER]: portalSecret,
-    },
+  const portalOkReq = mcpRequest({
+    'cf-access-jwt-assertion': originSvcJwt.token,
+    'cf-access-client-id': originClientId,
+    'cf-access-client-secret': 'cfast_example_secret',
+    [MCP_PORTAL_TOKEN_HEADER]: portalSecret,
   });
   const portalOk = await authenticateMcpOwner(portalOkReq, env, async () => originSvcJwt.jwks);
   assert.equal(portalOk.ok, true);
@@ -386,74 +313,51 @@ test('authenticateMcpOwner supports defense-in-depth Portal origin auth while ke
   }
 
   // 2. The Portal token is accepted only via X-MCP-Portal-Token, never via Authorization: Bearer.
-  const portalBearerReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: {
-      'cf-access-jwt-assertion': originSvcJwt.token,
-      authorization: `Bearer ${portalSecret}`,
-    },
+  const portalBearerReq = mcpRequest({
+    'cf-access-jwt-assertion': originSvcJwt.token,
+    authorization: `Bearer ${portalSecret}`,
   });
   const portalBearerRes = await authenticateMcpOwner(portalBearerReq, env, async () => originSvcJwt.jwks);
   assert.equal(portalBearerRes.ok, false);
   if (!portalBearerRes.ok) assert.equal(portalBearerRes.status, 401);
 
   // 3. Valid Portal origin JWT WITHOUT Portal secret header is rejected with 401.
-  const missingSecretReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: { 'cf-access-jwt-assertion': originSvcJwt.token },
-  });
+  const missingSecretReq = mcpRequest({ 'cf-access-jwt-assertion': originSvcJwt.token });
   const missingSecretRes = await authenticateMcpOwner(missingSecretReq, env, async () => originSvcJwt.jwks);
   assert.equal(missingSecretRes.ok, false);
   if (!missingSecretRes.ok) assert.equal(missingSecretRes.status, 401);
 
   // 4. Valid Portal origin JWT with WRONG Portal secret header is rejected with 403.
-  const wrongSecretReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: {
-      'cf-access-jwt-assertion': originSvcJwt.token,
-      [MCP_PORTAL_TOKEN_HEADER]: 'wrong-secret',
-    },
+  const wrongSecretReq = mcpRequest({
+    'cf-access-jwt-assertion': originSvcJwt.token,
+    [MCP_PORTAL_TOKEN_HEADER]: 'wrong-secret',
   });
   const wrongSecretRes = await authenticateMcpOwner(wrongSecretReq, env, async () => originSvcJwt.jwks);
   assert.equal(wrongSecretRes.ok, false);
   if (!wrongSecretRes.ok) assert.equal(wrongSecretRes.status, 403);
 
   // 5. Valid Portal secret WITHOUT Cloudflare Access JWT is rejected with 401.
-  const noJwtReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: { [MCP_PORTAL_TOKEN_HEADER]: portalSecret },
-  });
+  const noJwtReq = mcpRequest({ [MCP_PORTAL_TOKEN_HEADER]: portalSecret });
   const noJwtRes = await authenticateMcpOwner(noJwtReq, env, async () => originSvcJwt.jwks);
   assert.equal(noJwtRes.ok, false);
   if (!noJwtRes.ok) assert.equal(noJwtRes.status, 401);
 
   // 6. Local agent Service Token sent directly to MCP origin is rejected with 403 even with matching AUD & secret.
-  const localAgentJwt = await createRsaJwt({
-    aud: ['aud-mcp-999'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    common_name: localAgentClientId,
-  });
-  const localDirectReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: {
-      'cf-access-jwt-assertion': localAgentJwt.token,
-      'cf-access-client-id': localAgentClientId,
-      [MCP_PORTAL_TOKEN_HEADER]: portalSecret,
-    },
+  const localAgentJwt = await createAccessJwt('aud-mcp-999', now, { common_name: localAgentClientId });
+  const localDirectReq = mcpRequest({
+    'cf-access-jwt-assertion': localAgentJwt.token,
+    'cf-access-client-id': localAgentClientId,
+    [MCP_PORTAL_TOKEN_HEADER]: portalSecret,
   });
   const localDirectRes = await authenticateMcpOwner(localDirectReq, env, async () => localAgentJwt.jwks);
   assert.equal(localDirectRes.ok, false);
   if (!localDirectRes.ok) assert.equal(localDirectRes.status, 403);
 
   // 7. Mismatched cf-access-client-id header is rejected with 403.
-  const mismatchHeaderReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: {
-      'cf-access-jwt-assertion': originSvcJwt.token,
-      'cf-access-client-id': localAgentClientId,
-      [MCP_PORTAL_TOKEN_HEADER]: portalSecret,
-    },
+  const mismatchHeaderReq = mcpRequest({
+    'cf-access-jwt-assertion': originSvcJwt.token,
+    'cf-access-client-id': localAgentClientId,
+    [MCP_PORTAL_TOKEN_HEADER]: portalSecret,
   });
   const mismatchHeaderRes = await authenticateMcpOwner(mismatchHeaderReq, env, async () => originSvcJwt.jwks);
   assert.equal(mismatchHeaderRes.ok, false);
@@ -466,17 +370,8 @@ test('authenticateMcpOwner supports defense-in-depth Portal origin auth while ke
   if (!noSecretRes.ok) assert.equal(noSecretRes.status, 403);
 
   // 9. Direct owner OAuth works while MCP_ALLOW_DIRECT_OWNER_OAUTH="true" and is rejected when "false".
-  const ownerJwt = await createRsaJwt({
-    aud: ['aud-mcp-999'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    sub: 'owner-sub',
-    exp: now + 600,
-    email: 'owner@example.com',
-  });
-  const directOAuthReq = new Request('https://my-library-mcp.example.workers.dev/mcp', {
-    method: 'POST',
-    headers: { 'cf-access-jwt-assertion': ownerJwt.token },
-  });
+  const ownerJwt = await createAccessJwt('aud-mcp-999', now, { sub: 'owner-sub', email: 'owner@example.com' });
+  const directOAuthReq = mcpRequest({ 'cf-access-jwt-assertion': ownerJwt.token });
   assert.equal((await authenticateMcpOwner(directOAuthReq, env, async () => ownerJwt.jwks)).ok, true);
 
   const portalOnlyEnv = { ...env, MCP_ALLOW_DIRECT_OWNER_OAUTH: 'false' };
@@ -497,12 +392,7 @@ test('authenticateMcpOwner supports defense-in-depth Portal origin auth while ke
   }
 
   // 10. Admin / Viewer routes (authenticateOwner) MUST still reject the Portal origin Service Token & secret.
-  const adminSvcJwt = await createRsaJwt({
-    aud: ['aud-owner-123'],
-    iss: 'https://myteam.cloudflareaccess.com',
-    exp: now + 600,
-    common_name: originClientId,
-  });
+  const adminSvcJwt = await createAccessJwt('aud-owner-123', now, { common_name: originClientId });
   const adminBypassReq = new Request('https://my-library-admin.example.workers.dev/api/owner/documents', {
     headers: {
       'cf-access-jwt-assertion': adminSvcJwt.token,

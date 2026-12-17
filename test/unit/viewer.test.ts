@@ -3,29 +3,16 @@ import test from 'node:test';
 import viewerWorker from '../../src/workers/viewer/index.js';
 import { LOCAL_OWNER_COOKIE } from '../../src/shared/auth.js';
 import { createDocument } from '../../src/shared/db.js';
-import type { BaseWorkerEnv } from '../../src/shared/worker-env.js';
-import { MemoryR2, SqliteD1 } from './helpers.js';
+import { createLocalWorker } from './local-worker.js';
 
-const VIEWER_ORIGIN = 'http://viewer.localhost:8788';
-const TOKEN = 'local-dev-owner-session-token';
-
-test('HEAD on a document answers from object metadata without reading or rendering the body', async () => {
-  const db = new SqliteD1();
-  const r2 = new MemoryR2();
-  const env: BaseWorkerEnv = {
-    DB: db as unknown as D1Database,
-    DOCUMENTS_BUCKET: r2 as unknown as R2Bucket,
-    AUTH_MODE: 'local-dev',
-    OWNER_EMAIL: 'owner@example.com',
-    ADMIN_ORIGIN: 'http://admin.localhost:8787',
-    VIEWER_ORIGIN,
-    LOCAL_DEV_OWNER_TOKEN: TOKEN,
-  };
+test('HEAD on a document answers from object metadata without reading or rendering the body', async (t) => {
+  const { env, r2 } = createLocalWorker(t);
+  const { VIEWER_ORIGIN, LOCAL_DEV_OWNER_TOKEN: token } = env;
   const doc = await createDocument(env.DB, env.DOCUMENTS_BUCKET, VIEWER_ORIGIN, {
     project: 'P', title: 'T', html: '<p>body</p>',
   });
   const request = (method: string, pathName: string) =>
-    new Request(`${VIEWER_ORIGIN}${pathName}`, { method, headers: { cookie: `${LOCAL_OWNER_COOKIE}=${TOKEN}` } });
+    new Request(`${VIEWER_ORIGIN}${pathName}`, { method, headers: { cookie: `${LOCAL_OWNER_COOKIE}=${token}` } });
 
   const get = await viewerWorker.fetch(request('GET', `/d/${doc.id}?theme=dark`), env);
   assert.equal(get.status, 200);

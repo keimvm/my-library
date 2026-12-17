@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reconcileMcpPortal, validateMcpPortalConfig } from '../../scripts/apply-mcp-portal.mjs';
+import { type CreatedServiceToken, reconcileMcpPortal, validateMcpPortalConfig } from '../../scripts/apply-mcp-portal.mjs';
+import { accessAppsMock, ok } from './cloudflare.js';
 
 function makeValidPortalConfig(overrides: Record<string, unknown> = {}) {
   return {
@@ -45,53 +46,26 @@ function makeValidPortalConfig(overrides: Record<string, unknown> = {}) {
 }
 
 test('validateMcpPortalConfig rejects invalid zone ownership, underscores in server id, and unknown token references', () => {
-  assert.throws(
-    () =>
-      validateMcpPortalConfig(
-        makeValidPortalConfig({
-          portal: { id: 'personal', name: 'Portal', hostname: 'mcp.otherdomain.com' },
-        }),
-      ),
-    /must belong to zone/,
-  );
+  const server = {
+    name: 'My Library',
+    hostname: 'https://my-library-mcp.example.workers.dev/mcp',
+    authType: 'bearer',
+  };
+  const invalidZone = makeValidPortalConfig({
+    portal: { id: 'personal', name: 'Portal', hostname: 'mcp.otherdomain.com' },
+  });
+  const invalidId = makeValidPortalConfig({ servers: [{ id: 'my_library', ...server }] });
+  const unknownToken = makeValidPortalConfig({
+    servers: [{ id: 'my-library', ...server, allowedLocalAgentTokens: ['nonexistent-token'] }],
+  });
 
-  assert.throws(
-    () =>
-      validateMcpPortalConfig(
-        makeValidPortalConfig({
-          servers: [
-            {
-              id: 'my_library',
-              name: 'My Library',
-              hostname: 'https://my-library-mcp.example.workers.dev/mcp',
-              authType: 'bearer',
-            },
-          ],
-        }),
-      ),
-    /no underscores/,
-  );
-
-  assert.throws(
-    () =>
-      validateMcpPortalConfig(
-        makeValidPortalConfig({
-          servers: [
-            {
-              id: 'my-library',
-              name: 'My Library',
-              hostname: 'https://my-library-mcp.example.workers.dev/mcp',
-              authType: 'bearer',
-              allowedLocalAgentTokens: ['nonexistent-token'],
-            },
-          ],
-        }),
-      ),
-    /unknown localAgentServiceToken/,
-  );
+  assert.throws(() => validateMcpPortalConfig(invalidZone), /must belong to zone/);
+  assert.throws(() => validateMcpPortalConfig(invalidId), /no underscores/);
+  assert.throws(() => validateMcpPortalConfig(unknownToken), /unknown localAgentServiceToken/);
 });
 
-test('reconcileMcpPortal provisions DNS, Service Tokens, MCP Server, Portal, Access apps/policies, and is idempotent', async () => {
+function portalMock() {
+  const access = accessAppsMock('/access/apps');
   const state = {
     zones: [{ id: 'zone-1', name: 'example.com' }],
     dnsRecords: [] as Array<Record<string, unknown>>,
@@ -99,21 +73,16 @@ test('reconcileMcpPortal provisions DNS, Service Tokens, MCP Server, Portal, Acc
     serviceTokens: [] as Array<Record<string, unknown>>,
     mcpServers: [] as Array<Record<string, unknown>>,
     mcpPortals: [] as Array<Record<string, unknown>>,
-    apps: [] as Array<Record<string, unknown>>,
-    policies: new Map<string, Array<Record<string, unknown>>>(),
+    apps: access.apps,
+    policies: access.policies,
     syncCalls: [] as string[],
   };
 
-  const mockFetch = async (url: string | URL, init?: RequestInit) => {
+  const fetchImpl: typeof fetch = async (url, init) => {
     const method = init?.method ?? 'GET';
     const parsed = new URL(String(url));
     const pathname = parsed.pathname;
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    const ok = (result: unknown) =>
-      new Response(JSON.stringify({ success: true, result }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
 
     if (pathname === '/client/v4/zones' && method === 'GET') return ok(state.zones);
     if (pathname === '/client/v4/zones/zone-1/dns_records' && method === 'GET') {
@@ -171,60 +140,30 @@ test('reconcileMcpPortal provisions DNS, Service Tokens, MCP Server, Portal, Acc
       return ok(existing);
     }
 
-    if (pathname.endsWith('/access/apps') && method === 'GET') return ok(state.apps);
-    if (pathname.endsWith('/access/apps') && method === 'POST') {
-      const id = `app-${state.apps.length + 1}`;
-      const created = { id, aud: `aud-${id}`, ...body };
-      state.apps.push(created);
-      state.policies.set(id, []);
-      return ok(created);
-    }
-    const appUpdate = pathname.match(/\/access\/apps\/([^/]+)$/);
-    if (appUpdate && method === 'PUT') {
-      const existing = state.apps.find((a) => a.id === appUpdate[1])!;
-      Object.assign(existing, body);
-      return ok(existing);
-    }
-    const polList = pathname.match(/\/access\/apps\/([^/]+)\/policies$/);
-    if (polList && method === 'GET') return ok(state.policies.get(polList[1]) ?? []);
-    if (polList && method === 'POST') {
-      const list = state.policies.get(polList[1]) ?? [];
-      const created = { id: `pol-${polList[1]}-${list.length + 1}`, ...body };
-      list.push(created);
-      state.policies.set(polList[1], list);
-      return ok(created);
-    }
-    const polItem = pathname.match(/\/access\/apps\/([^/]+)\/policies\/([^/]+)$/);
-    if (polItem && method === 'PUT') {
-      const list = state.policies.get(polItem[1]) ?? [];
-      const existing = list.find((p) => p.id === polItem[2])!;
-      Object.assign(existing, body);
-      return ok(existing);
-    }
-    if (polItem && method === 'DELETE') {
-      const list = state.policies.get(polItem[1]) ?? [];
-      state.policies.set(polItem[1], list.filter((p) => p.id !== polItem[2]));
-      return ok({ id: polItem[2] });
-    }
-    throw new Error(`Unhandled mock API call: ${method} ${pathname}`);
+    return access.handle(method, pathname, body);
   };
 
+  return { state, fetchImpl };
+}
+
+test('reconcileMcpPortal provisions DNS, Service Tokens, MCP Server, Portal, Access apps/policies, and is idempotent', async () => {
+  const { state, fetchImpl } = portalMock();
   const config = makeValidPortalConfig();
 
   // Creating a Service Token without a place to save its one-time secret is refused before any POST.
   await assert.rejects(
-    reconcileMcpPortal(config, { apiToken: 'cf-token', tokensAndDnsOnly: true, fetchImpl: mockFetch as typeof fetch }),
+    reconcileMcpPortal(config, { apiToken: 'cf-token', tokensAndDnsOnly: true, fetchImpl }),
     /requires --created-tokens-out/,
   );
   assert.equal(state.serviceTokens.length, 0);
 
   // Step 1: Bootstrap DNS + Service Tokens first.
-  const createdSecrets: Array<{ name: string; id: string; client_id: string; client_secret: string }> = [];
+  const createdSecrets: CreatedServiceToken[] = [];
   const boot = await reconcileMcpPortal(config, {
     apiToken: 'cf-token',
     tokensAndDnsOnly: true,
-    fetchImpl: mockFetch as typeof fetch,
-    onServiceTokenCreated: (secret: (typeof createdSecrets)[number]) => {
+    fetchImpl,
+    onServiceTokenCreated: (secret) => {
       createdSecrets.push(secret);
     },
   });
@@ -246,7 +185,7 @@ test('reconcileMcpPortal provisions DNS, Service Tokens, MCP Server, Portal, Acc
       MY_LIBRARY_ORIGIN_ST_CLIENT_SECRET: originSecret.client_secret,
       MY_LIBRARY_MCP_PORTAL_TOKEN: 'origin-portal-secret-xyz',
     },
-    fetchImpl: mockFetch as typeof fetch,
+    fetchImpl,
   });
   assert.equal(state.mcpServers.length, 1);
   const creds = JSON.parse(String(state.mcpServers[0].auth_credentials)) as { headers: Record<string, string> };
@@ -274,13 +213,14 @@ test('reconcileMcpPortal provisions DNS, Service Tokens, MCP Server, Portal, Acc
   assert.equal(includedIds.includes(originSecret.id), false);
   assert.equal(includedIds.length, 2);
   assert.deepEqual(state.syncCalls, ['my-library']);
+  assert.ok('sync' in applied.summary);
   assert.equal(applied.summary.sync?.['my-library'].status, 'ready');
 
   // Step 3: Idempotent re-run without env secrets preserves existing server credentials & creates nothing new.
   const rerun = await reconcileMcpPortal(config, {
     apiToken: 'cf-token',
     env: {},
-    fetchImpl: mockFetch as typeof fetch,
+    fetchImpl,
   });
   assert.equal(JSON.stringify(rerun).includes('cfast_secret'), false);
   assert.equal(state.dnsRecords.length, 1);
@@ -296,7 +236,7 @@ test('reconcileMcpPortal provisions DNS, Service Tokens, MCP Server, Portal, Acc
     const changed = makeValidPortalConfig();
     changed.servers = [{ ...changed.servers[0], ...change }];
     await assert.rejects(
-      reconcileMcpPortal(changed, { apiToken: 'cf-token', env: {}, fetchImpl: mockFetch as typeof fetch }),
+      reconcileMcpPortal(changed, { apiToken: 'cf-token', env: {}, fetchImpl }),
       /cannot be changed by update/,
     );
   }
@@ -306,12 +246,7 @@ test('reconcileMcpPortal provisions DNS, Service Tokens, MCP Server, Portal, Acc
 
 test('reconcileMcpPortal hands each new Service Token secret to the caller before a later step fails', async () => {
   const serviceTokens: Array<Record<string, unknown>> = [];
-  const ok = (result: unknown) =>
-    new Response(JSON.stringify({ success: true, result }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
-  const mockFetch = async (url: string | URL, init?: RequestInit) => {
+  const fetchImpl: typeof fetch = async (url, init) => {
     const method = init?.method ?? 'GET';
     const parsed = new URL(String(url));
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -335,8 +270,8 @@ test('reconcileMcpPortal hands each new Service Token secret to the caller befor
     reconcileMcpPortal(makeValidPortalConfig(), {
       apiToken: 'cf-token',
       env: {},
-      fetchImpl: mockFetch as typeof fetch,
-      onServiceTokenCreated: (secret: { client_secret: string }) => {
+      fetchImpl,
+      onServiceTokenCreated: (secret) => {
         saved.push(secret.client_secret);
       },
     }),
