@@ -154,6 +154,51 @@ claude mcp add --transport http --scope user portal https://mcp.example.com/mcp 
    - **Remote MCP server URL**: `https://mcp.example.com/mcp`
 3. 表示された GitHub SSO 画面で本人アカウント（`OWNER_EMAIL`）にて認証します。
 
+### 3-5. 手元の HTML を登録する共通スキル
+
+Codex と Claude Code で [my-library スキル](../.agents/skills/my-library/SKILL.md) を使うと、手元の HTML をパスで指定できます。補助スクリプトが原本を読み、Portal の `my-library_publish_html` に全文を転送します。AI が本文を生成し直す必要はありません。成功時にスクリプトが返すのは資料 ID、新規作成の有無、本人用の閲覧 URL です。
+
+#### スキルを導入する
+
+1. [Portal の接続設定](#3-ai-クライアント別の接続設定) を済ませます。Node.js はこのリポジトリと同じバージョンを使います。`op inject --strict` に対応した 1Password CLI を用意し、両クライアントから `node` と `op` を実行できるようにします。
+2. リポジトリのルートで次のコマンドを実行します。既に同名のスキルがある場合は、内容を確認してから更新してください。
+
+   ```sh
+   mkdir -p ~/.agents/skills ~/.claude/skills ~/.config/my-library/skills
+   cp -R .agents/skills/my-library ~/.agents/skills/
+   ln -s ../../.agents/skills/my-library ~/.claude/skills/my-library
+   ```
+
+3. `~/.config/my-library/skills/codex.json` を作成し、自分の接続先と 1Password のフィールド参照を指定します。Portal は末尾が `/mcp` の URL、Viewer は末尾に `/` のないオリジンです。
+
+   ```json
+   {
+     "portalUrl": "https://mcp.example.com/mcp",
+     "viewerOrigin": "https://my-library-view.example.workers.dev",
+     "clientId": "op://Personal/mcp-portal-codex/client_id",
+     "clientSecret": "op://Personal/mcp-portal-codex/client_secret"
+   }
+   ```
+
+4. 同じディレクトリに `claude-code.json` を作成し、両方の参照を Claude Code 専用のものに変えます。設定ファイルにはトークンの実値や Origin 用の認証情報を書かず、権限を `0600` にします。スクリプトは指定したクライアントの設定だけを `op inject` で解決します。認証に失敗した場合は 1Password のロック、CLI 連携、参照先を確認してください。
+
+#### 登録を確認してから切り替える
+
+1. 両クライアントの新しいセッションで、それぞれ別のサンプルを「my-library スキルでこの HTML を My Library の『技術調査』に登録して」と依頼します。必要に応じて 1Password の認証を行います。返された URL を本人のブラウザーで開き、プロジェクトと内容を確認します。
+2. 両方で成功してから、以下の値を既存の配列に追加します。配列がなければ作成します。接続名が `portal` 以外の場合は読み替えます。
+
+   | ファイル | 追加先 | 追加する値 |
+   | --- | --- | --- |
+   | `~/.codex/config.toml` | `[mcp_servers.portal]` の `disabled_tools` | `"my-library_publish_html"` |
+   | `~/.claude/settings.json` | `permissions.deny` | `"mcp__portal__my-library_publish_html"` |
+
+3. それぞれ新しいセッションで「この HTML を My Library の『技術調査』に登録して」と頼みます。スキルが選ばれ、本文を表示せずに登録できることを確認します。検索・取得・更新・部分修正は引き続き直接使えます。Web 版 AI の新規登録も維持するため、Portal 側のツール設定は変更しません。
+4. 切り替えを戻す場合は追加した値だけを配列から外し、セッションを開き直します。
+
+#### 通信が切れたとき
+
+スクリプトは通信障害時に一度だけ同じ登録内容を再送します。登録後に応答だけを受け取れなかった場合は、同じ資料の URL が返ります。手動でやり直す場合も、元のコマンドの UUID、ファイル内容、メタデータを維持してください。新しい UUID で送ると別の資料が作成されます。
+
 ---
 
 ## 4. 新しい自作 MCP サーバーを追加する手順
