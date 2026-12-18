@@ -40,12 +40,6 @@ import {
   VIEWER_THEME_TOGGLE_SCRIPT,
 } from '../../generated/viewer-helpers.js';
 
-/** Browser chrome matches the selected display mode. */
-const VIEWER_THEME_COLOR_METAS = [
-  '<meta name="theme-color" content="#f1f5fb" media="(prefers-color-scheme: light)">',
-  '<meta name="theme-color" content="#111b2c" media="(prefers-color-scheme: dark)">',
-].join('\n');
-
 function adminHomeUrl(env: BaseWorkerEnv): string {
   return `${env.ADMIN_ORIGIN.replace(/\/+$/, '')}/`;
 }
@@ -75,16 +69,15 @@ function renderReadControl(options: {
   updatedAt: string;
   isRead: boolean;
 }): string {
-  const check = '<path d="m5 12.5 4.5 4.5L19 7.5"/>';
   if (options.isRead) {
-    return `<a class="read-ctl read-done" href="${escapeHtmlAttr(options.adminUrl)}" rel="noopener noreferrer" data-theme-link aria-label="既読・戻る">
-      <svg viewBox="0 0 24 24" role="img" aria-label="既読済み">${check}</svg>既読・戻る
+    return `<a class="read-done" href="${escapeHtmlAttr(options.adminUrl)}" rel="noopener noreferrer" data-theme-link aria-label="既読・戻る" title="既読済み・一覧へ戻る">
+      <svg viewBox="0 0 24 24" role="img" aria-label="既読済み"><circle cx="12" cy="12" r="9.5"/><path d="m8 12 2.75 2.75L16 9.5"/></svg>
     </a>`;
   }
   return `<form class="read-form" method="post" action="/d/${escapeHtmlAttr(encodeURIComponent(options.documentId))}/read">
     <input type="hidden" name="updated_at" value="${escapeHtmlAttr(options.updatedAt)}">
-    <button type="submit" class="read-ctl read-btn" title="既読にして一覧へ戻る">
-      <svg viewBox="0 0 24 24" aria-hidden="true">${check}</svg>既読にして戻る
+    <button type="submit" class="read-btn" aria-label="既読にして戻る" title="既読にして一覧へ戻る">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4.5 12.5 5 5L20 7" stroke-width="2.5"/></svg>
     </button>
   </form>`;
 }
@@ -116,12 +109,12 @@ function renderAskControl(options: {
   projectName: string;
   viewerUrl: string;
 }): string {
-  return `<button type="button" id="ask-ai" class="ask-btn" aria-haspopup="dialog" aria-label="この資料についてAIに質問する" title="この資料についてAIに質問する"
+  return `<button type="button" id="ask-ai" aria-haspopup="dialog" aria-label="この資料についてAIに質問する" title="この資料についてAIに質問する"
     data-id="${escapeHtmlAttr(options.documentId)}"
     data-title="${escapeHtmlAttr(options.title)}"
     data-project-name="${escapeHtmlAttr(options.projectName)}"
     data-viewer-url="${escapeHtmlAttr(options.viewerUrl)}">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5h14v10H10l-4.5 3.5v-3.5H5z"/><path d="M10 9.2a2 2 0 1 1 2.6 1.9c-.4.2-.6.5-.6.9v.4M12 14.2v.1"/></svg>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-8l-5 4v-4.2a3 3 0 0 1-2-2.8v-8a3 3 0 0 1 3-3Z"/><path d="M9.8 8.6a2.25 2.25 0 1 1 3.1 2.1c-.7.3-.9.6-.9 1.1m0 2.6v.1"/></svg>
   </button>`;
 }
 
@@ -138,6 +131,7 @@ function renderViewerShell(options: {
   const safeAdminHref = escapeHtmlAttr(options.adminUrl);
   const safeSrcdoc = escapeHtmlAttr(options.srcdocHtml);
   const { theme } = options;
+  const paper = theme === 'dark' ? '#141413' : '#faf9f5';
 
   return `<!doctype html>
 <html lang="ja">
@@ -147,20 +141,18 @@ function renderViewerShell(options: {
 <meta name="robots" content="noindex, nofollow, noarchive">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="${theme}">
-${forceColorScheme(VIEWER_THEME_COLOR_METAS, theme)}
+<meta name="theme-color" content="${paper}">
 <title>${safeTitle}｜My Library</title>
 ${APP_ICON_LINKS}
 <style>${forceColorScheme(`
   :root {
-    --paper: #fff;
-    --bar-line: #105fc91c;
-    --ctl-bg: #f1f5fb;
-    --home-bg: #edf3fc;
-    --ctl-hover: #e1eeff;
-    --ctl-ink: #526682;
-    --ctl-ink-hover: #152c49;
+    --ctl-bg: rgba(255, 255, 254, .86);
+    --ctl-solid: #fffffe;
+    --ctl-border: rgba(20, 20, 19, .14);
+    --ctl-ink: #4c4b45;
+    --ctl-shadow: 0 2px 8px rgba(20, 20, 19, .08);
     --focus: #105fc9;
-    --read-bg: #1465d7;
+    --read-ink: #1465d7;
     --done-ink: #0f766e;
     --done-bg: rgba(236, 253, 245, .9);
     --trash-ink: #b42318;
@@ -169,15 +161,13 @@ ${APP_ICON_LINKS}
   /* The selected mode also applies inside the frame when the document has a matching palette. */
   @media (prefers-color-scheme: dark) {
     :root {
-      --paper: #141413;
-      --bar-line: #85c0ff29;
-      --ctl-bg: #111b2c;
-      --home-bg: #283851;
-      --ctl-hover: #233e62;
-      --ctl-ink: #b7c8da;
-      --ctl-ink-hover: #eff6ff;
+      --ctl-bg: rgba(31, 31, 29, .86);
+      --ctl-solid: #1f1f1d;
+      --ctl-border: rgba(250, 249, 245, .18);
+      --ctl-ink: #d5d3ca;
+      --ctl-shadow: 0 2px 8px rgba(0, 0, 0, .28);
       --focus: #85c0ff;
-      --read-bg: #1763bd;
+      --read-ink: #88baff;
       --done-ink: #2dd4bf;
       --done-bg: rgba(19, 52, 50, .9);
       --trash-ink: #ffb4a9;
@@ -189,107 +179,103 @@ ${APP_ICON_LINKS}
     margin: 0;
     padding: 0;
     width: 100%;
-    background: var(--ctl-bg);
+    background: ${paper};
     overflow-x: hidden;
     font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", sans-serif;
   }
-  body {
-    display: flex;
-    flex-direction: column;
+  .viewer-frame {
+    display: block;
+    width: 100%;
     height: 100vh;
     height: 100dvh;
-  }
-  .viewer-frame {
-    width: 100%;
-    flex: 1;
-    min-height: 0;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
     border: 0;
     /* Browsers paint an opaque light canvas behind a document whose color scheme is light (the
        default), so a legacy document stays readable on the dark page without a white flash. */
-    background: var(--paper);
+    background: ${paper};
   }
-  .viewer-bar {
-    --inset: 4%;
-    --size: 2.375rem;
-    position: sticky;
-    top: 0;
+  @media (display-mode: standalone) {
+    /* WebKit samples a full-width fixed or sticky surface at the top to suppress its scroll edge blur. */
+    .viewer-frame { position: sticky; top: 0; }
+  }
+  .viewer-controls {
+    position: fixed;
+    z-index: 1;
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    left: max(12px, env(safe-area-inset-left, 0px));
+    right: max(12px, env(safe-area-inset-right, 0px));
     display: flex;
     align-items: center;
-    gap: .5rem;
-    padding: calc(.625rem + env(safe-area-inset-top, 0px)) max(var(--inset), env(safe-area-inset-right, 0px))
-      .625rem max(var(--inset), env(safe-area-inset-left, 0px));
-    background: var(--ctl-bg);
-    border-bottom: 1px solid var(--bar-line);
-    font-size: .8125rem;
-    font-weight: 600;
-    line-height: 1.4;
+    gap: 8px;
+    pointer-events: none;
   }
-  .viewer-bar :where(a, button, p) {
-    display: inline-flex;
+  .viewer-controls :where(a, button, p) {
+    pointer-events: auto;
+    display: flex;
     align-items: center;
     justify-content: center;
     flex: none;
-    gap: .4375rem;
-    min-width: var(--size);
-    height: var(--size);
+    width: 44px;
+    height: 44px;
     margin: 0;
     padding: 0;
-    border: 0;
-    border-radius: 1rem;
+    border: 1px solid var(--ctl-border);
+    border-radius: 50%;
     background: var(--ctl-bg);
     color: var(--ctl-ink);
-    font: inherit;
-    white-space: nowrap;
+    box-shadow: var(--ctl-shadow);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
     text-decoration: none;
-    transition: background .16s ease, color .16s ease;
+    transition: background .16s, border-color .16s, transform .14s;
   }
-  .viewer-bar :is(a, button) { cursor: pointer; }
-  .viewer-bar :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .viewer-controls :is(a, button) { cursor: pointer; }
+  .viewer-controls :is(a, button):hover { background: var(--ctl-solid); border-color: currentColor; }
+  @media (prefers-reduced-motion: no-preference) {
+    .viewer-controls :is(a, button):active { transform: scale(.94); }
+  }
+  .viewer-controls :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .theme-btn { margin-right: auto; }
-  .home-btn, .read-ctl, .trash-ctl { padding: 0 .9375rem; }
-  .home-btn { background: var(--home-bg); color: var(--ctl-ink-hover); }
-  .home-btn:hover, .theme-btn:hover, .enable-scripts:hover, .ask-btn:hover {
-    background: var(--ctl-hover);
-    color: var(--ctl-ink-hover);
-  }
-  .read-ctl, .trash-ctl { border-radius: 999px; }
-  .read-btn {
-    background: var(--read-bg);
-    color: white;
-    box-shadow: 0 1px 2px #18223320, inset 0 0 0 1px #0001;
-  }
-  .read-btn:hover, .read-done:hover { filter: brightness(1.1); }
+  .read-btn { color: var(--read-ink); }
   .read-btn:disabled { opacity: .6; cursor: default; }
   .read-done { color: var(--done-ink); background: var(--done-bg); }
-  .trash-ctl { color: var(--trash-ink); background: var(--trash-bg); }
-  .viewer-bar svg {
-    width: 1.125rem;
-    height: 1.125rem;
+  .trash-ctl {
+    width: auto;
+    padding: 0 12px;
+    gap: 4px;
+    border-radius: 999px;
+    color: var(--trash-ink);
+    background: var(--trash-bg);
+    font-size: .8125rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .viewer-controls svg {
+    width: 21px;
+    height: 21px;
     fill: none;
     stroke: currentColor;
     stroke-width: 1.9;
     stroke-linecap: round;
     stroke-linejoin: round;
   }
-  @media (max-width: 40rem) {
-    .viewer-bar { --inset: .625rem; --size: 2.625rem; gap: .1875rem; padding-bottom: .5rem; }
-    .home-btn, .read-ctl, .trash-ctl { padding-inline: .625rem; }
-  }
-  @media (max-width: 23rem) {
-    .viewer-bar { --inset: .375rem; --size: 2.5rem; gap: .125rem; font-size: .75rem; }
-    .home-btn, .read-ctl, .trash-ctl { padding-inline: .375rem; gap: .25rem; }
-    .viewer-bar svg { width: 1rem; height: 1rem; }
+  @media (prefers-reduced-transparency: reduce) {
+    .viewer-controls :where(a, button, p) {
+      background: var(--ctl-solid);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
   }
 `, theme)}</style>
 </head>
 <body>
-  <header class="viewer-bar">
+  <header class="viewer-controls">
     <a class="home-btn" href="${safeAdminHref}" rel="noopener noreferrer" data-theme-link aria-label="My Library 一覧へ戻る" title="My Library 一覧へ戻る">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>一覧
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-8 9 8M5.5 9v11h5v-6h3v6h5V9"/></svg>
     </a>
     <button type="button" id="theme-toggle" class="theme-btn" aria-label="表示モードを切り替える" title="表示モードを切り替える"></button>
     ${options.requireScriptConsent
-      ? `<button type="button" id="enable-scripts" class="enable-scripts" aria-label="この資料を信頼して操作を有効にする" title="この資料は通信・動的実行・埋め込みフレームなどに関わる処理を含むため、スクリプトを止めています。信頼できる場合のみ有効にしてください">
+      ? `<button type="button" id="enable-scripts" aria-label="この資料を信頼して操作を有効にする" title="この資料は通信・動的実行・埋め込みフレームなどに関わる処理を含むため、スクリプトを止めています。信頼できる場合のみ有効にしてください">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 5 13.5h6L10.5 21 19 10.5h-6L13 3z"/></svg>
     </button>`
       : ''}
@@ -340,7 +326,8 @@ function renderNotFoundPage(adminUrl: string, theme: ThemePreference): Response 
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow, noarchive">
 <meta name="color-scheme" content="light dark">
-${VIEWER_THEME_COLOR_METAS}
+<meta name="theme-color" content="#f1f5fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111b2c" media="(prefers-color-scheme: dark)">
 <title>資料が見つかりません｜My Library</title>
 ${APP_ICON_LINKS}
 <style>
