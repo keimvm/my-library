@@ -51,6 +51,18 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 
 > ハンドドリップの分量早見表を作って。1 杯あたり豆 15 g、お湯 240 ml で、杯数を切り替えられるようにして。外部ファイル不要の HTML 1 枚にまとめて、My Library の「おうちコーヒー」に登録し、閲覧 URL を教えて。
 
+**手元の HTML ファイルを登録する**
+
+Codex と Claude Code では、`my-library` スキルを使って手元の HTML を原本のまま送れます。次のコマンドで本体リポジトリの `main` から導入します。
+
+```bash
+npx skills@latest add keimvm/my-library --skill my-library -g
+```
+
+初回は [スキルの接続設定](docs/mcp-portal-operations.md#3-5-手元の-html-を登録する共通スキル) を済ませてから、新しいセッションで依頼します。
+
+> この HTML（report.html）を My Library の「技術調査」に登録して。
+
 **同じ資料を直す**
 
 > さっきの分量早見表に「4 杯」を追加して。新規登録せず、同じ URL の資料を更新して。
@@ -369,6 +381,7 @@ Worker は [db.ts](src/shared/db.ts) から資料を操作します。たとえ�
 | 既読・移動・ゴミ箱・R2 の回収 | [書き込み処理](src/shared/db.ts)、[管理 API と日次処理](src/workers/admin/index.ts) | [管理 API](test/unit/admin-api.test.ts)、[ゴミ箱](test/unit/db-trash.test.ts)、[削除と復元の競合](test/unit/trash-purge.test.ts) |
 | 管理画面・アップロード | [画面](web/index.html)、[操作](web/console.js)、[アセット生成](scripts/build-assets.mjs) | [一覧操作](test/e2e/console.spec.ts)、[読書リストと閲覧後の復帰](test/e2e/reading-list.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
 | 閲覧・資料の隔離 | [Viewer](src/workers/viewer/index.ts)、[本文の加工](src/shared/html.ts)、[CSP](src/shared/security.ts) | [閲覧](test/e2e/viewer.spec.ts)、[隔離](test/e2e/isolation.spec.ts) |
+| 手元の HTML の登録 | [共通スキル](.agents/skills/my-library/SKILL.md)、[原本と認証](.agents/skills/my-library/scripts/publish.mjs)、[Portal 通信](.agents/skills/my-library/scripts/portal.mjs) | [原本の転送、再送、応答の検証](test/unit/my-library-skill.test.ts) |
 | MCP | [HTTP と認証](src/workers/mcp/index.ts)、[ツール定義と入出力](src/workers/mcp/server.ts) | [ツールの仕様](test/unit/mcp.test.ts)、[登録から閲覧まで](test/e2e/mcp.spec.ts) |
 | 認証・構成 | [認証](src/shared/auth.ts)、[Worker 設定生成](scripts/configure-workers.mjs) | [アクセス制御](test/unit/auth-and-security.test.ts)、[設定生成](test/unit/configure-workers.test.ts) |
 
