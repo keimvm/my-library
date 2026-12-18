@@ -9,6 +9,36 @@ function background(locator: Locator) {
 }
 
 test.describe('Console and viewer appearance', () => {
+  test('the first control in an unstyled document stays clear of the home button', async ({ ownerPage: page }) => {
+    const doc = await writeDocument('publish_html', {
+      project: '閲覧操作',
+      title: `本文の先頭-${Date.now()}`,
+      html: `<button onclick="this.textContent='完了'">開始</button>`,
+    });
+    await page.goto(doc.url);
+    const frame = page.frameLocator('#document-sandbox');
+    await frame.getByRole('button', { name: '開始' }).click();
+    await expect(frame.getByRole('button', { name: '完了' })).toBeVisible();
+  });
+
+  test('a zoomed figure can be closed without activating the floating viewer controls', async ({ ownerPage: page }) => {
+    const doc = await writeDocument('publish_html', {
+      project: '閲覧操作',
+      title: `図の拡大-${Date.now()}`,
+      html: `<figure data-zoom>
+        <svg viewBox="0 0 200 80" aria-label="棒グラフ"><rect width="180" height="40"/></svg>
+      </figure>`,
+    });
+    await page.goto(doc.url);
+    const frame = page.frameLocator('#document-sandbox');
+    await frame.getByRole('button', { name: /画面いっぱいに表示/ }).click();
+    const dialog = frame.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: /閉じる/ }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(frame.getByRole('figure')).toBeInViewport();
+  });
+
   test('console and viewer load the current My Library icons without CSP errors', async ({ newOwnerContext }) => {
     const unique = Date.now().toString(36);
     const doc = await writeDocument('publish_html', {
@@ -147,7 +177,8 @@ html{background:var(--bg);color-scheme:light dark}body{margin:0;padding:80px 16p
 
     // Viewer: the shell turns dark and the document's own dark palette applies inside the frame.
     await page.goto(`${darkAware.url}?theme=dark`);
-    expect(await background(page.locator('body'))).toBe('rgb(17, 27, 44)');
+    expect(await background(page.locator('body'))).toBe('rgb(20, 20, 19)');
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#141413');
     const darkFrame = page.frameLocator('#document-sandbox');
     expect(await background(darkFrame.locator('body'))).toBe('rgb(20, 20, 19)');
     // Folded cards use the dark panel so the page's light text stays readable.
@@ -194,20 +225,21 @@ html{background:var(--bg);color-scheme:light dark}</style></head>
     await row.locator('a.row').click();
     await page.waitForURL(doc.url);
     await expect(toggle).toHaveAttribute('aria-label', /表示: ダーク/);
-    expect(await background(page.locator('body'))).toBe('rgb(17, 27, 44)');
+    expect(await background(page.locator('body'))).toBe('rgb(20, 20, 19)');
     const frame = page.frameLocator('#document-sandbox');
     expect(await background(frame.locator('html'))).toBe('rgb(20, 20, 19)');
     // Titles and prose that mention the media query are shown as written.
     await expect(page).toHaveTitle(`${doc.title}｜My Library`);
     await expect(frame.locator('code')).toHaveText('@media (prefers-color-scheme: dark)');
     await page.reload();
-    expect(await background(page.locator('body'))).toBe('rgb(17, 27, 44)');
+    expect(await background(page.locator('body'))).toBe('rgb(20, 20, 19)');
 
     // Back to light from the viewer on a dark device; the console follows when returning home.
     await page.emulateMedia({ colorScheme: 'dark' });
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-label', /表示: ライト/);
-    expect(await background(page.locator('body'))).toBe('rgb(241, 245, 251)');
+    expect(await background(page.locator('body'))).toBe('rgb(250, 249, 245)');
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#faf9f5');
     expect(await background(frame.locator('html'))).toBe('rgb(250, 249, 245)');
     await page.locator('.home-btn').click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);

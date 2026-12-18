@@ -5,6 +5,7 @@
  *
  * Modifications for My Library (2026):
  * - Dark overlay when the page itself uses a dark color scheme.
+ * - Place the title and close button below the figure, clear of the viewer controls.
  */
 // 大きな図を、クリックでブラウザの窓いっぱいに広げる。
 // 表・列・線の多い全体図は、本文の幅では文字が小さすぎる。本文の幅を超えて広げると
@@ -31,13 +32,15 @@
 [data-zoom]{cursor:zoom-in}
 .mbz-over{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;
   background:#f6f8fc;color:#1f2433}
-.mbz-bar{flex:none;display:flex;align-items:center;gap:12px;padding:10px 16px;
-  padding-top:max(10px,env(safe-area-inset-top));border-bottom:1px solid #dde3ef;background:#fff;
+.mbz-bar{flex:none;display:flex;align-items:center;gap:12px;
+  padding:8px max(16px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
+  border-top:1px solid #dde3ef;background:#fff;
   font:600 14px/1.4 -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif}
 .mbz-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mbz-close{flex:none;border:0;border-radius:999px;padding:7px 16px;background:#1f2433;color:#fff;
+.mbz-close{flex:none;min-height:44px;border:0;border-radius:999px;padding:7px 16px;background:#1f2433;color:#fff;
   font:600 13px/1 -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif;cursor:pointer}
-.mbz-body{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding:16px;overscroll-behavior:contain}
+.mbz-body{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding:16px;overscroll-behavior:contain;
+  padding-top:calc(64px + env(safe-area-inset-top))}
 .mbz-over.mbz-dark{background:#11181d;color:#e6edf2}
 .mbz-dark .mbz-bar{border-bottom-color:#2f3a42;background:#182127}
 .mbz-dark .mbz-close{background:#e6edf2;color:#11181d}
@@ -102,7 +105,7 @@ html.mbz-open,html.mbz-open body{overflow:hidden}`;
     const min = parseFloat(fig.getAttribute('data-zoom-min'));
     if (min > 0) copy.style.minWidth = `${min}px`;
     body.appendChild(copy);
-    over.append(bar, body);
+    over.append(body, bar);
 
     // iframe の中なら、開いている間だけ iframe を親の窓いっぱいへ広げる
     let frame = null;

@@ -542,6 +542,9 @@ export function prepareDocumentForViewer(
   if (!/<meta\b[^<>]*name\s*=\s*["']viewport["']/i.test(html)) {
     metaTags.push('<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">');
   }
+  if (!/<style\b/i.test(html)) {
+    metaTags.push('<style>:where(body){padding-top:56px}</style>');
+  }
 
   const headBlock = metaTags.join('\n');
   const hasDocumentShell =

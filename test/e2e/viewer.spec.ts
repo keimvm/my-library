@@ -65,14 +65,15 @@ test.describe('Viewer navigation, reading and home screen', () => {
     await expect(page.getByRole('button', { name: 'この資料を信頼して操作を有効にする' })).toHaveCount(0);
   });
 
-  test('read button sits at the top right and only accepts same-origin posts', async ({ ownerPage: page, context }) => {
+  test('top controls float over an interactive full-screen article and reading requires a same-origin post', async ({ ownerPage: page, context }) => {
     const unique = Date.now().toString(36);
     const title = `既読ボタン検証-${unique}`;
     const doc = await writeDocument('publish_html', {
       project: `既読検証-${unique}`,
       title,
       html: `<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>${title}</title></head>`
-        + `<body><h1>${title}</h1><div style="height:2400px">長い本文</div><p id="last">最後の段落</p></body></html>`,
+        + `<body><input type="checkbox" aria-label="本文の操作" style="position:fixed;top:18px;left:50%;width:24px;height:24px;margin:0;transform:translateX(-50%)">`
+        + `<h1>${title}</h1><div style="height:2400px">長い本文</div><p id="last">最後の段落</p></body></html>`,
     });
     const documentId = doc.document_id;
     const readUrl = doc.url.replace(/\/d\/([^/]+)$/, '/d/$1/read');
@@ -82,22 +83,23 @@ test.describe('Viewer navigation, reading and home screen', () => {
     // A document without scripts gets no "enable scripts" control.
     await expect(page.getByRole('button', { name: 'この資料を信頼して操作を有効にする' })).toHaveCount(0);
 
-    // The read button sits at the top-right edge, aligned vertically with the home button, visible without scrolling.
     const home = page.getByRole('link', { name: 'My Library 一覧へ戻る' });
     const readButton = page.getByRole('button', { name: '既読にして戻る' });
-    await expect(home).toHaveText('一覧', { useInnerText: true });
     await expect(home).toHaveAttribute('href', `${ADMIN_ORIGIN}/#from=${documentId}`);
-    await expect(readButton).toHaveText('既読にして戻る', { useInnerText: true });
     await expect(readButton).toBeInViewport();
-    const viewportWidth = page.viewportSize()!.width;
+    const viewport = page.viewportSize()!;
     const homeBox = await home.boundingBox();
     const readBox = await readButton.boundingBox();
-    const article = await page.locator('#document-sandbox').boundingBox();
-    expect(article!.y).toBeGreaterThanOrEqual(readBox!.y + readBox!.height);
-    expect(article!.y + article!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+    expect(await page.locator('#document-sandbox').boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
+    expect(homeBox!.y).toBeLessThanOrEqual(16);
+    expect(homeBox!.x).toBeLessThanOrEqual(16);
     expect(Math.abs(readBox!.y + readBox!.height / 2 - (homeBox!.y + homeBox!.height / 2))).toBeLessThanOrEqual(1);
-    expect(Math.abs(viewportWidth - (readBox!.x + readBox!.width) - homeBox!.x)).toBeLessThanOrEqual(1);
-    expect(readBox!.x).toBeGreaterThan(viewportWidth / 2);
+    expect(Math.abs(viewport.width - (readBox!.x + readBox!.width) - homeBox!.x)).toBeLessThanOrEqual(1);
+    expect(readBox!.x).toBeGreaterThan(viewport.width / 2);
+
+    const checkboxBetweenControls = page.frameLocator('#document-sandbox').getByRole('checkbox', { name: '本文の操作' });
+    await checkboxBetweenControls.click();
+    await expect(checkboxBetweenControls).toBeChecked();
 
     // Cross-site and origin-less posts cannot change read state.
     const foreign = await context.request.post(readUrl, {
@@ -111,9 +113,15 @@ test.describe('Viewer navigation, reading and home screen', () => {
     await readButton.click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);
     await expect(documentRow(page, documentId).locator('.dot.read').first()).toBeVisible();
+
+    await page.goto(doc.url);
+    const done = page.getByRole('link', { name: '既読・戻る' });
+    await expect(done).toHaveText('', { useInnerText: true });
+    await expect(done).toHaveAttribute('href', `${ADMIN_ORIGIN}/#from=${documentId}`);
+    await expect(done.getByRole('img', { name: '既読済み' })).toBeVisible();
   });
 
-  test('viewer toolbar fits both labels and all controls at 320px and returns the read document ID', async ({ ownerPage: page }) => {
+  test('five round icon controls fit at 320px and return the read document ID', async ({ ownerPage: page }) => {
     await page.setViewportSize({ width: 320, height: 568 });
     const doc = await writeDocument('publish_html', {
       project: '閲覧操作',
@@ -123,8 +131,6 @@ test.describe('Viewer navigation, reading and home screen', () => {
     await page.goto(`${doc.url}?theme=dark`);
     const home = page.getByRole('link', { name: 'My Library 一覧へ戻る' });
     const read = page.getByRole('button', { name: '既読にして戻る' });
-    await expect(home).toHaveText('一覧', { useInnerText: true });
-    await expect(read).toHaveText('既読にして戻る', { useInnerText: true });
     const controls = [
       home,
       page.getByRole('button', { name: /表示: ダーク/ }),
@@ -135,9 +141,14 @@ test.describe('Viewer navigation, reading and home screen', () => {
     let right = 0;
     for (const control of controls) {
       await expect(control).toBeInViewport({ ratio: 1 });
+      await expect(control).toHaveText('', { useInnerText: true });
+      await expect(control.locator('svg')).toBeVisible();
+      await expect(control).toHaveCSS('border-radius', '50%');
       expect(await control.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
       const box = await control.boundingBox();
-      expect(box!.x).toBeGreaterThanOrEqual(right);
+      expect(box!.width).toBeGreaterThanOrEqual(44);
+      expect(box!.height).toBe(box!.width);
+      expect(box!.x).toBeGreaterThan(right);
       right = box!.x + box!.width;
     }
 
