@@ -160,16 +160,28 @@ Codex と Claude Code で [my-library スキル](../.agents/skills/my-library/SK
 
 #### スキルを導入する
 
-1. [Portal の接続設定](#3-ai-クライアント別の接続設定) を済ませます。Node.js はこのリポジトリと同じバージョンを使います。`op inject --strict` に対応した 1Password CLI を用意し、両クライアントから `node` と `op` を実行できるようにします。
-2. リポジトリのルートで次のコマンドを実行します。既に同名のスキルがある場合は、内容を確認してから更新してください。
+[Portal の接続設定](#3-ai-クライアント別の接続設定) を済ませ、次のツールを用意します。両クライアントから `node` と `op` を実行できるようにしてください。
 
-   ```sh
-   mkdir -p ~/.agents/skills ~/.claude/skills ~/.config/my-library/skills
-   cp -R .agents/skills/my-library ~/.agents/skills/
-   ln -s ../../.agents/skills/my-library ~/.claude/skills/my-library
-   ```
+- Node.js（[Skills CLI](https://github.com/vercel-labs/skills) と本体の両方に対応する 22.20 以降の 22 系、または 24.11 以上）と npm
+- `op inject --strict` に対応した 1Password CLI
 
-3. `~/.config/my-library/skills/codex.json` を作成し、自分の接続先と 1Password のフィールド参照を指定します。Portal は末尾が `/mcp` の URL、Viewer は末尾に `/` のないオリジンです。
+本体リポジトリの `main` から `my-library` だけをユーザー単位で導入します。手動コピーから移行する場合も同じコマンドを使います。既存の同名スキルは上書きされるため、独自の変更があれば先に退避してください。
+
+```sh
+npx skills@latest add keimvm/my-library --skill my-library -g -a codex claude-code --symlink
+```
+
+Codex は `~/.agents/skills/my-library/` を使い、Claude Code は同じ場所をシンボリックリンクで参照します。`main` への反映前に試す場合は、リポジトリのルートで上の `keimvm/my-library` を `.` に置き換えて実行します。
+
+#### スキルの接続設定（初回のみ）
+
+手動コピー時の接続設定はそのまま使えます。初めて設定する場合は、次のコマンドで保存先を作ります。
+
+```sh
+mkdir -p ~/.config/my-library/skills
+```
+
+1. `~/.config/my-library/skills/codex.json` に自分の接続先と 1Password のフィールド参照を指定します。Portal は末尾が `/mcp` の URL、Viewer は末尾に `/` のないオリジンです。
 
    ```json
    {
@@ -180,7 +192,7 @@ Codex と Claude Code で [my-library スキル](../.agents/skills/my-library/SK
    }
    ```
 
-4. 同じディレクトリに `claude-code.json` を作成し、両方の参照を Claude Code 専用のものに変えます。設定ファイルにはトークンの実値や Origin 用の認証情報を書かず、権限を `0600` にします。スクリプトは指定したクライアントの設定だけを `op inject` で解決します。認証に失敗した場合は 1Password のロック、CLI 連携、参照先を確認してください。
+2. 同じディレクトリに `claude-code.json` を作成し、両方の参照を Claude Code 専用のものに変えます。設定ファイルにはトークンの実値や Origin 用の認証情報を書かず、権限を `0600` にします。スクリプトは指定したクライアントの設定だけを `op inject` で解決します。認証に失敗した場合は 1Password のロック、CLI 連携、参照先を確認してください。
 
 #### 登録を確認してから切り替える
 
@@ -194,6 +206,14 @@ Codex と Claude Code で [my-library スキル](../.agents/skills/my-library/SK
 
 3. それぞれ新しいセッションで「この HTML を My Library の『技術調査』に登録して」と頼みます。スキルが選ばれ、本文を表示せずに登録できることを確認します。検索・取得・更新・部分修正は引き続き直接使えます。Web 版 AI の新規登録も維持するため、Portal 側のツール設定は変更しません。
 4. 切り替えを戻す場合は追加した値だけを配列から外し、セッションを開き直します。
+
+#### スキルを更新する
+
+GitHub から導入した `my-library` だけを更新するには、次のコマンドを実行して新しいセッションを開きます。手元の `.` から試した場合は、`main` への反映後に一度、上の `keimvm/my-library` を指定した導入コマンドを実行してください。
+
+```sh
+npx skills@latest update my-library -g
+```
 
 #### 通信が切れたとき
 

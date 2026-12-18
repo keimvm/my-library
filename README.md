@@ -53,7 +53,13 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 
 **手元の HTML ファイルを登録する**
 
-Codex と Claude Code に [共通の my-library スキルを導入](docs/mcp-portal-operations.md#3-5-手元の-html-を登録する共通スキル) すると、AI が本文を書き直さずに原本を送れます。
+Codex と Claude Code では、`my-library` スキルを使って手元の HTML を原本のまま送れます。次のコマンドで本体リポジトリの `main` から導入します。
+
+```bash
+npx skills@latest add keimvm/my-library --skill my-library -g
+```
+
+初回は [スキルの接続設定](docs/mcp-portal-operations.md#3-5-手元の-html-を登録する共通スキル) を済ませてから、新しいセッションで依頼します。
 
 > この HTML（report.html）を My Library の「技術調査」に登録して。
 
