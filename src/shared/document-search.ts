@@ -48,7 +48,7 @@ export async function backfillSearchIndex(db: D1Database, bucket?: R2Bucket): Pr
     `SELECT id, version, r2_key, title, summary,
             CASE WHEN search_indexed_key = r2_key THEN search_text END AS normalized_source
      FROM documents INDEXED BY idx_documents_search_rebuild
-     WHERE deleted_at IS NULL AND (search_indexed_key IS NOT r2_key OR search_meta = '')
+     WHERE deleted_at IS NULL AND format = 'html' AND (search_indexed_key IS NOT r2_key OR search_meta = '')
      ORDER BY search_retries, id LIMIT 4`,
   ).all<{
     id: string; version: number; r2_key: string; title: string; summary: string; normalized_source: string | null;

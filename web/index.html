@@ -5,7 +5,8 @@
   Licensed under the Apache License, Version 2.0.
 
   Modifications for My Library (2026):
-  - Supply the upload limit and trash retention period from the shared document settings.
+  - Added PDF uploads and replacements, file-specific limits, row labels and download actions.
+  - Supply the upload limits and trash retention period from the shared document settings.
   - Added a timeline / project view switch, compact project links on rows, and date sections
     based on the individual documents in the timeline.
   - Added reading list cards, an always-visible search field, collapsible details, swipe actions,
@@ -32,7 +33,7 @@
   - Dropped web/page-list.js (its date helpers moved into /console.js) and styles for elements this
     console never renders.
 -->
-<html lang="ja" data-upload-limit-mb="{{UPLOAD_LIMIT_MB}}" data-trash-retention-days="{{TRASH_RETENTION_DAYS}}">
+<html lang="ja" data-upload-limit-mb="{{UPLOAD_LIMIT_MB}}" data-pdf-limit-mb="{{PDF_LIMIT_MB}}" data-trash-retention-days="{{TRASH_RETENTION_DAYS}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -196,6 +197,10 @@ mark { color: inherit; background: #ffda6466; border-radius: 2px; }
   color: var(--sub); font-size: 12.5px;
 }
 .row-foot time { white-space: nowrap; }
+.format-badge {
+  padding: 1px 5px; border-radius: 5px; background: var(--soft); color: var(--sub);
+  font-size: 11px; font-weight: 700; letter-spacing: .04em;
+}
 .proj-badge { min-height: 26px; max-width: 100%; }
 .proj-badge svg, .tname-btn svg { width: 16px; height: 16px; }
 .row-actions { display: flex; }
@@ -286,7 +291,7 @@ dialog::backdrop { background: #0a112455; backdrop-filter: blur(2px); }
 /* Upload modal: quiet neutral surfaces, one accent color, generous spacing. */
 .upload-modal { width: min(30rem, 100%); padding: 1.6rem 1.6rem 1.35rem; }
 .upload-modal h2 { margin: 0; font-size: 1.1rem; font-weight: 700; letter-spacing: .01em; }
-.upload-modal > p { margin: .4rem 0 1.25rem; font-size: .82rem; line-height: 1.6; color: var(--sub); }
+.upload-modal > p { overflow-wrap: anywhere; margin: .4rem 0 1.25rem; font-size: .82rem; line-height: 1.6; color: var(--sub); }
 .upload-modal .field { margin-top: 1rem; }
 .upload-modal [hidden] { display: none; }
 .upload-modal .field > label {
@@ -489,7 +494,7 @@ dialog::backdrop { background: #0a112455; backdrop-filter: blur(2px); }
     <button id="search-toggle" type="button" aria-label="資料を検索" aria-controls="q" aria-expanded="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m20 20-4.5-4.5"/></svg>
     </button>
-    <input id="q" type="search" aria-label="タイトル・概要・タグ・本文・プロジェクトで検索" aria-keyshortcuts="/" placeholder="すべての資料を検索" autocomplete="off">
+    <input id="q" type="search" aria-label="タイトル・概要・タグ・HTML本文・プロジェクトで検索" aria-keyshortcuts="/" placeholder="すべての資料を検索" autocomplete="off">
     <button id="search-clear" type="button" aria-label="検索語を消す">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
     </button>
@@ -497,7 +502,7 @@ dialog::backdrop { background: #0a112455; backdrop-filter: blur(2px); }
   </div>
   <div class="topbar-actions">
     <button class="icon-btn" id="theme-toggle" type="button" aria-label="表示モードを切り替える"></button>
-    <button id="upload-open" type="button" aria-label="HTMLをアップロード" title="HTMLファイルをアップロード">
+    <button id="upload-open" type="button" aria-label="HTMLまたはPDFをアップロード" title="HTMLまたはPDFをアップロード">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       <span>資料を追加</span>
     </button>
@@ -545,8 +550,8 @@ dialog::backdrop { background: #0a112455; backdrop-filter: blur(2px); }
   <div role="menu" aria-label="資料の操作">
     <button class="menu-item" id="menu-read-toggle" type="button" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4.5 12 5 5 10-11"/></svg><span></span></button>
     <button class="menu-item" id="menu-move" type="button" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2z"/></svg>プロジェクトを移動…</button>
-    <button class="menu-item" id="menu-replace" type="button" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 0 1 13-4l3 3m0-5v5h-5M20 14a8 8 0 0 1-13 4l-3-3m0 5v-5h5"/></svg>HTMLを差し替え…</button>
-    <a class="menu-item" id="menu-download" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>HTMLをダウンロード</a>
+    <button class="menu-item" id="menu-replace" type="button" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 0 1 13-4l3 3m0-5v5h-5M20 14a8 8 0 0 1-13 4l-3-3m0 5v-5h5"/></svg><span>HTMLを差し替え…</span></button>
+    <a class="menu-item" id="menu-download" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span>HTMLをダウンロード</span></a>
     <button class="menu-item" id="menu-copy-url" type="button" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 15l6-6M10 7l3-3a5 5 0 0 1 7 7l-3 3M14 17l-3 3a5 5 0 0 1-7-7l3-3"/></svg>閲覧URLをコピー</button>
     <button class="menu-item" id="menu-ask-ai" type="button" role="menuitem" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v13H9l-5 4zM8 9h8m-8 4h5"/></svg>AIに質問する…</button>
     <button class="menu-item danger" id="menu-delete" type="button" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>ゴミ箱に移動</button>
@@ -556,14 +561,14 @@ dialog::backdrop { background: #0a112455; backdrop-filter: blur(2px); }
 </dialog>
 
 <div id="drop-overlay" aria-hidden="true" hidden>
-  <div class="drop-overlay-card">HTMLファイルをドロップしてアップロード</div>
+  <div class="drop-overlay-card">HTMLまたはPDFをドロップして追加</div>
 </div>
 
 <dialog class="modal-backdrop" aria-labelledby="upload-modal-title" id="upload-modal-backdrop">
   <div class="modal upload-modal">
-    <h2 id="upload-modal-title">HTMLファイルをアップロード</h2>
+    <h2 id="upload-modal-title">資料を追加</h2>
     <p id="upload-modal-desc"></p>
-    <input id="upload-file-input" class="sr-only" type="file" accept=".html,.htm,text/html" tabindex="-1">
+    <input id="upload-file-input" class="sr-only" type="file" accept=".html,.htm,text/html,.pdf,application/pdf" tabindex="-1">
     <label for="upload-file-input" class="dropzone" id="upload-dropzone" tabindex="0" role="button">
       <span class="dropzone-icon" aria-hidden="true">
         <svg class="icon-upload" viewBox="0 0 24 24"><path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>
@@ -572,7 +577,7 @@ dialog::backdrop { background: #0a112455; backdrop-filter: blur(2px); }
       <span class="dropzone-text">
         <span class="dropzone-file" id="upload-file-meta" hidden></span>
         <span class="dropzone-title" id="upload-dropzone-title">ファイルを選択</span>
-        <span class="dropzone-sub">またはドロップ ・ HTML（{{UPLOAD_LIMIT_MB}}MB まで）</span>
+        <span class="dropzone-sub">またはここにドロップ</span>
       </span>
     </label>
     <div class="field" id="upload-project-fields">
@@ -584,7 +589,7 @@ dialog::backdrop { background: #0a112455; backdrop-filter: blur(2px); }
     </div>
     <div class="field">
       <label for="upload-title-input" id="upload-title-label">タイトル</label>
-      <input id="upload-title-input" type="text" placeholder="HTMLの &lt;title&gt; から自動入力" autocomplete="off">
+      <input id="upload-title-input" type="text" placeholder="HTMLのタイトルかファイル名を自動入力" autocomplete="off">
     </div>
     <details class="upload-optional" id="upload-optional-fields">
       <summary>概要・タグを追加</summary>

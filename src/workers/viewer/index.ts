@@ -32,6 +32,7 @@ import {
   type ThemePreference,
 } from '../../shared/theme.js';
 import type { BaseWorkerEnv } from '../../shared/worker-env.js';
+import type { DocumentRow } from '../../shared/types.js';
 import {
   APP_ICON_LINKS,
   VIEWER_ASK_AI_SCRIPT,
@@ -51,15 +52,15 @@ function serveViewerIcon(pathname: string): Response | null {
   return new Response(base64ToBytes(asset.base64), { status: 200, headers });
 }
 
-function documentDownloadHeaders(documentId: string, title: string): Headers {
-  const stem = title.replace(/\.html?$/i, '').replace(/[<>:"/\\|?*\p{Cc}\p{Cs}\p{Bidi_Control}]/gu, '_');
+function originalHeaders({ id, title, format }: DocumentRow, download: boolean): Headers {
+  const stem = title.replace(format === 'pdf' ? /\.pdf$/i : /\.html?$/i, '').replace(/[<>:"/\\|?*\p{Cc}\p{Cs}\p{Bidi_Control}]/gu, '_');
   // Leave room for the extension within a 255-byte UTF-8 filename.
   const name = [...stem].slice(0, 60).join('').replace(/^[.\s]+|[.\s]+$/g, '');
-  const filename = encodeURIComponent(`${name || documentId}.html`)
+  const filename = encodeURIComponent(`${name || id}.${format}`)
     .replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
   return baseSecurityHeaders(NON_DOCUMENT_CSP, {
-    'Content-Type': 'application/octet-stream',
-    'Content-Disposition': `attachment; filename="${documentId}.html"; filename*=UTF-8''${filename}`,
+    'Content-Type': format === 'pdf' ? 'application/pdf' : 'application/octet-stream',
+    'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${id}.${format}"; filename*=UTF-8''${filename}`,
   });
 }
 
@@ -400,10 +401,8 @@ async function handleMarkRead(
 }
 
 /**
- * Serves the document shell, HTML download, and read form for an
- * already authenticated owner; returns null for any other route. `shellOrigin` is the origin
- * serving the shell: the viewer origin, or the console origin for the iOS home screen app, which
- * opens other origins outside the app (the document stays in the same sandboxed iframe there).
+ * Serves sandboxed HTML, inline PDFs, original downloads and the read form for an authenticated
+ * owner. The HTML shell can run on the viewer or admin origin. Returns null for other routes.
  */
 export async function handleDocumentRequest(
   request: Request,
@@ -431,7 +430,8 @@ export async function handleDocumentRequest(
   const isDownload = action === 'download';
   const rowOptions = { includeTrashed: !isDownload };
 
-  const viewerHeaders = () => {
+  const viewerHeaders = (row: DocumentRow) => {
+    if (isDownload || row.format === 'pdf') return originalHeaders(row, isDownload);
     const headers = baseSecurityHeaders(buildViewerDocumentCsp(env.ADMIN_ORIGIN), {
       'X-DNS-Prefetch-Control': 'off',
       'Content-Type': 'text/html; charset=utf-8',
@@ -442,19 +442,19 @@ export async function handleDocumentRequest(
 
   // HEAD only confirms the object exists, so it never reads or renders the document body.
   if (request.method === 'HEAD') {
-    const loaded = await loadDocumentObject(env.DB, documentId, rowOptions, (key) => env.DOCUMENTS_BUCKET.head(key));
+    const loaded = await loadDocumentObject(env.DB, documentId, rowOptions, (row) => env.DOCUMENTS_BUCKET.head(row.r2_key));
     if (!loaded?.object) return renderNotFoundPage(homeUrl, theme);
     return new Response(null, {
       status: 200,
-      headers: isDownload ? documentDownloadHeaders(loaded.row.id, loaded.row.title) : viewerHeaders(),
+      headers: viewerHeaders(loaded.row),
     });
   }
 
-  const loaded = await loadDocumentObject(env.DB, documentId, rowOptions, (key) => env.DOCUMENTS_BUCKET.get(key));
+  const loaded = await loadDocumentObject(env.DB, documentId, rowOptions, (row) => env.DOCUMENTS_BUCKET.get(row.r2_key));
   if (!loaded?.object) return renderNotFoundPage(homeUrl, theme);
   const { row: doc, object } = loaded;
-  if (isDownload) {
-    return new Response(object.body, { headers: documentDownloadHeaders(doc.id, doc.title) });
+  if (isDownload || doc.format === 'pdf') {
+    return new Response(object.body, { headers: viewerHeaders(doc) });
   }
 
   // Scripts run automatically unless the document needs consent (network, WebRTC, eval, nested
@@ -491,7 +491,7 @@ export async function handleDocumentRequest(
       }),
   });
 
-  return new Response(shellHtml, { status: 200, headers: viewerHeaders() });
+  return new Response(shellHtml, { status: 200, headers: viewerHeaders(doc) });
 }
 
 export default {

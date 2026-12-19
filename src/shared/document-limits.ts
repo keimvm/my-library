@@ -1,6 +1,7 @@
 export const MAX_HTML_BYTES = 10 * 1024 * 1024; // 10 MiB (storage ceiling)
 export const DEFAULT_MCP_MAX_HTML_BYTES = 5 * 1024 * 1024; // 5 MiB (MCP default ceiling)
 export const MAX_ADMIN_HTML_BYTES = DEFAULT_MCP_MAX_HTML_BYTES; // 5 MiB (Admin upload ceiling)
+export const MAX_ADMIN_PDF_BYTES = 50 * 1024 * 1024;
 // JSON.stringify doubles quotes, backslashes and line breaks. Reserve a separate envelope
 // for metadata and JSON-RPC without increasing the decoded HTML limit.
 export const MAX_JSON_UPLOAD_BYTES = DEFAULT_MCP_MAX_HTML_BYTES + 1024 * 1024;

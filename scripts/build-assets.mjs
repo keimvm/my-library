@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
-import { MAX_ADMIN_HTML_BYTES, TRASH_RETENTION_DAYS } from '../src/shared/document-limits.ts';
+import { MAX_ADMIN_HTML_BYTES, MAX_ADMIN_PDF_BYTES, TRASH_RETENTION_DAYS } from '../src/shared/document-limits.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GENERATED_DIR = path.join(ROOT, 'src', 'generated');
@@ -116,6 +116,7 @@ function main() {
     content: applyTheme(readFileSync(web('index.html'), 'utf8'))
       .replace('<!-- APP_ICON_LINKS -->', iconLinks)
       .replaceAll('{{UPLOAD_LIMIT_MB}}', String(MAX_ADMIN_HTML_BYTES / (1024 * 1024)))
+      .replaceAll('{{PDF_LIMIT_MB}}', String(MAX_ADMIN_PDF_BYTES / (1024 * 1024)))
       .replaceAll('{{TRASH_RETENTION_DAYS}}', String(TRASH_RETENTION_DAYS)),
   };
 

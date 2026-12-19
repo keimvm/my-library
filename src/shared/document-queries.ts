@@ -2,11 +2,11 @@ import { assertValidDocumentId, HttpError, normalizeProjectName, normalizeTags }
 import { TRASH_RETENTION_MS } from './document-limits.js';
 import { backfillSearchIndex } from './document-search.js';
 import { buildSearchSnippet, searchKey, tokenizeSearchQuery } from './html.js';
-import type { DocumentContentResult, DocumentRow, DocumentSummary, ProjectSummary } from './types.js';
+import type { DocumentContentResult, DocumentFormat, DocumentRow, DocumentSummary, ProjectSummary } from './types.js';
 
 // Keep storage details out of list queries. Keyword searches add only a window of search_text.
 type SummaryRow = Omit<DocumentRow, 'r2_key' | 'content_sha256' | 'read_state_at'>;
-const SUMMARY_COLUMNS = `d.id, d.project_id, d.title, d.summary, d.tags_json, d.source,
+const SUMMARY_COLUMNS = `d.id, d.format, d.project_id, d.title, d.summary, d.tags_json, d.source,
   d.size_bytes, d.version, d.is_favorite, d.read_version_at, d.created_at, d.updated_at,
   d.deleted_at, d.trash_generation, p.name AS project_name`;
 
@@ -55,6 +55,7 @@ export function toDocumentSummary(
     : undefined;
   return {
     id: row.id,
+    format: row.format,
     projectId: row.project_id,
     projectName: row.project_name,
     title: row.title,
@@ -107,16 +108,16 @@ export async function loadDocumentObject<T>(
   db: D1Database,
   documentId: string,
   options: { includeTrashed?: boolean },
-  read: (r2Key: string) => Promise<T | null>,
+  read: (row: DocumentRow) => Promise<T | null>,
 ): Promise<{ row: DocumentRow; object: T | null } | null> {
   const row = await getDocumentRowById(db, documentId, options);
   if (!row) return null;
-  const object = await read(row.r2_key);
+  const object = await read(row);
   if (object) return { row, object };
   const latest = await getDocumentRowById(db, documentId, options);
   if (!latest) return null;
   if (latest.r2_key === row.r2_key) return { row: latest, object: null };
-  return { row: latest, object: await read(latest.r2_key) };
+  return { row: latest, object: await read(latest) };
 }
 
 export async function getDocumentWithContent(
@@ -126,7 +127,10 @@ export async function getDocumentWithContent(
   documentId: string,
 ): Promise<DocumentContentResult> {
   const validId = assertValidDocumentId(documentId);
-  const loaded = await loadDocumentObject(db, validId, {}, (key) => bucket.get(key));
+  const loaded = await loadDocumentObject(db, validId, {}, (row) => {
+    if (row.format !== 'html') throw new HttpError(400, 'HTML資料のみ取得できます');
+    return bucket.get(row.r2_key);
+  });
   if (!loaded) {
     throw new HttpError(404, '指定された資料が見つかりません');
   }
@@ -177,6 +181,7 @@ async function listProjects(db: D1Database): Promise<ProjectSummary[]> {
 const SNIPPET_SOURCE_CONTEXT = 130;
 
 interface ListDocumentsOptions {
+  format?: DocumentFormat;
   bucket?: R2Bucket;
   query?: string;
   projectId?: string;
@@ -208,6 +213,11 @@ export async function listDocuments(
   const tokens = [...new Set(tokenizeSearchQuery(options.query ?? ''))];
   const whereClauses: string[] = ['d.deleted_at IS NULL'];
   const params: unknown[] = [];
+
+  if (options.format) {
+    whereClauses.push('d.format = ?');
+    params.push(options.format);
+  }
 
   if (options.projectId) {
     whereClauses.push('d.project_id = ?');

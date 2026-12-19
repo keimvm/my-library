@@ -16,6 +16,7 @@ import {
 } from '../../shared/db.js';
 import { MAX_ADMIN_HTML_BYTES, MAX_ADMIN_JSON_BODY_BYTES } from '../../shared/document-limits.js';
 import { base64ToBytes, sha256Hex } from '../../shared/html.js';
+import { readPdfUpload } from '../../shared/pdf.js';
 import {
   ADMIN_CSP,
   baseSecurityHeaders,
@@ -27,6 +28,7 @@ import {
 } from '../../shared/security.js';
 import type {
   CreateDocumentPayload,
+  DocumentContent,
   DocumentStatePatch,
   MoveDocumentPayload,
   UpdateDocumentPayload,
@@ -139,21 +141,32 @@ function parseMovePayload(body: Record<string, unknown>): MoveDocumentPayload {
   };
 }
 
-function parseCreateDocumentPayload(body: Record<string, unknown>): CreateDocumentPayload {
+interface Upload {
+  metadata: Record<string, unknown>;
+  content: DocumentContent;
+}
+
+async function readUpload(request: Request, isPdf: boolean): Promise<Upload> {
+  if (isPdf) return readPdfUpload(request);
+  const metadata = await readJsonObject(request, MAX_ADMIN_JSON_BODY_BYTES);
+  return { metadata, content: { html: requiredString(metadata, 'html', 'HTML本文') } };
+}
+
+function parseCreateDocumentPayload({ metadata: body, content }: Upload): CreateDocumentPayload {
   return {
     title: requiredString(body, 'title', 'タイトル'),
     project: requiredString(body, 'project', 'プロジェクト名'),
-    html: requiredString(body, 'html', 'HTML本文'),
+    ...content,
     summary: optionalString(body, 'summary', '概要'),
     tags: optionalTags(body),
     source: 'console',
   };
 }
 
-function parseReplaceContentPayload(body: Record<string, unknown>): UpdateDocumentPayload {
+function parseReplaceContentPayload({ metadata: body, content }: Upload): UpdateDocumentPayload {
   return {
-    html: requiredString(body, 'html', 'HTML本文'),
-    expectedVersion: optionalExpectedVersion(body),
+    ...content,
+    expectedVersion: 'pdf' in content ? parseExpectedVersion(body.expectedVersion) : optionalExpectedVersion(body),
     title: optionalString(body, 'title', 'タイトル'),
     project: optionalString(body, 'project', 'プロジェクト名'),
     summary: optionalString(body, 'summary', '概要'),
@@ -169,13 +182,16 @@ async function handleOwnerApiRoute(request: Request, env: BaseWorkerEnv, url: UR
     return jsonResponse({ error: auth.error }, auth.status);
   }
 
-  const csrfCheck = verifyOwnerApiRequest(request, env.ADMIN_ORIGIN);
+  const { pathname } = url;
+  const { method } = request;
+  const match = pathname.match(DOCUMENT_ROUTE);
+  const action = match?.[2]?.toLowerCase();
+  const create = pathname === '/api/owner/documents' && method === 'POST';
+  const replace = action === 'content' && method === 'PUT';
+  const csrfCheck = verifyOwnerApiRequest(request, env.ADMIN_ORIGIN, create || replace);
   if (!csrfCheck.ok) {
     return jsonResponse({ error: csrfCheck.error }, csrfCheck.status);
   }
-
-  const { pathname } = url;
-  const { method } = request;
 
   if (pathname === '/api/owner/documents' && method === 'GET') {
     const query = url.searchParams.get('q') ?? '';
@@ -197,11 +213,11 @@ async function handleOwnerApiRoute(request: Request, env: BaseWorkerEnv, url: UR
     return jsonResponse({ documents, projects, trash, query, generatedAt: new Date().toISOString() });
   }
 
-  if (pathname === '/api/owner/documents' && method === 'POST') {
-    const body = await readJsonObject(request, MAX_ADMIN_JSON_BODY_BYTES);
-    const payload = parseCreateDocumentPayload(body);
+  if (create) {
+    const upload = await readUpload(request, csrfCheck.isPdf);
+    const payload = parseCreateDocumentPayload(upload);
     // The upload modal resends the same key when it retries, so a lost response can't register twice.
-    const idempotencyKey = optionalString(body, 'idempotencyKey', 'idempotencyKey ');
+    const idempotencyKey = optionalString(upload.metadata, 'idempotencyKey', 'idempotencyKey ');
     const { created, ...document } = await createDocument(
       env.DB,
       env.DOCUMENTS_BUCKET,
@@ -213,15 +229,13 @@ async function handleOwnerApiRoute(request: Request, env: BaseWorkerEnv, url: UR
     return jsonResponse({ document }, created ? 201 : 200);
   }
 
-  const match = pathname.match(DOCUMENT_ROUTE);
   if (!match) {
     return jsonResponse({ error: 'Not found' }, 404);
   }
   const documentId = match[1];
-  const action = match[2]?.toLowerCase();
 
-  if (action === 'content' && method === 'PUT') {
-    const payload = parseReplaceContentPayload(await readJsonObject(request, MAX_ADMIN_JSON_BODY_BYTES));
+  if (replace) {
+    const payload = parseReplaceContentPayload(await readUpload(request, csrfCheck.isPdf));
     const updated = await updateDocument(env.DB, env.DOCUMENTS_BUCKET, env.VIEWER_ORIGIN, documentId, payload, {
       maxHtmlBytes: MAX_ADMIN_HTML_BYTES,
     });
@@ -300,8 +314,6 @@ export default {
         return finish(jsonResponse({ error: auth.error }, auth.status));
       }
 
-      // The iOS home screen app opens other origins outside the app, so it opens documents here
-      // (same viewer shell and sandbox as the viewer origin) instead of on the viewer origin.
       const documentResponse = await handleDocumentRequest(request, env, url, env.ADMIN_ORIGIN);
       if (documentResponse) return finish(documentResponse);
 

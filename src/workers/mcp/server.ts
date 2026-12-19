@@ -299,6 +299,7 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
         const effectiveLimit = limit ?? 10;
         const { documents } = await listDocuments(env.DB, env.VIEWER_ORIGIN, {
           query,
+          format: 'html',
           includeProjects: false,
           bucket: env.DOCUMENTS_BUCKET,
           ...(project ? { projectName: project } : {}),

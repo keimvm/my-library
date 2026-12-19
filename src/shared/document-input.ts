@@ -143,6 +143,7 @@ export function validateHtmlPayload(
   if (typeof html !== 'string' || !html.trim()) {
     throw new HttpError(400, 'HTML本文が空です');
   }
+  if (html.startsWith('%PDF-')) throw new HttpError(400, 'PDFは管理画面からPDFファイルとして登録してください');
   assertNoNullByte(html, 'HTML本文');
   if (!/<[a-z!][^>]*>/i.test(html)) {
     throw new HttpError(400, '有効なHTMLタグを含むHTML文字列を指定してください');

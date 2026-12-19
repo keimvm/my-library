@@ -5,7 +5,8 @@
  *
  * Modifications for My Library (2026):
  * - Return to the same reading list and row after viewing a document in this tab.
- * - Use the same upload limit and trash retention period as the Workers.
+ * - Upload and replace PDFs as binary files, label PDF rows, and restrict AI questions to HTML.
+ * - Use the same upload limits and trash retention period as the Workers.
  * - Render the home timeline in batches by document update date, with links to projects
  *   and a separate project view ordered by name.
  * - Added expandable reading list rows, highlighted search results and a keyboard-accessible
@@ -113,7 +114,7 @@
   const menuDismiss = $('menu-dismiss');
   const toastEl = $('toast');
 
-  const { uploadLimitMb, trashRetentionDays } = document.documentElement.dataset;
+  const { uploadLimitMb, pdfLimitMb, trashRetentionDays } = document.documentElement.dataset;
   const OWNER_HEADER = { 'x-my-library-client': 'console' };
   const PROJECT_PREVIEW = 5;
   const TIMELINE_BATCH = 50;
@@ -143,7 +144,7 @@
   };
 
   const EMPTY_MESSAGES = {
-    all: '資料はまだ登録されていません。AIクライアント（MCP）または右上の「＋」からHTML資料を登録してください。',
+    all: '資料はまだ登録されていません。右上の「＋」からHTMLまたはPDFを追加できます。',
     unread: '未読の資料はありません',
     favorite: 'お気に入りの資料はありません',
     trash: `ゴミ箱は空です。削除した資料はここに${trashRetentionDays}日間保管され、その後自動で完全に削除されます。`,
@@ -739,9 +740,10 @@
     main.className = 'row-main';
     const anchor = document.createElement('a');
     anchor.className = `row${doc.isUnread ? ' is-unread' : ''}`;
-    anchor.href = isStandaloneApp ? `/d/${encodeURIComponent(doc.id)}` : doc.viewerUrl;
+    // Opening a PDF outside the app's scope gives iOS a Done button to return to this list.
+    anchor.href = isStandaloneApp && doc.format === 'html' ? `/d/${encodeURIComponent(doc.id)}` : doc.viewerUrl;
     anchor.rel = 'noopener noreferrer';
-    anchor.dataset.themeLink = '';
+    if (doc.format === 'html') anchor.dataset.themeLink = '';
     anchor.draggable = false;
     const title = document.createElement('div');
     title.className = 't';
@@ -750,6 +752,12 @@
 
     const foot = document.createElement('div');
     foot.className = 'row-foot';
+    if (doc.format === 'pdf') {
+      const format = document.createElement('span');
+      format.className = 'format-badge';
+      format.textContent = 'PDF';
+      foot.append(format);
+    }
     if (options.showProjectBadge) foot.append(createProjectButton(doc, doc.id));
     const time = document.createElement('time');
     if (trashed) {
@@ -1085,7 +1093,7 @@
     menuDoc = null;
   }
 
-  const LIVE_MENU_ITEMS = ['menu-read-toggle', 'menu-move', 'menu-replace', 'menu-download', 'menu-copy-url', 'menu-ask-ai', 'menu-delete'];
+  const LIVE_MENU_ITEMS = ['menu-read-toggle', 'menu-move', 'menu-replace', 'menu-download', 'menu-copy-url', 'menu-delete'];
   const TRASH_MENU_ITEMS = ['menu-restore', 'menu-purge'];
 
   function openRowMenu(doc, anchorBtn) {
@@ -1093,6 +1101,10 @@
     const trashed = Boolean(doc.deletedAt);
     for (const id of LIVE_MENU_ITEMS) $(id).hidden = trashed;
     for (const id of TRASH_MENU_ITEMS) $(id).hidden = !trashed;
+    $('menu-ask-ai').hidden = trashed || doc.format === 'pdf';
+    const label = doc.format.toUpperCase();
+    $('menu-replace').querySelector('span').textContent = `${label}を差し替え…`;
+    $('menu-download').querySelector('span').textContent = `${label}をダウンロード`;
     $('menu-title').textContent = doc.title;
     $('menu-read-toggle').querySelector('span').textContent = doc.isUnread ? '既読にする' : '未読に戻す';
     $('menu-download').href = `/d/${encodeURIComponent(doc.id)}/download`;
@@ -1173,14 +1185,18 @@
     }
   }
 
-  // ── Upload / Replace HTML file modal ──
-  const MAX_UPLOAD_HTML_BYTES = Number(uploadLimitMb) * 1024 * 1024;
+  const UPLOAD_FORMATS = {
+    html: { accept: '.html,.htm,text/html', limit: uploadLimitMb * 1024 * 1024, label: `${uploadLimitMb}MB` },
+    pdf: { accept: '.pdf,application/pdf', limit: pdfLimitMb * 1024 * 1024, label: `${pdfLimitMb} MiB` },
+  };
+  const PDF_PREFIX = new TextEncoder().encode('%PDF-');
   const uploadBackdrop = $('upload-modal-backdrop');
   const uploadModalTitle = $('upload-modal-title');
   const uploadModalDesc = $('upload-modal-desc');
   const uploadFileInput = $('upload-file-input');
   const uploadDropzone = $('upload-dropzone');
   const uploadDropzoneTitle = $('upload-dropzone-title');
+  const uploadHint = uploadDropzone.querySelector('.dropzone-sub');
   const uploadFileMeta = $('upload-file-meta');
   const uploadProjectFields = $('upload-project-fields');
   const uploadProjectSelectWrap = $('upload-project-select-wrap');
@@ -1200,7 +1216,7 @@
 
   let uploadMode = 'create'; // 'create' | 'replace'
   let uploadTargetDoc = null;
-  let uploadHtmlText = '';
+  let uploadContent = null;
   let uploadAutoTitle = '';
   let uploadSubmitting = false;
   let uploadFileSeq = 0;
@@ -1240,7 +1256,7 @@
   }
 
   function updateUploadSubmitState() {
-    if (uploadSubmitting || !uploadHtmlText) {
+    if (uploadSubmitting || !uploadContent) {
       uploadSubmit.disabled = true;
       return;
     }
@@ -1264,7 +1280,7 @@
   function resetUploadFileSelection() {
     // Invalidates any file read still in progress, so it can't fill a reset or reopened modal.
     uploadFileSeq += 1;
-    uploadHtmlText = '';
+    uploadContent = null;
     resetUploadIdempotencyKey();
     uploadFileInput.value = '';
     uploadDropzone.classList.remove('has-file', 'is-dragover');
@@ -1279,47 +1295,59 @@
     updateUploadSubmitState();
   }
 
-  async function handleSelectedHtmlFile(file) {
+  async function handleSelectedFile(file) {
     if (uploadSubmitting || !file) return;
     const seq = ++uploadFileSeq;
     uploadError.textContent = '';
-    // Drop the previous file until this one is read, so submitting meanwhile can't send the old HTML.
-    uploadHtmlText = '';
+    uploadContent = null;
     resetUploadIdempotencyKey();
     updateUploadSubmitState();
-    const tooLarge = `HTMLファイルのサイズ上限（${uploadLimitMb}MB）を超えています`;
     if (file.size === 0) return rejectSelectedFile('選択されたファイルが空です');
-    if (file.size > MAX_UPLOAD_HTML_BYTES) return rejectSelectedFile(tooLarge);
+    const format = /\.pdf$/i.test(file.name) || file.type === 'application/pdf' ? 'pdf' : 'html';
+    if (uploadTargetDoc && uploadTargetDoc.format !== format) {
+      return rejectSelectedFile(`差し替えには${uploadTargetDoc.format.toUpperCase()}ファイルを選択してください`);
+    }
+    const { limit, label } = UPLOAD_FORMATS[format];
+    if (file.size > limit) {
+      return rejectSelectedFile(`${format.toUpperCase()}ファイルのサイズ上限（${label}）を超えています`);
+    }
     let bytes;
     try {
-      bytes = await file.arrayBuffer();
+      const source = format === 'pdf' ? file.slice(0, PDF_PREFIX.length) : file;
+      bytes = new Uint8Array(await source.arrayBuffer());
     } catch {
       if (seq === uploadFileSeq) rejectSelectedFile('ファイルの読み込みに失敗しました');
       return;
     }
     if (seq !== uploadFileSeq) return;
-    let text;
-    try {
-      // file.text() would silently replace invalid bytes, saving a garbled document.
-      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    } catch {
-      return rejectSelectedFile('UTF-8 で保存された HTML ファイルを選択してください（Shift_JIS などには対応していません）');
+    const hasPdfPrefix = PDF_PREFIX.every((byte, index) => bytes[index] === byte);
+    if (format === 'pdf') {
+      if (!hasPdfPrefix) return rejectSelectedFile('有効なPDFファイルを選択してください');
+      uploadContent = { format, file };
+    } else {
+      if (hasPdfPrefix) return rejectSelectedFile('PDFファイルには拡張子 .pdf を付けてください');
+      let html;
+      try {
+        // file.text() would silently replace invalid bytes, saving a garbled document.
+        html = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch {
+        return rejectSelectedFile('UTF-8 で保存された HTML ファイルを選択してください（Shift_JIS などには対応していません）');
+      }
+      if (!/<[a-z!][^>]*>/i.test(html)) return rejectSelectedFile('有効なHTMLタグを含むHTMLファイルを選択してください');
+      uploadContent = { format, html };
     }
-    if (!/<[a-z!][^>]*>/i.test(text)) return rejectSelectedFile('有効なHTMLタグを含むHTMLファイルを選択してください');
-    const byteLength = new TextEncoder().encode(text).byteLength;
-    if (byteLength > MAX_UPLOAD_HTML_BYTES) return rejectSelectedFile(tooLarge);
-    uploadHtmlText = text;
     uploadDropzone.classList.add('has-file');
-    uploadDropzoneTitle.textContent = `${formatFileSize(byteLength)} ・ クリックまたはドロップで変更`;
+    uploadDropzoneTitle.textContent = `${format.toUpperCase()} ・ ${formatFileSize(file.size)} ・ クリックまたはドロップで変更`;
     uploadFileMeta.textContent = file.name;
     uploadFileMeta.hidden = false;
 
     if (uploadMode === 'create') {
       const currentTitle = uploadTitleInput.value.trim();
       if (!currentTitle || currentTitle === uploadAutoTitle) {
-        const extracted = extractHtmlTitle(text) || file.name.replace(/\.html?$/i, '');
-        uploadAutoTitle = extracted;
-        uploadTitleInput.value = extracted;
+        uploadAutoTitle = format === 'pdf'
+          ? file.name.replace(/\.pdf$/i, '')
+          : extractHtmlTitle(uploadContent.html) || file.name.replace(/\.html?$/i, '');
+        uploadTitleInput.value = uploadAutoTitle;
       }
     }
     updateUploadSubmitState();
@@ -1331,8 +1359,10 @@
     uploadTargetDoc = null;
     uploadAutoTitle = '';
     resetUploadFileSelection();
-    uploadModalTitle.textContent = 'HTMLファイルをアップロード';
-    uploadModalDesc.textContent = '自己完結型の HTML ファイルを新しい資料として登録します。';
+    uploadModalTitle.textContent = '資料を追加';
+    uploadModalDesc.textContent = '単一のHTMLファイルまたはPDFを登録できます。';
+    uploadFileInput.accept = Object.values(UPLOAD_FORMATS).map((item) => item.accept).join(',');
+    uploadHint.textContent = `またはドロップ ・ HTML ${UPLOAD_FORMATS.html.label} / PDF ${UPLOAD_FORMATS.pdf.label} まで`;
     uploadProjectFields.hidden = false;
     uploadOptionalFields.hidden = false;
     uploadOptionalFields.open = false;
@@ -1359,7 +1389,7 @@
     uploadProjectNew.value = '';
     syncUploadProjectInput();
     uploadTitleLabel.textContent = 'タイトル';
-    uploadTitleInput.placeholder = 'HTMLの <title> から自動入力';
+    uploadTitleInput.placeholder = 'HTMLのタイトルかファイル名を自動入力';
     uploadTitleInput.value = '';
     uploadSummaryInput.value = '';
     uploadTagsInput.value = '';
@@ -1367,7 +1397,7 @@
     setUploadSubmitting(false);
     uploadBackdrop.showModal();
     if (initialFile) {
-      handleSelectedHtmlFile(initialFile);
+      handleSelectedFile(initialFile);
     } else {
       uploadDropzone.focus();
     }
@@ -1379,8 +1409,12 @@
     uploadTargetDoc = doc;
     uploadAutoTitle = '';
     resetUploadFileSelection();
-    uploadModalTitle.textContent = 'HTMLファイルを差し替え';
-    uploadModalDesc.textContent = `「${doc.title}」（v${doc.version}）の本文を新しいHTMLファイルで置き換えます。閲覧URL・お気に入りは維持され、未読に戻ります。`;
+    const label = doc.format.toUpperCase();
+    const { accept, label: limitLabel } = UPLOAD_FORMATS[doc.format];
+    uploadFileInput.accept = accept;
+    uploadHint.textContent = `またはドロップ ・ ${label} ${limitLabel} まで`;
+    uploadModalTitle.textContent = `${label}ファイルを差し替え`;
+    uploadModalDesc.textContent = `「${doc.title}」（v${doc.version}）を新しい${label}ファイルに差し替えます。閲覧URL・お気に入りは維持され、未読に戻ります。`;
     uploadProjectFields.hidden = true;
     uploadOptionalFields.hidden = true;
     uploadTitleLabel.textContent = 'タイトル';
@@ -1409,7 +1443,7 @@
   });
   uploadFileInput.addEventListener('change', () => {
     const file = uploadFileInput.files?.[0];
-    if (file) handleSelectedHtmlFile(file);
+    if (file) handleSelectedFile(file);
   });
   uploadDropzone.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') {
@@ -1429,7 +1463,7 @@
     event.stopPropagation();
     uploadDropzone.classList.remove('is-dragover');
     const file = event.dataTransfer?.files?.[0];
-    if (file) handleSelectedHtmlFile(file);
+    if (file) handleSelectedFile(file);
   });
   for (const input of uploadMetadataInputs) {
     input.addEventListener('input', resetUploadIdempotencyKey);
@@ -1443,8 +1477,19 @@
   uploadProjectNew.addEventListener('input', updateUploadSubmitState);
   uploadTitleInput.addEventListener('input', updateUploadSubmitState);
 
+  function uploadRequest(content, metadata) {
+    if (content.format === 'html') return { body: JSON.stringify({ ...metadata, html: content.html }) };
+    return {
+      headers: {
+        'content-type': 'application/pdf',
+        'x-my-library-metadata': encodeURIComponent(JSON.stringify({ ...metadata, sizeBytes: content.file.size })),
+      },
+      body: content.file,
+    };
+  }
+
   uploadSubmit.addEventListener('click', async () => {
-    if (uploadSubmitting || !uploadHtmlText) return;
+    if (uploadSubmitting || !uploadContent) return;
     uploadError.textContent = '';
     setUploadSubmitting(true);
     try {
@@ -1461,11 +1506,10 @@
         uploadIdempotencyKey ??= `console:${crypto.randomUUID()}`;
         const { document: created } = await api('/api/owner/documents', {
           method: 'POST',
-          body: JSON.stringify({
+          ...uploadRequest(uploadContent, {
             idempotencyKey: uploadIdempotencyKey,
             title,
             project,
-            html: uploadHtmlText,
             ...(summary ? { summary } : {}),
             ...(tags.length > 0 ? { tags } : {}),
           }),
@@ -1475,18 +1519,17 @@
         showToast(`「${created.title}」を登録しました`);
       } else if (uploadTargetDoc) {
         const nextTitle = uploadTitleInput.value.trim();
-        const body = {
-          html: uploadHtmlText,
+        const metadata = {
           expectedVersion: uploadTargetDoc.version,
           ...(nextTitle && nextTitle !== uploadTargetDoc.title ? { title: nextTitle } : {}),
         };
         const { document: updated } = await api(`/api/owner/documents/${encodeURIComponent(uploadTargetDoc.id)}/content`, {
           method: 'PUT',
-          body: JSON.stringify(body),
+          ...uploadRequest(uploadContent, metadata),
         });
         closeUploadModal();
         await loadDocuments();
-        showToast(`「${updated.title}」のHTMLを差し替えました（v${updated.version}）`);
+        showToast(`「${updated.title}」の${updated.format.toUpperCase()}を差し替えました（v${updated.version}）`);
       }
     } catch (error) {
       uploadError.textContent = error instanceof Error ? error.message : 'アップロードに失敗しました';
@@ -1494,7 +1537,6 @@
     }
   });
 
-  // Allow dropping a .html file directly onto the dashboard to start uploading.
   let windowDragDepth = 0;
   const hasDraggedFiles = (event) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
   const anyModalOpen = () => Boolean(document.querySelector('dialog[open]'));

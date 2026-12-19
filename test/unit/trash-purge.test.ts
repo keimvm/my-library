@@ -57,7 +57,7 @@ async function checkSchedule(initial: (number | null)[], steps: Step[], staleQue
         const row = db.doc(id);
         assert.ok(row);
         const html = r2.objects.get(String(row.r2_key));
-        assert.ok(html);
+        assert.ok(typeof html === 'string' && html);
         before.push({ row, html });
         if (staleQueue) {
           db.sql.prepare('INSERT INTO r2_cleanup_queue (r2_key, created_at) VALUES (?, ?)')

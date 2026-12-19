@@ -21,8 +21,10 @@ import {
 } from './document-queries.js';
 import { searchChunkStatements, searchParts } from './document-search.js';
 import { buildSearchMeta, generateRandomId, searchKey, sha256Hex } from './html.js';
+import { validatePdf } from './pdf.js';
 import type {
   CreateDocumentPayload,
+  DocumentContent,
   DocumentRow,
   DocumentStatePatch,
   DocumentSummary,
@@ -88,16 +90,25 @@ function buildTagInsertStatements(
   );
 }
 
-/** Writes an HTML version under its own immutable key. */
-async function putDocumentHtml(
+function prepareContent(payload: Partial<DocumentContent>, maxHtmlBytes?: number) {
+  if (payload.pdf !== undefined) {
+    validatePdf(payload.pdf);
+    return { format: 'pdf' as const, body: payload.pdf, sizeBytes: payload.pdf.byteLength };
+  }
+  const { html, sizeBytes } = validateHtmlPayload(payload.html, maxHtmlBytes);
+  return { format: 'html' as const, body: html, sizeBytes };
+}
+
+async function putDocumentContent(
   bucket: R2Bucket,
-  r2Key: string,
-  html: string,
+  content: ReturnType<typeof prepareContent>,
   meta: { documentId: string; version: number; sha256: string },
-): Promise<void> {
-  await bucket.put(r2Key, html, {
+): Promise<string> {
+  const r2Key = `docs/${meta.documentId}/v${meta.version}-${generateRandomId(8)}.${content.format}`;
+  await bucket.put(r2Key, content.body, {
+    sha256: meta.sha256,
     httpMetadata: {
-      contentType: 'text/html; charset=utf-8',
+      contentType: content.format === 'pdf' ? 'application/pdf' : 'text/html; charset=utf-8',
       cacheControl: 'no-store',
     },
     customMetadata: {
@@ -106,10 +117,7 @@ async function putDocumentHtml(
       sha256: meta.sha256,
     },
   });
-}
-
-function newR2Key(documentId: string, version: number): string {
-  return `docs/${documentId}/v${version}-${generateRandomId(8)}.html`;
+  return r2Key;
 }
 
 /** Deletes an R2 object whose row no longer references it; on failure it stays in r2_cleanup_queue. */
@@ -265,7 +273,8 @@ export async function createDocument(
   idempotencyKey?: string | null,
   options: WriteDocumentOptions = {},
 ): Promise<CreateDocumentResult> {
-  const { html, sizeBytes } = validateHtmlPayload(payload.html, options.maxHtmlBytes);
+  const content = prepareContent(payload, options.maxHtmlBytes);
+  const { format, sizeBytes } = content;
   const projectName = requireProjectName(payload.project ?? '');
   const title = requireTitle(payload.title);
   const summary = normalizeSummary(payload.summary);
@@ -274,10 +283,9 @@ export async function createDocument(
   const source = normalizeSource(payload.source);
   const cleanIdempotencyKey = normalizeIdempotencyKey(idempotencyKey);
 
-  const contentSha256 = await sha256Hex(html);
-  const requestHash = await sha256Hex(
-    JSON.stringify({ projectName, title, contentSha256, summary, tags, source }),
-  );
+  const contentSha256 = await sha256Hex(content.body);
+  const htmlRequestFields = { projectName, title, contentSha256, summary, tags, source };
+  const requestHash = await sha256Hex(JSON.stringify(format === 'html' ? htmlRequestFields : { ...htmlRequestFields, format }));
 
   if (cleanIdempotencyKey) {
     const replay = await findIdempotentReplay(db, viewerOrigin, cleanIdempotencyKey, requestHash);
@@ -287,13 +295,9 @@ export async function createDocument(
   const nowIso = new Date().toISOString();
   const project = await ensureProjectByName(db, projectName, nowIso);
   const documentId = generateRandomId(16);
-  const r2Key = newR2Key(documentId, 1);
-  const parts = searchParts(html);
+  const parts = content.format === 'html' ? searchParts(content.body) : [''];
+  const r2Key = await putDocumentContent(bucket, content, { documentId, version: 1, sha256: contentSha256 });
 
-  // 1. Write HTML object to R2 first under an immutable key.
-  await putDocumentHtml(bucket, r2Key, html, { documentId, version: 1, sha256: contentSha256 });
-
-  // 2. Atomically insert D1 metadata (+ optional idempotency & tags records).
   try {
     const statements: D1PreparedStatement[] = [];
     if (cleanIdempotencyKey) {
@@ -313,8 +317,8 @@ export async function createDocument(
           `INSERT INTO documents (
             id, project_id, title, summary, tags_json, source, search_text, search_meta, search_indexed_key, r2_key, content_sha256,
             size_bytes, version, is_favorite, read_version_at, read_state_at,
-            created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, NULL, NULL, ?, ?)`,
+            created_at, updated_at, format
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, NULL, NULL, ?, ?, ?)`,
         )
         .bind(
           documentId,
@@ -331,6 +335,7 @@ export async function createDocument(
           sizeBytes,
           nowIso,
           nowIso,
+          format,
         ),
       ...searchChunkStatements(db, documentId, r2Key, parts, false),
       ...buildTagInsertStatements(db, documentId, tags),
@@ -359,6 +364,7 @@ export async function createDocument(
   // Return the state committed by this registration even if another request has since changed it.
   return {
     id: documentId,
+    format,
     title,
     projectId: project.id,
     projectName: project.name,
@@ -406,24 +412,28 @@ export async function updateDocument(
     );
   }
 
-  const hasHtml = payload.html !== undefined;
+  const content = payload.html !== undefined || payload.pdf !== undefined
+    ? prepareContent(payload, options.maxHtmlBytes)
+    : null;
+  if ((content?.format ?? 'html') !== existing.format) {
+    throw new HttpError(400, '同じ形式のファイルでのみ差し替えできます');
+  }
   const hasTitle = payload.title !== undefined;
   const hasProject = payload.project !== undefined;
   const hasSummary = payload.summary !== undefined;
   const hasTags = payload.tags !== undefined;
 
-  if (!hasHtml && !hasTitle && !hasProject && !hasSummary && !hasTags) {
+  if (!content && !hasTitle && !hasProject && !hasSummary && !hasTags) {
     throw new HttpError(400, '更新する項目（html / title / project / summary / tags）を1つ以上指定してください');
   }
 
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(Math.max(Date.now(), Date.parse(existing.updated_at) + 1)).toISOString();
 
   // Only change project_id when explicitly requested, so a concurrent move in the console is kept.
   const requestedProject = hasProject
     ? await ensureProjectByName(db, requireProjectName(payload.project ?? ''), nowIso)
     : null;
 
-  // Omitting `title` keeps the existing title, even when `html` changes.
   const nextTitle = hasTitle ? requireTitle(payload.title) : existing.title;
   const nextSummary = hasSummary ? normalizeSummary(payload.summary) : rowSummary(existing);
   const nextTags = hasTags ? normalizeTags(payload.tags) : parseTagsJson(existing.tags_json);
@@ -431,14 +441,13 @@ export async function updateDocument(
   const nextSearchMeta = buildSearchMeta(nextTitle, nextSummary);
   const nextVersion = existing.version + 1;
 
-  if (hasHtml) {
-    const { html, sizeBytes } = validateHtmlPayload(payload.html, options.maxHtmlBytes);
-    const contentSha256 = await sha256Hex(html);
-    const parts = searchParts(html);
-    const nextR2Key = newR2Key(validId, nextVersion);
+  if (content) {
+    const { sizeBytes } = content;
+    const parts = content.format === 'html' ? searchParts(content.body) : [''];
+    const contentSha256 = await sha256Hex(content.body);
 
     // 1. Write new version under a distinct R2 key so the old version stays intact on failure.
-    await putDocumentHtml(bucket, nextR2Key, html, { documentId: validId, version: nextVersion, sha256: contentSha256 });
+    const nextR2Key = await putDocumentContent(bucket, content, { documentId: validId, version: nextVersion, sha256: contentSha256 });
 
     // 2. Atomically switch D1 pointer to newR2Key and schedule oldR2Key for cleanup.
     //    User state columns (is_favorite, read_version_at, source) are preserved.
@@ -563,6 +572,7 @@ export async function updateDocument(
   const current = await getDocumentRowById(db, validId);
   return {
     id: validId,
+    format: existing.format,
     title: nextTitle,
     projectId: current?.project_id ?? requestedProject?.id ?? existing.project_id,
     projectName: current?.project_name ?? requestedProject?.name ?? existing.project_name,
@@ -596,6 +606,7 @@ export async function editDocument(
   if (!existing) {
     throw new HttpError(404, '編集対象の資料が見つかりません');
   }
+  if (existing.format !== 'html') throw new HttpError(400, 'HTML資料のみ編集できます');
   if (existing.version !== changes.expectedVersion) {
     throw new HttpError(
       409,

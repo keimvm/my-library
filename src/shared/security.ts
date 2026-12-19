@@ -219,7 +219,8 @@ export async function readBodyWithLimit(
 export function verifyOwnerApiRequest(
   request: Request,
   expectedAdminOrigin: string,
-): { ok: true } | { ok: false; status: 403; error: string } {
+  allowPdf = false,
+): { ok: true; isPdf: boolean } | { ok: false; status: 403; error: string } {
   const expected = normalizeOrigin(expectedAdminOrigin);
 
   // Require a non-simple custom header on all owner API calls (blocks <form>, <img>, no-cors fetch).
@@ -240,14 +241,14 @@ export function verifyOwnerApiRequest(
     return { ok: false, status: 403, error: 'Cross-site fetch rejected' };
   }
 
-  // Mutating requests must send JSON content type.
   const method = request.method.toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') {
-    const contentType = request.headers.get('content-type')?.toLowerCase() ?? '';
-    if (!contentType.includes('application/json')) {
-      return { ok: false, status: 403, error: 'JSON Content-Type required' };
+    const contentType = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (allowPdf && contentType === 'application/pdf') return { ok: true, isPdf: true };
+    if (contentType !== 'application/json') {
+      return { ok: false, status: 403, error: '対応していないリクエスト形式です' };
     }
   }
 
-  return { ok: true };
+  return { ok: true, isPdf: false };
 }

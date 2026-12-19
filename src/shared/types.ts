@@ -6,8 +6,11 @@ export interface ProjectSummary {
   updatedAt: string;
 }
 
+export type DocumentFormat = 'html' | 'pdf';
+
 interface DocumentInfo {
   id: string;
+  format: DocumentFormat;
   projectId: string;
   projectName: string;
   title: string;
@@ -36,6 +39,7 @@ export interface DocumentSummary extends DocumentInfo {
 
 export interface DocumentRow {
   id: string;
+  format: DocumentFormat;
   project_id: string;
   project_name: string;
   title: string;
@@ -64,15 +68,15 @@ interface DocumentMetadata {
   tags?: string[];
 }
 
-export interface CreateDocumentPayload extends DocumentMetadata {
-  html: string;
-  source?: string;
-}
+export type DocumentContent =
+  | { html: string; pdf?: never }
+  | { pdf: Uint8Array<ArrayBuffer>; html?: never };
 
-export interface UpdateDocumentPayload extends Partial<DocumentMetadata> {
+export type CreateDocumentPayload = DocumentMetadata & DocumentContent & { source?: string };
+
+export type UpdateDocumentPayload = Partial<DocumentMetadata> & Partial<DocumentContent> & {
   expectedVersion?: number;
-  html?: string;
-}
+};
 
 export interface DocumentHtmlEdit {
   oldStr: string;
