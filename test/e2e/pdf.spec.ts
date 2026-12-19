@@ -1,0 +1,151 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { expect } from '@playwright/test';
+import { test } from './fixtures.js';
+import { ADMIN_ORIGIN, VIEWER_ORIGIN, documentRow, mcpPost } from './helpers.js';
+import { toolCall } from '../mcp.js';
+import { samplePdf } from '../pdf.js';
+
+test('upload, manage, replace and download a private PDF without exposing it as HTML', async ({ ownerPage: page, request, browserName }) => {
+  const endpoint = `${ADMIN_ORIGIN}/api/owner/documents`;
+  const title = `報告書-${crypto.randomUUID()}`;
+  const pdf = samplePdf();
+  const input = page.locator('#upload-file-input');
+  const submit = page.locator('#upload-submit');
+  await page.goto(ADMIN_ORIGIN);
+  if (browserName === 'chromium') {
+    await page.evaluate(({ name, bytes }) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([new Uint8Array(bytes)], name, { type: 'application/pdf' }));
+      window.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+    }, { name: title + '.pdf', bytes: [...pdf] });
+  } else {
+    await page.locator('#upload-open').click();
+    await expect(input).toHaveAttribute('accept', /\.pdf/);
+    await input.setInputFiles({ name: title + '.pdf', mimeType: 'application/pdf', buffer: pdf });
+  }
+  await expect(page.locator('#upload-title-input')).toHaveValue(title);
+  const select = page.locator('#upload-project-select');
+  if (await select.isVisible()) await select.selectOption({ label: '＋ 新しいプロジェクト' });
+  await page.locator('#upload-project-new').fill('報告');
+  await page.locator('#upload-optional-fields summary').click();
+  await page.locator('#upload-summary-input').fill('売上の集計');
+  await page.locator('#upload-tags-input').fill('月次, 集計');
+  const saved = page.waitForResponse(res => res.url() === endpoint && res.request().method() === 'POST');
+  await submit.click();
+  const response = await saved;
+  expect(response.status()).toBe(201);
+  expect(response.request().headers()['content-type']).toBe('application/pdf');
+  const { document: { id, viewerUrl } } = await response.json();
+  const row = documentRow(page, id);
+  const menu = row.locator('[data-action=menu]');
+  await expect(row.locator('.format-badge')).toHaveText('PDF');
+  await expect(row.locator('a.row')).toHaveAttribute('href', viewerUrl);
+  for (const origin of [ADMIN_ORIGIN, VIEWER_ORIGIN]) {
+    for (const suffix of ['', '/download']) {
+      const url = `${origin}/d/${id}${suffix}`;
+      expect((await request.get(url)).status()).toBe(401);
+      expect((await request.head(url)).status()).toBe(401);
+      const result = await page.request.get(url);
+      expect(result.headers()['content-type']).toBe('application/pdf');
+      expect(result.headers()['content-disposition']).toMatch(suffix ? /^attachment;/ : /^inline;/);
+      expect(result.headers()['cache-control']).toContain('no-store');
+      expect(result.headers()['x-content-type-options']).toBe('nosniff');
+      expect(await result.body()).toEqual(pdf);
+    }
+  }
+  const search = await mcpPost(toolCall(1, 'search_documents', { query: title }));
+  expect(search.json.result).toMatchObject({ structuredContent: { documents: [] } });
+  for (const [tool, changes] of [
+    ['get_document', {}], ['update_document', { html: '<p>HTML</p>' }],
+    ['edit_document', { expected_version: 1, edits: [{ old_str: 'revision', new_str: 'v' }] }],
+  ] as const) {
+    const { json } = await mcpPost(toolCall(2, tool, { document_id: id, ...changes }));
+    expect(json.result).toMatchObject({ isError: true });
+  }
+
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true }));
+  await page.reload();
+  await expect(row.locator('a.row')).toHaveAttribute('href', viewerUrl);
+  await expect(row.locator('.dot.on')).toBeVisible();
+  await row.locator('[data-action=favorite]').click();
+  await menu.click();
+  await expect(page.locator('#menu-ask-ai')).toBeHidden();
+  await page.locator('#menu-read-toggle').click();
+  await expect(row.locator('.dot.read')).toBeVisible();
+  await menu.click();
+  await page.locator('#menu-move').click();
+  await page.locator('#move-project-new').fill('保管先');
+  await page.locator('#move-submit').click();
+  await expect(row.locator('.proj-badge')).toHaveText('保管先');
+
+  await menu.click();
+  await page.getByRole('menuitem', { name: 'PDFを差し替え…' }).click();
+  await input.setInputFiles({ name: 'wrong.html', mimeType: 'text/html', buffer: Buffer.from('<p>Wrong</p>') });
+  await expect(submit).toBeDisabled();
+  const replacement = samplePdf(2);
+  await input.setInputFiles({ name: 'new.pdf', mimeType: 'application/pdf', buffer: replacement });
+  await submit.click();
+  await expect(row.locator('.dot.on')).toBeVisible();
+  await expect(row.locator('[data-action=favorite]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(row.locator('a.row')).toHaveAttribute('href', viewerUrl);
+  expect(await (await page.request.get(viewerUrl)).body()).toEqual(replacement);
+  await menu.click();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('menuitem', { name: 'PDFをダウンロード' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe(title + '.pdf');
+  expect(readFileSync(await download.path())).toEqual(replacement);
+  await menu.click();
+  await page.locator('#menu-delete').click();
+  await expect(row).toHaveCount(0);
+  await page.locator('.chip[data-filter=trash]').click();
+  await expect(row.locator('.format-badge')).toHaveText('PDF');
+  expect((await page.request.get(viewerUrl + '/download')).status()).toBe(404);
+  expect(await (await page.request.get(viewerUrl)).body()).toEqual(replacement);
+  await row.locator('[data-action=restore]').click();
+  await expect(row).toHaveCount(0);
+  await page.locator('.chip[data-filter=all]').click();
+  await expect(row.locator('a.row')).toHaveAttribute('href', viewerUrl);
+  expect(await (await page.request.get(viewerUrl + '/download')).body()).toEqual(replacement);
+});
+
+test('the upload form sends exactly 50 MiB of PDF bytes and rejects one extra byte', async ({ ownerPage: page }) => {
+  const limit = 50 * 1024 * 1024;
+  const pdf = samplePdf();
+  const index = pdf.indexOf('startxref');
+  const title = `large-${crypto.randomUUID()}`;
+  await page.goto(ADMIN_ORIGIN);
+  await page.locator('#upload-open').click();
+  const select = page.locator('#upload-project-select');
+  if (await select.isVisible()) await select.selectOption({ label: '＋ 新しいプロジェクト' });
+  await page.locator('#upload-project-new').fill('サイズ検証');
+  const pick = (size: number) => page.locator('#upload-file-input').evaluate((input: HTMLInputElement, args) => {
+    const bytes = new Uint8Array(args.pdf);
+    const padding = new Uint8Array(args.size - bytes.length).fill(32);
+    const files = new DataTransfer();
+    files.items.add(new File([
+      bytes.subarray(0, args.index), padding, bytes.subarray(args.index),
+    ], args.title + '.pdf', { type: 'application/pdf' }));
+    input.files = files.files;
+    input.dispatchEvent(new Event('change'));
+  }, { size, pdf: [...pdf], index, title });
+  await pick(limit + 1);
+  await expect(page.locator('#upload-modal-error')).toContainText('50');
+  await expect(page.locator('#upload-submit')).toBeDisabled();
+  await pick(limit);
+  const saved = page.waitForResponse(res => res.url() === ADMIN_ORIGIN + '/api/owner/documents' && res.request().method() === 'POST');
+  await page.locator('#upload-submit').click();
+  expect((await saved).status()).toBe(201);
+  const row = page.locator('.row-wrap').filter({ hasText: title });
+  const id = await row.getAttribute('data-doc-id');
+  const restored = await page.evaluate(async id => {
+    const response = await fetch(`/d/${id}/download`);
+    const bytes = await response.arrayBuffer();
+    return { size: bytes.byteLength, digest: [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))] };
+  }, id);
+  const expected = createHash('sha256').update(pdf.subarray(0, index))
+    .update(Buffer.alloc(limit - pdf.length, 32)).update(pdf.subarray(index)).digest();
+  expect(restored).toEqual({ size: limit, digest: [...expected] });
+});

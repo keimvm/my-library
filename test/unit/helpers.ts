@@ -3,19 +3,19 @@ import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from 'node:sqli
 import type { TestContext } from 'node:test';
 
 export class MemoryR2 {
-  objects = new Map<string, string>();
+  objects = new Map<string, string | Buffer<ArrayBuffer>>();
   failNextDelete = false;
   getCount = 0;
   deleteCalls = 0;
 
-  async put(key: string, value: string): Promise<void> {
-    this.objects.set(key, value);
+  async put(key: string, value: string | Uint8Array): Promise<void> {
+    this.objects.set(key, typeof value === 'string' ? value : Buffer.from(value));
   }
 
-  async get(key: string): Promise<{ text: () => Promise<string> } | null> {
+  async get(key: string) {
     this.getCount += 1;
     const val = this.objects.get(key);
-    return val === undefined ? null : { text: async () => val };
+    return val === undefined ? null : { body: val, text: async () => val.toString() };
   }
 
   async head(key: string): Promise<{ size: number } | null> {

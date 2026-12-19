@@ -1,6 +1,6 @@
 # <img src="web/icons/icon-192.png" width="34" alt="" align="absmiddle"> My Library
 
-**AI が作った HTML を、自分だけの書庫に。**
+**AI が作った HTML と手元の PDF を、自分だけの書庫に。**
 
 ChatGPT や Claude に作ってもらった比較表や旅程を、チャットから直接保存。Mac や iPhone で本文を検索でき、計算やグラフの切り替えもそのまま使えます。My Library は自分の Cloudflare 環境に設置し、本人だけが閲覧できる書庫です。
 
@@ -24,7 +24,17 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
   <img src="docs/images/menu.png" width="230" alt="ダークモードのホームで、資料の差し替えやダウンロードを選べるメニューを開いたところ">
 </p>
 
-### タイトルを忘れても、本文から探せる
+### PDF を保存して読む
+
+ホーム右上の「＋」で PDF を選び、プロジェクトとタイトルを確認して「登録する」を押します。Mac ではホームにファイルをドロップできます。PDF は 50 MiB までです。タイトルにはファイル名が入ります。概要やタグも追加すると後で検索できます。
+
+一覧の「PDF」付きの行を押すとブラウザーの PDF ビューアで開きます。ブラウザーの「戻る」、または iPhone のホーム画面から起動した場合は左上の「×」で一覧に戻ります。閲覧用ホストでログインを求められる場合があります。
+
+開くだけでは既読になりません。既読と未読は一覧で切り替えます。「…」から原本をダウンロードしたり、別の PDF に差し替えたりできます。差し替えると URL とお気に入りを保ったまま未読に戻ります。
+
+PDF はタイトル・概要・タグ・プロジェクト名で検索できます。本文検索、AI への質問、MCP 操作は HTML のみです。
+
+### HTML のタイトルを忘れても、本文から探せる
 
 ホームの検索欄に「**蒸らす**」と入力してみてください。本文の該当箇所が前後の文と一緒に表示されます。パソコンでは <kbd>/</kbd> で検索欄に移れます。「未読」から検索しても既読の資料が見つかります。検索語を消すと元の一覧に戻ります。
 
@@ -71,7 +81,7 @@ npx skills@latest add keimvm/my-library --skill my-library -g
 
 > **資料を作るときのポイント**
 >
-> CSS・JavaScript・画像は HTML に埋め込みます。外部の画像や API に依存する資料は正しく動きません。ファイルは UTF-8 で保存してください。管理画面と MCP の標準上限はどちらも 5 MiB です。
+> CSS・JavaScript・画像は HTML に埋め込みます。外部の画像や API に依存する資料は正しく動きません。ファイルは UTF-8 で保存してください。HTML の標準上限は管理画面と MCP のどちらも 5 MiB です。
 
 ## ローカルで試す
 
@@ -123,14 +133,14 @@ JS
 
 ![ブラウザーは Admin と Viewer に、AI は MCP Server Portal を経て MCP Worker に接続。3 つの Worker は D1 と非公開の R2 を共有する](docs/images/architecture.svg)
 
-- **登録・検索**　Admin と MCP は共通の処理で、HTML 本体を非公開の R2 に、タイトルや検索用のテキストを D1 に保存します。
-- **閲覧**　Viewer は資料 ID をもとに D1 から保存先を調べ、R2 の HTML を sandbox 付きの iframe に隔離して表示します。iPhone のホーム画面から起動した場合は、Admin が同じ閲覧処理を使います。
-- **更新**　新しい HTML を R2 に保存し、D1 の参照先を切り替えます。資料 ID が変わらないので、以前の URL から最新版を開けます。
+- **登録・検索**　Admin は HTML と PDF、MCP は HTML を受け取ります。原本は非公開の R2 に、形式・タイトル・検索用データは D1 に保存します。
+- **閲覧**　Viewer は資料 ID をもとに D1 から保存先を調べ、R2 の HTML を sandbox 付きの iframe に隔離して表示します。ホーム画面アプリでは Admin が同じ HTML 閲覧処理を使います。PDF は Viewer が認証後に原本を直接配信します。
+- **更新**　新しい原本を R2 に保存し、D1 の参照先を切り替えます。資料 ID が変わらないので、以前の URL から最新版を開けます。
 
 <details>
 <summary>各 Worker の役割と認証経路を詳しく見る</summary>
 
-管理・閲覧・MCP の 3 つの Worker は別オリジンで動作し、[共通の処理](src/shared/) を利用します。資料の隔離には iframe の sandbox と二層の CSP を使います。スクリプトの自動実行を止める判定は補助的なものです（[隔離設計](docs/software-stack.md)）。
+管理・閲覧・MCP の 3 つの Worker は別オリジンで動作し、[共通の処理](src/shared/) を利用します。HTML の隔離には iframe の sandbox と二層の CSP を使います。スクリプトの自動実行を止める判定は補助的なものです（[隔離設計](docs/software-stack.md)）。
 
 Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクライアント別の Service Token で Portal に接続します。Portal から MCP Worker への接続には、Origin 専用の Service Token と `X-MCP-Portal-Token` の両方を使います。
 
@@ -138,11 +148,11 @@ Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクラ
 
 | コンポーネント | パス / リソース | 役割 |
 | --- | --- | --- |
-| **管理用 Worker** | `src/workers/admin/` (`my-library-admin`) | 管理画面、プロジェクト別一覧、全文・タグ検索、未読/お気に入り同期、プロジェクト移動、HTML ファイルのアップロード（新規登録・本文差し替え）、行メニューの「AIに質問する…」、ゴミ箱（移動・復元・タイトル確認つき完全削除）、日次 Cron Trigger による 30 日経過分の自動完全削除。iPhone のホーム画面から起動したときは、資料を Viewer と同じ処理（`handleDocumentRequest`）で Admin オリジンの `/d/<id>` に表示（iOS は別オリジンを Safari View Controller で開くため） |
-| **閲覧用 Worker** | `src/workers/viewer/` (`my-library-view`) | `/d/<id>` で資料を隔離表示。スクリプトは自動で実行し、通信・WebRTC・動的実行・難読化・入れ子フレームを使う資料だけスクリプト無効で開いて右上の稲妻アイコン（質問アイコンの左隣）で有効化（その表示中のみ、押すとアイコンは消える）。既読ボタン左隣の質問アイコンで ChatGPT・Gemini・Claude から質問先を選択（ゴミ箱内の資料では非表示）。「既読にして戻る」（`POST /d/<id>/read`、同一オリジンのみ受付）で表示した版を既読にして一覧に戻る。開くだけでは未読のまま。ゴミ箱内の資料は既読ボタンの代わりに「ゴミ箱」表示を出して読み取り専用でプレビュー |
+| **管理用 Worker** | `src/workers/admin/` (`my-library-admin`) | 管理画面、プロジェクト別一覧、全文・タグ検索、未読/お気に入り同期、プロジェクト移動、HTML と PDF の登録・差し替え・ダウンロード、HTML の「AIに質問する…」、ゴミ箱（移動・復元・タイトル確認つき完全削除）、日次 Cron Trigger による 30 日経過分の自動完全削除。iPhone のホーム画面から起動したときは、HTML を Viewer と同じ処理（`handleDocumentRequest`）で Admin オリジンの `/d/<id>` に表示（iOS は別オリジンを Safari View Controller で開くため） |
+| **閲覧用 Worker** | `src/workers/viewer/` (`my-library-view`) | `/d/<id>` で PDF を直接配信し、HTML を隔離表示。HTML のスクリプトは自動で実行し、通信・WebRTC・動的実行・難読化・入れ子フレームを使う資料だけスクリプト無効で開いて右上の稲妻アイコン（質問アイコンの左隣）で有効化（その表示中のみ、押すとアイコンは消える）。既読ボタン左隣の質問アイコンで ChatGPT・Gemini・Claude から質問先を選択（ゴミ箱内の資料では非表示）。「既読にして戻る」（`POST /d/<id>/read`、同一オリジンのみ受付）で表示した版を既読にして一覧に戻る。開くだけでは未読のまま。ゴミ箱内の資料は既読ボタンの代わりに「ゴミ箱」表示を出して読み取り専用でプレビュー |
 | **MCP Worker** | `src/workers/mcp/` (`my-library-mcp`) | ステートレスなリモート MCP サーバー（`agents/mcp/server` の `createMcpHandler` + `@modelcontextprotocol/server` v2 + `zod` v4 + Streamable HTTP）。5 ツール＋設計ガイド 1 リソースを提供し、Rate Limiting と Access JWT 検証を強制 |
-| **D1** | `migrations/0001_initial.sql` 〜 `0008_trash_generation.sql` | プロジェクト、資料メタデータ（`summary` / `tags_json` / `source`）、タグ索引（`document_tags`）、NFKC 正規化済み検索索引、状態同期、ゴミ箱（`deleted_at`）、冪等性キー、R2 後片付けキュー |
-| **R2** | `my-library-documents`（非公開） | バージョン付き不変キー（`docs/<id>/v<n>-<rand>.html`）で自己完結型 HTML 本体を保存。`r2.dev` 公開配信・カスタムドメインはいずれも無効 |
+| **D1** | `migrations/0001_initial.sql` 〜 `0009_document_format.sql` | プロジェクト、資料メタデータ（`format` / `summary` / `tags_json` / `source`）、タグ索引（`document_tags`）、NFKC 正規化済み検索索引、状態同期、ゴミ箱（`deleted_at`）、冪等性キー、R2 後片付けキュー |
+| **R2** | `my-library-documents`（非公開） | バージョン付き不変キー（末尾は `.html` または `.pdf`）で原本を保存。`r2.dev` 公開配信・カスタムドメインはいずれも無効 |
 | **Cloudflare Access** | `config/access.example.json`, `scripts/apply-access.mjs` | Admin・Viewer は本人 GitHub SSO、MCP は本人 GitHub SSO + Managed OAuth（DCR 有効）の計 3 アプリ |
 | **MCP Server Portal** | `config/mcp-portal.example.json`, `scripts/apply-mcp-portal.mjs` | AI クライアントの共通入口 `https://mcp.example.com/mcp`。Portal 用 Access アプリ（本人 GitHub SSO + Managed OAuth / DCR + ローカルエージェント用 Service Token）、上流 MCP サーバー `my-library`、Origin 専用 Service Token、DNS CNAME を管理 |
 
@@ -171,7 +181,7 @@ Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクラ
 
 ### 提供ツール・リソース一覧
 
-全ツールに OAuth 認証前提のメタデータ（`_meta.securitySchemes: [{ type: "oauth2" }]`）および `annotations` を設定しています。
+MCP は HTML 資料のみを扱います。全ツールに OAuth 認証前提のメタデータ（`_meta.securitySchemes: [{ type: "oauth2" }]`）および `annotations` を設定しています。
 
 **削除・一般公開・アクセス権限変更・インフラ管理のツールは意図的に実装していません**（削除は管理画面からゴミ箱へ移す操作のみ。ゴミ箱内の資料は全ツールから見えず、`get_document` / `update_document` / `edit_document` は 404 になります）。
 
@@ -251,7 +261,7 @@ Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクラ
 
 ### セキュリティ・制限値
 
-- **サイズ上限**: HTML の標準上限は UTF-8 で 5 MiB（`MAX_MCP_HTML_BYTES`）です。通常の MCP リクエストは 6 MiB までです。`publish_html` と `update_document` は、HTML 原本とその他の JSON 部分の合計が 6 MiB 以内なら、エスケープ後の送信サイズが 11 MiB までのリクエストを受け付けます。管理画面の登録・差し替えも送信サイズは 11 MiB までです。
+- **サイズ上限**: HTML の標準上限は UTF-8 で 5 MiB（`MAX_MCP_HTML_BYTES`）です。通常の MCP リクエストは 6 MiB までです。`publish_html` と `update_document` は、HTML 原本とその他の JSON 部分の合計が 6 MiB 以内なら、エスケープ後の送信サイズが 11 MiB までのリクエストを受け付けます。管理画面で HTML を登録・差し替えするときの送信サイズも 11 MiB までです。
 - **レート制限**: Cloudflare Workers Rate Limitingにより、全体 60 回/60 秒（`MCP_RATE_LIMITER`）、書き込みツール 20 回/60 秒（`MCP_WRITE_RATE_LIMITER`）。
 - **オリジン・CSRF 保護**: `createMcpHandler` による `Host` / `Origin` 検証に加え、MCP ではブラウザ Cookie を受け付けず `Cf-Access-Jwt-Assertion` ヘッダのみを検証します。
 - **機密ログ抑止**: HTML 本文・JWT・Bearer トークン・シークレットは一切ログ出力しません。
@@ -380,6 +390,7 @@ Worker は [db.ts](src/shared/db.ts) から資料を操作します。たとえ�
 | 検索・一覧・本文取得 | [照会と一覧用データの組み立て](src/shared/document-queries.ts)、[検索用の本文抽出](src/shared/html.ts)、[長文の分割と索引の更新](src/shared/document-search.ts) | [検索](test/unit/db-search.test.ts)、[長文と移行](test/unit/document-search.test.ts)、[一覧](test/unit/listing.test.ts) |
 | 既読・移動・ゴミ箱・R2 の回収 | [書き込み処理](src/shared/db.ts)、[管理 API と日次処理](src/workers/admin/index.ts) | [管理 API](test/unit/admin-api.test.ts)、[ゴミ箱](test/unit/db-trash.test.ts)、[削除と復元の競合](test/unit/trash-purge.test.ts) |
 | 管理画面・アップロード | [画面](web/index.html)、[操作](web/console.js)、[アセット生成](scripts/build-assets.mjs) | [一覧操作](test/e2e/console.spec.ts)、[読書リストと閲覧後の復帰](test/e2e/reading-list.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
+| PDF の登録・配信 | [バイナリ受信と形式検証](src/shared/pdf.ts)、[管理 API](src/workers/admin/index.ts)、[原本配信](src/workers/viewer/index.ts) | [失敗時の保護と検索](test/unit/pdf.test.ts)、[登録・管理・50 MiB の転送](test/e2e/pdf.spec.ts) |
 | 閲覧・資料の隔離 | [Viewer](src/workers/viewer/index.ts)、[本文の加工](src/shared/html.ts)、[CSP](src/shared/security.ts) | [閲覧](test/e2e/viewer.spec.ts)、[隔離](test/e2e/isolation.spec.ts) |
 | 手元の HTML の登録 | [共通スキル](.agents/skills/my-library/SKILL.md)、[原本と認証](.agents/skills/my-library/scripts/publish.mjs)、[Portal 通信](.agents/skills/my-library/scripts/portal.mjs) | [原本の転送、再送、応答の検証](test/unit/my-library-skill.test.ts) |
 | MCP | [HTTP と認証](src/workers/mcp/index.ts)、[ツール定義と入出力](src/workers/mcp/server.ts) | [ツールの仕様](test/unit/mcp.test.ts)、[登録から閲覧まで](test/e2e/mcp.spec.ts) |
@@ -521,21 +532,22 @@ npm run configure:workers
 npx wrangler d1 migrations apply my-library-db --remote --config src/workers/admin/wrangler.production.jsonc
 ```
 
-**Worker のデプロイ前に、`0008` までのマイグレーションを適用してください。** 既存の資料は残ります。
+**Worker のデプロイ前に、`0009` までのマイグレーションを適用してください。** 既存の資料は残ります。
 
 - `0003` で検索用の正規化キーを、`0004` でゴミ箱に移した日時を保存する列を追加します。Admin Worker のデプロイで日次削除の Cron Trigger が毎日 03:17（日本時間）に設定されます。
 - `0005` と `0006` は検索用データの補完と資料の一覧表示に使うインデックスを追加します。
 - `0007` は長文の検索用テーブルを追加します。既存資料はキーワード検索のたびに最大 4 件ずつ R2 の原本から索引を作り直します。再構築が済むまでは古い索引で検索します。ゴミ箱内の資料は復元後に処理します。新規登録と本文の差し替えは保存時に索引を作ります。
 - `0008` は資料をゴミ箱へ移すたびに増える番号を追加します。手動の完全削除では、確認画面の番号と本文の版が現在の資料と一致するかを確認します。更新前から開いていた管理画面では一覧を再読み込みしてください。
+- `0009` は資料の形式を保存する列を追加します。既存の資料はすべて HTML として扱います。原本の移動や再登録は不要です。
 
 #### 4. 各 Worker をデプロイ
 
-各コマンドは実行時に設定を再生成します。設定を変更したら Access と配信先を再確認してください。パッケージの作成だけを試すときは、`npm run deploy:admin -- --dry-run` のように `-- --dry-run` を付けます。
+旧版の Viewer と MCP は PDF を HTML として扱うため、PDF 登録を有効にする Admin は最後に更新します。各コマンドは実行時に設定を再生成します。設定を変更したら Access と配信先を再確認してください。パッケージの作成だけを試すときは、`npm run deploy:admin -- --dry-run` のように `-- --dry-run` を付けます。
 
 ```bash
-npm run deploy:admin
 npm run deploy:viewer
 npm run deploy:mcp
+npm run deploy:admin
 ```
 
 #### 5. 本番の非公開性・OAuth Discovery・R2 非公開性を検証

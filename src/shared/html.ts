@@ -577,8 +577,8 @@ export function prepareDocumentForViewer(
   return html;
 }
 
-export async function sha256Hex(value: string): Promise<string> {
-  const encoded = new TextEncoder().encode(value);
+export async function sha256Hex(value: string | Uint8Array<ArrayBuffer>): Promise<string> {
+  const encoded = typeof value === 'string' ? new TextEncoder().encode(value) : value;
   const digest = await crypto.subtle.digest('SHA-256', encoded);
   return [...new Uint8Array(digest)]
     .map((byte) => byte.toString(16).padStart(2, '0'))
