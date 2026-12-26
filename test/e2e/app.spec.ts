@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
+import type { DocumentSummary } from '../../src/shared/types.js';
 import { test, desktop, mobile } from './fixtures.js';
 import { ADMIN_ORIGIN, VIEWER_ORIGIN, documentRow, sampleDocumentHtml, writeDocument } from './helpers.js';
 
@@ -24,8 +25,51 @@ test.describe('Document lifecycle and downloads', () => {
     expect((await page.request.get(viewerUrl)).status()).toBe(404);
   });
 
-  test('downloads the original HTML from the console row menu without marking it read', async ({ ownerPage: page, context, request }) => {
+  test('an old undo or trash row cannot restore the revision another device just trashed', async ({ ownerPage: page, newOwnerContext }) => {
+    const doc = await writeDocument('publish_html', { project: '復元', title: '初版', html: '<p>初版</p>' });
+    const path = `${ADMIN_ORIGIN}/api/owner/documents/${doc.document_id}`;
+    const other = await (await newOwnerContext(mobile)).newPage();
+    const row = documentRow(page, doc.document_id);
+    const otherRow = documentRow(other, doc.document_id);
+    await page.goto(ADMIN_ORIGIN);
+    await row.locator('[data-action=menu]').click();
+    await page.locator('#menu-delete').click();
+    await expect(row).toHaveCount(0);
+    await page.locator('[data-filter=trash]').click();
+    await expect(row.locator('.t')).toHaveText('初版');
+    const undo = page.locator('#toast .toast-action');
+    await undo.focus();
+
+    await other.goto(ADMIN_ORIGIN);
+    await other.locator('[data-filter=trash]').click();
+    await otherRow.locator('[data-action=restore]').click();
+    await expect(otherRow).toHaveCount(0);
+    await writeDocument('update_document', { document_id: doc.document_id, title: '改訂版', html: '<p>改訂版</p>' });
+    await other.reload();
+    await other.locator('[data-filter=all]').click();
+    await expect(otherRow.locator('.t')).toHaveText('改訂版');
+    await otherRow.locator('[data-action=menu]').click();
+    await other.locator('#menu-delete').click();
+    await expect(otherRow).toHaveCount(0);
+
+    for (const button of [undo, row.locator('[data-action=restore]')]) {
+      const response = page.waitForResponse(`${path}/restore`);
+      await button.click();
+      expect((await response).status()).toBe(409);
+      await expect(page.locator('#toast')).toContainText('ゴミ箱の内容が変わった');
+    }
+    await page.locator('#toast').getByRole('button', { name: '再読み込み' }).click();
+    await expect(row.locator('.t')).toHaveText('改訂版');
+    await row.locator('[data-action=menu]').click();
+    await page.locator('#menu-restore').click();
+    await expect(row).toHaveCount(0);
+    await page.locator('[data-filter=all]').click();
+    await expect(row.locator('.t')).toHaveText('改訂版');
+  });
+
+  test('downloads the original HTML from the console row menu without marking it read', async ({ ownerPage: page, context, request, browserName }) => {
     const title = "確認 / メモ (案's).HTML";
+    const filename = "確認 _ メモ (案's).html";
     const html = '\uFEFF' + sampleDocumentHtml(title, 'ダウンロードする本文');
     const doc = await writeDocument('publish_html', { project: 'HTML保存の検証', title, html });
     const documentPath = `/d/${doc.document_id}`;
@@ -37,7 +81,12 @@ test.describe('Document lifecycle and downloads', () => {
       const head = await context.request.head(downloadUrl);
       expect(head.status()).toBe(200);
       expect(head.headers()['content-type']).toBe('application/octet-stream');
-      expect(head.headers()['content-disposition']).toMatch(/^attachment;/);
+      const disposition = head.headers()['content-disposition'];
+      expect(disposition).toMatch(/^attachment;/);
+      expect(decodeURIComponent(disposition.split("filename*=UTF-8''")[1])).toBe(filename);
+      const original = await context.request.get(downloadUrl);
+      expect(original.status()).toBe(200);
+      expect(original.headers()['content-disposition']).toBe(disposition);
       expect(head.headers()['cache-control']).toContain('no-store');
 
       await page.goto(origin + documentPath);
@@ -53,7 +102,9 @@ test.describe('Document lifecycle and downloads', () => {
       page.getByRole('menuitem', { name: 'HTMLをダウンロード' }).click(),
     ]);
     expect(download.url()).toBe(`${ADMIN_ORIGIN}${documentPath}/download`);
-    expect(download.suggestedFilename()).toBe("確認 _ メモ (案's).html");
+    // Linux WebKit replaces spaces in the server-provided name when saving the file.
+    const linuxWebKit = browserName === 'webkit' && process.platform === 'linux';
+    expect(download.suggestedFilename()).toBe(linuxWebKit ? "確認___メモ_(案's).html" : filename);
     expect(readFileSync(await download.path())).toEqual(Buffer.from(html));
     await expect(page).toHaveURL(`${ADMIN_ORIGIN}/`);
     await expect(page.getByRole('menu', { name: '資料の操作' })).toBeHidden();
@@ -253,8 +304,13 @@ test.describe('Document lifecycle and downloads', () => {
 
       const path = `${ADMIN_ORIGIN}/api/owner/documents/${reg1.document_id}`;
       const headers = { 'x-my-library-client': 'console', origin: ADMIN_ORIGIN, 'sec-fetch-site': 'same-origin' };
+      const listing = await iphoneCtx.request.get(`${ADMIN_ORIGIN}/api/owner/documents`, { headers });
+      const { trash } = await listing.json() as { trash: DocumentSummary[] };
+      const entry = trash.find(doc => doc.id === reg1.document_id);
+      if (!entry) throw new Error('Expected the iPhone to see the trashed document');
       for (const action of ['restore', 'trash']) {
-        const response = await iphoneCtx.request.post(`${path}/${action}`, { headers, data: {} });
+        const data = action === 'restore' ? { expectedVersion: entry.version, expectedTrashGeneration: entry.trashGeneration } : {};
+        const response = await iphoneCtx.request.post(`${path}/${action}`, { headers, data });
         expect(response.status()).toBe(200);
       }
 

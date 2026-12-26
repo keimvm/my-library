@@ -19,7 +19,7 @@ import {
   rowSummary,
   toDocumentSummary,
 } from './document-queries.js';
-import { searchChunkStatements, searchParts } from './document-search.js';
+import { searchChunkStatements, searchLower, searchParts } from './document-search.js';
 import { buildSearchMeta, generateRandomId, searchKey, sha256Hex } from './html.js';
 import { validatePdf } from './pdf.js';
 import type {
@@ -49,6 +49,7 @@ export {
 } from './document-queries.js';
 
 const TRASH_PURGE_BATCH_LIMIT = 50;
+const R2_PUT_RECHECK_DELAY_MS = 5 * 60_000;
 
 async function ensureProjectByName(
   db: D1Database,
@@ -100,23 +101,37 @@ function prepareContent(payload: Partial<DocumentContent>, maxHtmlBytes?: number
 }
 
 async function putDocumentContent(
+  db: D1Database,
   bucket: R2Bucket,
   content: ReturnType<typeof prepareContent>,
   meta: { documentId: string; version: number; sha256: string },
 ): Promise<string> {
   const r2Key = `docs/${meta.documentId}/v${meta.version}-${generateRandomId(8)}.${content.format}`;
-  await bucket.put(r2Key, content.body, {
-    sha256: meta.sha256,
-    httpMetadata: {
-      contentType: content.format === 'pdf' ? 'application/pdf' : 'text/html; charset=utf-8',
-      cacheControl: 'no-store',
-    },
-    customMetadata: {
-      documentId: meta.documentId,
-      version: String(meta.version),
+  try {
+    await bucket.put(r2Key, content.body, {
       sha256: meta.sha256,
-    },
-  });
+      httpMetadata: {
+        contentType: content.format === 'pdf' ? 'application/pdf' : 'text/html; charset=utf-8',
+        cacheControl: 'no-store',
+      },
+      customMetadata: {
+        documentId: meta.documentId,
+        version: String(meta.version),
+        sha256: meta.sha256,
+      },
+    });
+  } catch (error) {
+    // This new key has never been submitted to D1. If the PUT isn't visible
+    // yet, it may finish after our DELETE, so schedule a second cleanup too.
+    let visible = false;
+    try {
+      visible = (await bucket.head(r2Key)) !== null;
+    } catch {
+      // An inconclusive HEAD also needs the second cleanup.
+    }
+    await rollbackR2Upload(db, bucket, r2Key, false, { recheck: !visible });
+    throw error;
+  }
   return r2Key;
 }
 
@@ -150,6 +165,7 @@ async function rollbackR2Upload(
   bucket: R2Bucket,
   r2Key: string,
   referenced: false | null,
+  { recheck = false } = {},
 ): Promise<void> {
   async function tryDeleteOrphan(): Promise<boolean> {
     if (referenced !== false) return false;
@@ -161,18 +177,20 @@ async function rollbackR2Upload(
     }
   }
 
-  if (await tryDeleteOrphan()) return;
+  if (await tryDeleteOrphan() && !recheck) return;
+  const now = Date.now();
+  const notBefore = recheck ? new Date(now + R2_PUT_RECHECK_DELAY_MS).toISOString() : null;
   try {
     await db
       .prepare(
-        `INSERT OR IGNORE INTO r2_cleanup_queue (r2_key, created_at)
-         SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM documents WHERE r2_key = ?)`,
+        `INSERT OR IGNORE INTO r2_cleanup_queue (r2_key, created_at, not_before)
+         SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM documents WHERE r2_key = ?)`,
       )
-      .bind(r2Key, new Date().toISOString(), r2Key)
+      .bind(r2Key, new Date(now).toISOString(), notBefore, r2Key)
       .run();
   } catch {
     // Retry once when D1 is also unavailable. Preserve the original error or idempotent replay.
-    if (!(await tryDeleteOrphan())) console.error('Failed to schedule R2 cleanup after a document write failure');
+    if (!(await tryDeleteOrphan()) || recheck) console.error('Failed to schedule R2 cleanup after a document write failure');
   }
 }
 
@@ -224,9 +242,10 @@ async function flushPendingR2Cleanups(db: D1Database, bucket: R2Bucket, limit = 
       .prepare(
         `SELECT q.r2_key FROM r2_cleanup_queue q
          WHERE NOT EXISTS (SELECT 1 FROM documents d WHERE d.r2_key = q.r2_key)
+           AND (q.not_before IS NULL OR q.not_before <= ?)
          ORDER BY q.created_at ASC LIMIT ?`,
       )
-      .bind(limit)
+      .bind(new Date().toISOString(), limit)
       .all<{ r2_key: string }>();
     const keys = (queued.results ?? []).map((row) => row.r2_key);
     if (keys.length === 0) return;
@@ -296,7 +315,7 @@ export async function createDocument(
   const project = await ensureProjectByName(db, projectName, nowIso);
   const documentId = generateRandomId(16);
   const parts = content.format === 'html' ? searchParts(content.body) : [''];
-  const r2Key = await putDocumentContent(bucket, content, { documentId, version: 1, sha256: contentSha256 });
+  const r2Key = await putDocumentContent(db, bucket, content, { documentId, version: 1, sha256: contentSha256 });
 
   try {
     const statements: D1PreparedStatement[] = [];
@@ -315,10 +334,11 @@ export async function createDocument(
       db
         .prepare(
           `INSERT INTO documents (
-            id, project_id, title, summary, tags_json, source, search_text, search_meta, search_indexed_key, r2_key, content_sha256,
+            id, project_id, title, summary, tags_json, source, search_text, search_lower, search_meta,
+            search_indexed_key, search_lower_key, r2_key, content_sha256,
             size_bytes, version, is_favorite, read_version_at, read_state_at,
             created_at, updated_at, format
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, NULL, NULL, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, NULL, NULL, ?, ?, ?)`,
         )
         .bind(
           documentId,
@@ -328,7 +348,9 @@ export async function createDocument(
           tagsJson,
           source,
           parts[0],
+          searchLower(parts[0]),
           buildSearchMeta(title, summary),
+          r2Key,
           r2Key,
           r2Key,
           contentSha256,
@@ -447,7 +469,7 @@ export async function updateDocument(
     const contentSha256 = await sha256Hex(content.body);
 
     // 1. Write new version under a distinct R2 key so the old version stays intact on failure.
-    const nextR2Key = await putDocumentContent(bucket, content, { documentId: validId, version: nextVersion, sha256: contentSha256 });
+    const nextR2Key = await putDocumentContent(db, bucket, content, { documentId: validId, version: nextVersion, sha256: contentSha256 });
 
     // 2. Atomically switch D1 pointer to newR2Key and schedule oldR2Key for cleanup.
     //    User state columns (is_favorite, read_version_at, source) are preserved.
@@ -468,8 +490,10 @@ export async function updateDocument(
                  summary = ?,
                  tags_json = ?,
                  search_text = ?,
+                 search_lower = ?,
                  search_meta = ?,
                  search_indexed_key = ?,
+                 search_lower_key = ?,
                  r2_key = ?,
                  content_sha256 = ?,
                  size_bytes = ?,
@@ -483,7 +507,9 @@ export async function updateDocument(
             nextSummary,
             nextTagsJson,
             parts[0],
+            searchLower(parts[0]),
             nextSearchMeta,
+            nextR2Key,
             nextR2Key,
             nextR2Key,
             contentSha256,
@@ -747,10 +773,14 @@ export async function trashDocument(
   }
 
   const nowIso = new Date().toISOString();
+  const generation = existing.trash_generation + 1;
   const results = await db.batch([
     db
-      .prepare('UPDATE documents SET deleted_at = ?, trash_generation = trash_generation + 1 WHERE id = ? AND version = ? AND deleted_at IS NULL')
-      .bind(nowIso, documentId, existing.version),
+      .prepare(
+        `UPDATE documents SET deleted_at = ?, trash_generation = ?
+         WHERE id = ? AND version = ? AND trash_generation = ? AND deleted_at IS NULL`,
+      )
+      .bind(nowIso, generation, documentId, existing.version, existing.trash_generation),
     db
       .prepare(
         'DELETE FROM ingest_idempotency WHERE document_id = ? AND EXISTS (SELECT 1 FROM documents WHERE id = ? AND deleted_at = ?)',
@@ -761,24 +791,30 @@ export async function trashDocument(
     throw new HttpError(409, '資料が同時に更新されたため削除を中止しました。再度確認してください');
   }
 
-  const trashed = await getDocumentRowById(db, documentId, { includeTrashed: true });
-  if (!trashed) {
-    throw new HttpError(404, '資料が見つかりません');
-  }
-  return toDocumentSummary(trashed, viewerOrigin);
+  // Undo must target this write, even if another tab restores and trashes the row before we respond.
+  return toDocumentSummary({ ...existing, deleted_at: nowIso, trash_generation: generation }, viewerOrigin);
 }
 
-/** Restores a trashed document with its URL, project, and states intact. */
+/** Restore only the trash entry shown to the owner. A new entry may have the same version and timestamp. */
 export async function restoreDocument(
   db: D1Database,
   viewerOrigin: string,
   documentId: string,
+  expectedVersion: number,
+  expectedTrashGeneration: number,
 ): Promise<DocumentSummary> {
   const result = await db
-    .prepare('UPDATE documents SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL')
-    .bind(documentId)
+    .prepare(
+      `UPDATE documents SET deleted_at = NULL
+       WHERE id = ? AND version = ? AND trash_generation = ? AND deleted_at IS NOT NULL`,
+    )
+    .bind(documentId, expectedVersion, expectedTrashGeneration)
     .run();
   if ((result.meta?.changes ?? 0) !== 1) {
+    const current = await getDocumentRowById(db, documentId, { includeTrashed: true });
+    if (current?.deleted_at) {
+      throw new HttpError(409, 'ゴミ箱の内容が変わったため復元できません。一覧を再読み込みして確認してください');
+    }
     throw new HttpError(404, 'ゴミ箱に該当する資料が見つかりません');
   }
   const restored = await getDocumentRowById(db, documentId);

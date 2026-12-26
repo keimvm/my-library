@@ -104,6 +104,15 @@ function optionalExpectedVersion(body: Record<string, unknown>): number | undefi
   return value === undefined ? undefined : parseExpectedVersion(value);
 }
 
+function parseTrashEntry(body: Record<string, unknown>) {
+  const { expectedTrashGeneration } = body;
+  // Entries that were already in the trash when migration 0008 ran have generation zero.
+  if (typeof expectedTrashGeneration !== 'number' || !Number.isSafeInteger(expectedTrashGeneration) || expectedTrashGeneration < 0) {
+    throw new HttpError(400, 'ゴミ箱の情報が古いため、一覧を再読み込みして確認してください');
+  }
+  return { expectedVersion: parseExpectedVersion(body.expectedVersion), expectedTrashGeneration };
+}
+
 function optionalTags(body: Record<string, unknown>): string[] | undefined {
   const raw = body.tags;
   if (raw === undefined) return undefined;
@@ -262,8 +271,9 @@ async function handleOwnerApiRoute(request: Request, env: BaseWorkerEnv, url: UR
   }
 
   if (action === 'restore' && method === 'POST') {
-    await readJsonObject(request);
-    return jsonResponse({ document: await restoreDocument(env.DB, env.VIEWER_ORIGIN, documentId) });
+    const { expectedVersion, expectedTrashGeneration } = parseTrashEntry(await readJsonObject(request));
+    const document = await restoreDocument(env.DB, env.VIEWER_ORIGIN, documentId, expectedVersion, expectedTrashGeneration);
+    return jsonResponse({ document });
   }
 
   // Permanent deletion requires the exact trash entry the owner confirmed.
@@ -272,11 +282,7 @@ async function handleOwnerApiRoute(request: Request, env: BaseWorkerEnv, url: UR
     if (typeof body.confirmTitle !== 'string') {
       throw new HttpError(400, '削除の確認用タイトルを指定してください');
     }
-    const expectedVersion = parseExpectedVersion(body.expectedVersion);
-    const { expectedTrashGeneration } = body;
-    if (typeof expectedTrashGeneration !== 'number' || !Number.isSafeInteger(expectedTrashGeneration) || expectedTrashGeneration < 0) {
-      throw new HttpError(400, 'ゴミ箱の情報が古いため、一覧を再読み込みして確認してください');
-    }
+    const { expectedVersion, expectedTrashGeneration } = parseTrashEntry(body);
     const result = await deleteDocumentWithTitleCheck(
       env.DB,
       env.DOCUMENTS_BUCKET,

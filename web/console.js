@@ -4,6 +4,7 @@
  * Licensed under the Apache License, Version 2.0.
  *
  * Modifications for My Library (2026):
+ * - Bind restore and undo to the exact version and trash generation shown to the owner.
  * - Return to the same reading list and row after viewing a document in this tab.
  * - Upload and replace PDFs as binary files, label PDF rows, and restrict AI questions to HTML.
  * - Use the same upload limits and trash retention period as the Workers.
@@ -1159,14 +1160,18 @@
   onMenuItem('menu-purge', openDeleteModal);
 
   // ── Trash: one-tap move with undo, restore ──
+  function trashEntry(doc) {
+    return { expectedVersion: doc.version, expectedTrashGeneration: doc.trashGeneration };
+  }
+
   async function trashDoc(doc) {
     try {
-      await api(`/api/owner/documents/${encodeURIComponent(doc.id)}/trash`, {
+      const { document: trashed } = await api(`/api/owner/documents/${encodeURIComponent(doc.id)}/trash`, {
         method: 'POST',
         body: JSON.stringify({ expectedVersion: doc.version }),
       });
       await loadDocuments();
-      showToast(`「${doc.title}」をゴミ箱に移動しました`, { label: '元に戻す', onClick: () => restoreDoc(doc) });
+      showToast(`「${trashed.title}」をゴミ箱に移動しました`, { label: '元に戻す', onClick: () => restoreDoc(trashed) });
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'ゴミ箱への移動に失敗しました');
     }
@@ -1176,12 +1181,14 @@
     try {
       await api(`/api/owner/documents/${encodeURIComponent(doc.id)}/restore`, {
         method: 'POST',
-        body: '{}',
+        body: JSON.stringify(trashEntry(doc)),
       });
       await loadDocuments();
       showToast(`「${doc.title}」を元に戻しました`);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : '元に戻せませんでした');
+      showToast(error instanceof Error ? error.message : '元に戻せませんでした', {
+        label: '再読み込み', onClick: () => loadDocuments(),
+      });
     }
   }
 
@@ -1672,7 +1679,7 @@
     try {
       await api(`/api/owner/documents/${encodeURIComponent(doc.id)}`, {
         method: 'DELETE',
-        body: JSON.stringify({ confirmTitle, expectedVersion: doc.version, expectedTrashGeneration: doc.trashGeneration }),
+        body: JSON.stringify({ confirmTitle, ...trashEntry(doc) }),
       });
       if (modalDoc === doc) closeDeleteModal();
       await loadDocuments();

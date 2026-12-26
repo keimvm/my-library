@@ -8,6 +8,104 @@ import { createStorage } from './helpers.js';
 
 const VIEWER = 'https://viewer.example';
 
+test('body searches respect implicit head and body boundaries, Unicode case and original snippet spelling', async (t) => {
+  const { d1, bucket } = createStorage(t);
+  const head = '<head><title>非表示の題名</title><style>非表示のCSS</style><script>非表示のJS</script>';
+  for (const prefix of [head + '<body>', head, head + '</head><body>']) {
+    await createDocument(d1, bucket, VIEWER, {
+      project: '資料', title: '索引',
+      html: prefix + '<title-card>マグカップ</title-card><p>CAF<em>É</em> ÉCOLE</p><template>非表示のひな型</template>',
+    });
+  }
+  const search = async (query: string) => (await listDocuments(d1, VIEWER, { query })).documents;
+  for (const query of ['マグカップ', 'CAFÉ', 'café', 'é', 'ÉCOLE', 'école Ｃａｆｅ\u0301']) {
+    const results = await search(query);
+    assert.equal(results.length, 3, query);
+    for (const result of results) assert.equal(result.snippet, 'マグカップ CAFÉ ÉCOLE');
+  }
+  assert.deepEqual(await search('非表示'), []);
+  assert.deepEqual(await search('cafe'), []);
+});
+
+test('an SVG title is searchable and an empty SVG title never hides the rest of the body', async (t) => {
+  const { d1, bucket } = createStorage(t);
+  const head = '<head><title>文書の題名 <svg> 図表入門 <body> 例</title>';
+  const svg = '<svg><title>売上推移グラフ</title><path/></svg>';
+  for (const prefix of [head + '</head><body>', head + '<body>', head]) {
+    await createDocument(d1, bucket, VIEWER, {
+      project: '資料', title: '図表',
+      html: prefix + svg + '<svg><title/><path/></svg><p>後の本文すべて</p>',
+    });
+  }
+  const search = async (query: string) => (await listDocuments(d1, VIEWER, { query })).documents;
+  const hits = await search('売上推移グラフ 後の本文');
+  assert.equal(hits.length, 3);
+  for (const hit of hits) assert.equal(hit.snippet, '売上推移グラフ 後の本文すべて');
+  assert.deepEqual(await search('文書の題名'), []);
+  assert.deepEqual(await search('図表入門'), []);
+});
+
+test('Unicode body keys fit in D1 rows, keep snippet offsets aligned and are cleared by replacements', async (t) => {
+  const { db, d1, bucket } = createStorage(t);
+  const html = '<p>Ü' + 'あ'.repeat(239_996) + 'CAFÉ' + 'い'.repeat(400_000) + 'İ'.repeat(400) + ' ÉCOLE</p>';
+  const { id } = await createDocument(d1, bucket, VIEWER, { project: '資料', title: '索引', html });
+  const search = async (query: string) => (await listDocuments(d1, VIEWER, { query })).documents;
+  const sizes = db.sql.prepare(`
+    SELECT length(CAST(search_text AS BLOB)) + length(CAST(coalesce(search_lower, '') AS BLOB)) AS bytes FROM documents
+    UNION ALL
+    SELECT length(CAST(search_text AS BLOB)) + length(CAST(coalesce(search_lower, '') AS BLOB)) FROM document_search_chunks
+  `).all();
+  assert.ok(sizes.length > 1 && sizes.every(row => Number(row.bytes) < 2_000_000));
+  assert.match((await search('ü'))[0]?.snippet ?? '', /Ü/);
+  assert.match((await search('あcaféい'))[0]?.snippet ?? '', /あCAFÉい/);
+  assert.match((await search('école'))[0]?.snippet ?? '', /İ ÉCOLE/);
+  assert.match((await search('İ'))[0]?.snippet ?? '', /İ/);
+  await updateDocument(d1, bucket, VIEWER, id, { html: '<p>Cloudflare Workers</p>' });
+  assert.deepEqual(await search('café'), []);
+  assert.deepEqual(await search('ü'), []);
+  assert.equal(db.doc(id)?.search_lower, null);
+  assert.equal((await search('workers'))[0]?.snippet, 'Cloudflare Workers');
+  await updateDocument(d1, bucket, VIEWER, id, { html: '<p>CAFÉ</p>' });
+  assert.equal((await search('café'))[0]?.snippet, 'CAFÉ');
+  for (const letter of ['İ', '𠮷']) {
+    const padding = letter.repeat(400);
+    await updateDocument(d1, bucket, VIEWER, id, { html: `<p>${padding}CAFÉ${padding}</p>` });
+    assert.match((await search('café'))[0]?.snippet ?? '', new RegExp(`^…${letter}+CAFÉ${letter}+…$`, 'u'));
+  }
+});
+
+test('pre-0010 indexes rebuild from R2 in bounded batches, including after an older Worker writes', async (t) => {
+  const { db, d1, r2, bucket } = createStorage(t);
+  for (let i = 0; i < 5; i++) {
+    await createDocument(d1, bucket, VIEWER, {
+      project: '移行', title: String(i), html: '<head><title>題名</title><body><p>CAFÉ</p>',
+    });
+  }
+  // Migration 0010 leaves existing rows with both new columns NULL.
+  db.sql.exec("UPDATE documents SET search_lower_key = NULL, search_lower = NULL, search_text = ''");
+  const search = async (query: string) => (await listDocuments(d1, VIEWER, { query, bucket })).documents;
+  await search('');
+  assert.equal(r2.getCount, 0);
+  assert.equal((await search('café')).length, 4);
+  assert.equal(r2.getCount, 4);
+  const [first, ...rest] = await search('café');
+  assert.equal(rest.length, 4);
+  assert.equal(r2.getCount, 5);
+
+  // A Worker from before 0010 replaces the body without touching the new columns.
+  const key = `docs/${first.id}/v2-oldworker.html`;
+  db.sql.prepare('UPDATE documents SET version = 2, r2_key = ?, search_indexed_key = ?, search_text = ? WHERE id = ?')
+    .run(key, key, 'ÉCOLE', first.id);
+  assert.equal((await search('café')).length, 4, 'no stale match while the replacement is missing');
+  assert.equal(db.doc(first.id)?.search_retries, 1);
+  await r2.put(key, '<p>ÉCOLE</p>');
+  assert.equal((await search('école'))[0]?.id, first.id);
+  assert.equal(db.doc(first.id)?.search_retries, 0);
+  assert.equal(db.doc(first.id)?.search_lower_key, key);
+  assert.equal((await search('café')).length, 4);
+  assert.equal(r2.getCount, 7);
+});
+
 test('search joins inline text while preserving word and block boundaries', async (t) => {
   const { d1, bucket } = createStorage(t);
   const doc = await createDocument(d1, bucket, VIEWER, {
@@ -42,9 +140,9 @@ test('full body search spans D1 rows and keeps the winning revision until perman
   await updateDocument(d1, bucket, VIEWER, id, { html: '<p>短文</p>' });
   assert.deepEqual(await search('巻末資料'), []);
   await updateDocument(d1, bucket, VIEWER, id, { html });
-  await trashDocument(d1, VIEWER, id);
+  const entry = await trashDocument(d1, VIEWER, id);
   assert.deepEqual(await search('巻末資料'), []);
-  await restoreDocument(d1, VIEWER, id);
+  await restoreDocument(d1, VIEWER, id, entry.version, entry.trashGeneration);
   assert.equal((await search('巻末資料'))[0]?.id, id);
   const { title, version, trashGeneration } = await trashDocument(d1, VIEWER, id);
   await deleteDocumentWithTitleCheck(d1, bucket, id, title, version, trashGeneration);

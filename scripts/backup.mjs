@@ -5,7 +5,7 @@
  * 2. Every R2 object that the exported SQL references in `documents.r2_key`
  *    (`wrangler r2 object get --remote`), each checked against the exported `content_sha256`.
  *
- * The R2 keys come from the export itself, not from a second query, so the SQL and the HTML bodies
+ * The R2 keys come from the export itself, not from a second query, so the SQL and the HTML/PDF files
  * describe the same moment. If a document changes after the export, its old object may be gone or
  * differ; the backup then fails instead of reporting success, and should be rerun.
  *
@@ -54,7 +54,7 @@ function timestamp() {
     + `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 }
 
-function wrangler(args, options = {}) {
+export function wrangler(args, options = {}) {
   return execFileSync(wranglerBin, [...args, '--config', wranglerConfig], {
     cwd: repoRoot,
     encoding: 'utf8',
@@ -62,7 +62,7 @@ function wrangler(args, options = {}) {
   });
 }
 
-/** R2 keys are generated as docs/<id>/v<n>-<random>.html; refuse anything that could escape <out>. */
+/** R2 keys end in .html or .pdf. Refuse anything that could escape <out>. */
 export function safeObjectPath(baseDir, key) {
   if (
     typeof key !== 'string'
@@ -70,25 +70,26 @@ export function safeObjectPath(baseDir, key) {
     || !/^[A-Za-z0-9_./-]+$/.test(key)
     || key.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')
   ) {
-    throw new Error(`Unexpected R2 key: ${JSON.stringify(key)}`);
+    throw new Error('R2 キーの形式が正しくありません。');
   }
   const resolvedBase = path.resolve(baseDir);
   const resolvedTarget = path.resolve(resolvedBase, key);
   if (!resolvedTarget.startsWith(`${resolvedBase}${path.sep}`)) {
-    throw new Error(`R2 key escapes backup directory: ${JSON.stringify(key)}`);
+    throw new Error('R2 キーがバックアップ先の範囲外を指しています。');
   }
   return resolvedTarget;
 }
 
-/** Documents (id, r2_key, content_sha256) recorded in a `wrangler d1 export` SQL file. */
-export function readExportedDocuments(sqlFile) {
+/** Exports before migration 0009 contain only HTML and have no format column. */
+export function readExportedDocuments(sqlFile, onLoaded) {
   const db = new DatabaseSync(':memory:');
   try {
     db.exec(readFileSync(sqlFile, 'utf8'));
-    return db
-      .prepare('SELECT id, r2_key, content_sha256 FROM documents ORDER BY id')
-      .all()
-      .map((row) => ({ id: row.id, r2_key: row.r2_key, content_sha256: row.content_sha256 }));
+    onLoaded?.(db);
+    const hasFormat = db.prepare('PRAGMA table_info(documents)').all().some((column) => column.name === 'format');
+    const format = hasFormat ? ', format' : '';
+    return db.prepare(`SELECT id, r2_key, content_sha256${format} FROM documents ORDER BY id`)
+      .all().map((row) => ({ ...row }));
   } finally {
     db.close();
   }
@@ -110,11 +111,12 @@ function main() {
   mkdirSync(outDir, { mode: 0o700 });
   mkdirSync(objectsDir);
 
-  console.log(`[1/2] Exporting D1 "${database}" ...`);
+  console.log(`[1/2] D1「${database}」をエクスポートしています…`);
   const sqlFile = path.join(outDir, `${database}.sql`);
   wrangler(['d1', 'export', database, '--remote', '--output', sqlFile]);
+  const sqlSha256 = fileSha256(sqlFile);
 
-  console.log(`[2/2] Downloading R2 objects from "${bucket}" ...`);
+  console.log(`[2/2] R2「${bucket}」から原本をダウンロードしています…`);
   const rows = readExportedDocuments(sqlFile);
   const failures = [];
   for (const [index, row] of rows.entries()) {
@@ -124,26 +126,26 @@ function main() {
     try {
       wrangler(['r2', 'object', 'get', `${bucket}/${row.r2_key}`, '--remote', '--file', file], { capture: true });
     } catch {
-      failures.push(`${row.id}: ${row.r2_key} could not be downloaded`);
+      failures.push(`${row.id} の原本をダウンロードできませんでした。`);
       continue;
     }
     if (fileSha256(file) !== row.content_sha256) {
-      failures.push(`${row.id}: ${row.r2_key} does not match content_sha256`);
+      failures.push(`${row.id} の原本の SHA-256 が一致しません。`);
     }
   }
   if (failures.length > 0) {
     throw new Error(
-      `Backup incomplete: ${failures.length} of ${rows.length} documents cannot be restored from this export `
-        + `(probably updated during the backup). Rerun the backup.\n  ${failures.join('\n  ')}`,
+      `全 ${rows.length} 件中 ${failures.length} 件のバックアップに失敗しました。`
+        + `処理中に資料が更新された可能性があります。再実行してください。\n  ${failures.join('\n  ')}`,
     );
   }
 
   writeFileSync(
     path.join(outDir, 'manifest.json'),
-    `${JSON.stringify({ createdAt: new Date().toISOString(), database, bucket, documents: rows }, null, 2)}\n`,
+    `${JSON.stringify({ createdAt: new Date().toISOString(), database, bucket, sqlSha256, documents: rows }, null, 2)}\n`,
   );
-  console.log(`\nBackup complete: ${outDir} (${rows.length} documents)`);
-  console.log('It contains private documents: keep it out of Git and in encrypted storage.');
+  console.log(`\nバックアップが完了しました。${outDir}（${rows.length} 件）`);
+  console.log('非公開の資料を含みます。Git 管理から除外し、暗号化された場所に保管してください。');
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

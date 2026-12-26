@@ -260,13 +260,13 @@ export async function listDocuments(
     params.push(JSON.stringify(matchingIds));
   }
 
-  // SQLite LOWER folds ASCII only. Japanese and numeric terms can use the stored
-  // NFKC text directly, without allocating a lower-cased copy of every body.
-  const bodyFor = (token: string) => /[a-z]/.test(token) ? 'LOWER(body)' : 'body';
+  // A Worker-supplied lowercase part takes precedence over SQLite's ASCII-only
+  // LOWER. Keep the original spelling for snippets and ignore stale lower keys.
+  const bodyFor = (token: string) => /[a-z]/.test(token) ? 'COALESCE(folded, LOWER(body))' : 'COALESCE(folded, body)';
   const bodyParts = `(
-    SELECT 0 AS part, d.search_text AS body
+    SELECT 0 AS part, d.search_text AS body, CASE WHEN d.search_lower_key = d.r2_key THEN d.search_lower END AS folded
     UNION ALL
-    SELECT part, search_text FROM document_search_chunks
+    SELECT part, search_text, CASE WHEN d.search_lower_key = d.r2_key THEN search_lower END FROM document_search_chunks
     WHERE document_id = d.id AND d.search_indexed_key = d.r2_key
   )`;
   for (const token of tokens) {
