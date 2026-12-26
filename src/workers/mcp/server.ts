@@ -39,6 +39,11 @@ function resolvePositiveInt(raw: string | undefined, fallback: number, min: numb
   return Math.min(parsed, max);
 }
 
+/** A code point starting just before the boundary occupies two UTF-16 units only for a surrogate pair. */
+function splitsSurrogatePair(html: string, offset: number): boolean {
+  return (html.codePointAt(offset - 1) ?? 0) > 0xffff;
+}
+
 // Input fields shared by several tools.
 const documentIdField = z.string().trim().regex(DOCUMENT_ID_PATTERN, 'Invalid document_id format').describe('Target document ID');
 const titleField = z.string().trim().min(1).max(MAX_TITLE_LENGTH);
@@ -333,11 +338,12 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
     {
       title: 'Get Document',
       description:
-        'Retrieve metadata, viewer URL, and HTML body for a document by document_id. Enforces a response size limit; for large documents, returns an error with instructions or serves chunks when offset/max_chars are specified.',
+        'Retrieve metadata, viewer URL, and HTML by document_id. For large documents use offset/max_chars, then pass chunk.next_offset as offset and the initial version as expected_version. On conflict discard previous chunks and restart at offset 0 without expected_version.',
       inputSchema: z.object({
         document_id: documentIdField,
-        offset: z.number().int().min(0).optional().describe('Optional character offset for chunked retrieval of large HTML documents'),
-        max_chars: z.number().int().min(1_000).max(maxGetDocumentChars).optional().describe(`Optional maximum number of HTML characters to return per call (max ${maxGetDocumentChars})`),
+        expected_version: z.number().int().min(1).optional().describe('Reject with 409 if this version no longer matches the document'),
+        offset: z.number().int().min(0).optional().describe('Start at 0 or the previous chunk.next_offset (UTF-16 code units, on a Unicode code point boundary)'),
+        max_chars: z.number().int().min(1_000).max(maxGetDocumentChars).optional().describe(`Maximum UTF-16 code units per call (up to ${maxGetDocumentChars}). Chunks never split a surrogate pair.`),
       }),
       outputSchema: z.object({
         document_id: z.string(),
@@ -373,13 +379,14 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
       },
       _meta: OAUTH_SECURITY_META,
     },
-    async ({ document_id, offset, max_chars }) => {
+    async ({ document_id, expected_version, offset, max_chars }) => {
       try {
         const { document, html } = await getDocumentWithContent(
           env.DB,
           env.DOCUMENTS_BUCKET,
           env.VIEWER_ORIGIN,
           document_id,
+          expected_version,
         );
 
         const isChunkedRequest = offset !== undefined || max_chars !== undefined;
@@ -388,9 +395,10 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
             error: 'document_too_large',
             status: 413,
             message:
-              `このHTML資料は取得上限（${maxGetDocumentChars.toLocaleString('en-US')}文字）を超えています（全${html.length.toLocaleString('en-US')}文字 / ${document.sizeBytes.toLocaleString('en-US')} bytes）。`
-              + 'offset と max_chars を指定して分割取得するか、閲覧URLから直接確認してください。',
+              `このHTML資料は取得上限（UTF-16 で ${maxGetDocumentChars.toLocaleString('en-US')} コード単位）を超えています。`
+              + 'chunk_example に従って取得し、続きは offset に chunk.next_offset を指定して同じ expected_version を使ってください。',
             document_id: document.id,
+            version: document.version,
             title: document.title,
             project: document.projectName,
             summary: document.summary,
@@ -400,19 +408,23 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
             max_chars: maxGetDocumentChars,
             chunk_example: {
               tool: 'get_document',
-              arguments: { document_id: document.id, offset: 0, max_chars: maxGetDocumentChars },
+              arguments: { document_id: document.id, expected_version: document.version, offset: 0, max_chars: maxGetDocumentChars },
             },
           });
         }
 
         const startOffset = offset ?? 0;
         if (startOffset > html.length) {
-          throw new HttpError(400, `offset（${startOffset}）がHTML文字数（${html.length}）を超えています`);
+          throw new HttpError(400, `offset（${startOffset}）がHTMLの長さ（UTF-16 で ${html.length} コード単位）を超えています`);
+        }
+        if (splitsSurrogatePair(html, startOffset)) {
+          throw new HttpError(400, 'offset がサロゲートペアの途中です。先頭の 0 または直前の chunk.next_offset を指定してください。');
         }
 
-        const sliceLimit = Math.min(max_chars ?? maxGetDocumentChars, maxGetDocumentChars);
-        const bodySlice = isChunkedRequest ? html.slice(startOffset, startOffset + sliceLimit) : html;
-        const nextOffset = startOffset + bodySlice.length < html.length ? startOffset + bodySlice.length : undefined;
+        let endOffset = Math.min(startOffset + (max_chars ?? maxGetDocumentChars), html.length);
+        if (splitsSurrogatePair(html, endOffset)) endOffset -= 1;
+        const bodySlice = html.slice(startOffset, endOffset);
+        const nextOffset = endOffset < html.length ? endOffset : undefined;
 
         return jsonResult({
           document_id: document.id,

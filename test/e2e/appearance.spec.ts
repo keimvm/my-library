@@ -17,7 +17,10 @@ test.describe('Console and viewer appearance', () => {
     });
     await page.goto(doc.url);
     const frame = page.frameLocator('#document-sandbox');
-    await frame.getByRole('button', { name: '開始' }).click();
+    const start = frame.getByRole('button', { name: '開始' });
+    // Wait for the sandbox's first layout or Chrome can deliver the click to the iframe itself.
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await start.click();
     await expect(frame.getByRole('button', { name: '完了' })).toBeVisible();
   });
 
@@ -31,7 +34,9 @@ test.describe('Console and viewer appearance', () => {
     });
     await page.goto(doc.url);
     const frame = page.frameLocator('#document-sandbox');
-    await frame.getByRole('button', { name: /画面いっぱいに表示/ }).click();
+    const zoom = frame.getByRole('button', { name: /画面いっぱいに表示/ });
+    await expect(zoom).toBeInViewport({ ratio: 1 });
+    await zoom.click();
     const dialog = frame.getByRole('dialog');
     await expect(dialog).toBeVisible();
     await dialog.getByRole('button', { name: /閉じる/ }).click();

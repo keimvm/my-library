@@ -77,6 +77,12 @@ const MUTATIONS = [
   ['M31', 'trash-purge', 'forget the cleanup queue before R2 confirms deletion',
     replace('src/shared/db.ts', 'await bucket.delete(keys);',
       "await db.prepare('DELETE FROM r2_cleanup_queue').run();\n    await bucket.delete(keys);")],
+  ['M32', 'INV-03', 'split console script grants same-origin access',
+    replace('web/console/cards.js', 'function renderCards({', "const sandbox = 'allow-same-origin';\nfunction renderCards({")],
+  ['M33', 'INV-07', 'split console script calls the retired registration API',
+    replace('web/console/pages.js', '/api/owner/documents?', ['', 'api', 'ingest', 'documents?'].join('/'))],
+  ['M34', 'INV-08', 'split console script loses its modification notice',
+    replace('web/console/upload.js', ' * Modifications for My Library (2026):', ' * Changes:')],
 ];
 
 function snapshot(root) {

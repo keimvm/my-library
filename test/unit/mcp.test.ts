@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { patchDocumentState } from '../../src/shared/db.js';
+import { createDocument, patchDocumentState, updateDocument } from '../../src/shared/db.js';
 import type { BaseWorkerEnv } from '../../src/shared/worker-env.js';
 import { handleMcpWorkerFetch } from '../../src/workers/mcp/index.js';
 import { firstSseJson, toolCall } from '../mcp.js';
@@ -49,7 +49,17 @@ async function createMcpFixture(t: TestContext, options: { subject?: string; env
     return { status: response.status, headers: response.headers, json };
   }
 
-  return { db, r2, env, ownerJwt, fetchMcp, rpc };
+  const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
+    const res = await rpc(toolCall(id, name, args));
+    assert.equal(res.status, 200);
+    return res.json.result as {
+      isError?: boolean;
+      content: Array<{ type: string; text: string }>;
+      structuredContent?: Record<string, unknown>;
+    };
+  };
+
+  return { db, r2, env, ownerJwt, fetchMcp, rpc, callTool };
 }
 
 async function parseMcpResponse(response: Response): Promise<Record<string, unknown>> {
@@ -167,17 +177,7 @@ test('MCP server exposes exact 5 tools with proper annotations and rejects unaut
 });
 
 test('MCP tools support publish, idempotency, Japanese search, chunked get, and state-preserving update', async (t) => {
-  const { db, r2, env, rpc } = await createMcpFixture(t, { subject: 'owner-1' });
-
-  const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
-    const res = await rpc(toolCall(id, name, args));
-    assert.equal(res.status, 200);
-    return res.json.result as {
-      isError?: boolean;
-      content: Array<{ type: string; text: string }>;
-      structuredContent?: Record<string, unknown>;
-    };
-  };
+  const { db, r2, env, callTool } = await createMcpFixture(t, { subject: 'owner-1' });
 
   // 1. publish_html
   const htmlV1 = '<!doctype html><html lang="ja" data-brief="light"><head><title>クラウド移行比較</title></head><body><h1>クラウド移行比較</h1><p>Cloudflare WorkersとR2による月額費用の試算結果です。</p></body></html>';
@@ -365,6 +365,85 @@ test('MCP tools support publish, idempotency, Japanese search, chunked get, and 
     `<!doctype html><html lang="ja"><body><h1>V3 差分改訂</h1><p>${largeBody} 差分追記キーワード $&</p></body></html>`,
   );
   assert.equal(afterDiffChunk1.structuredContent?.is_favorite, true);
+});
+
+test('get_document keeps UTF-16 offsets on character boundaries and returns the complete original', async (t) => {
+  const { env, callTool } = await createMcpFixture(t, { env: { MAX_MCP_GET_DOCUMENT_CHARS: '1000' } });
+  const parts = ['\ufeff<p>\r\n'.padEnd(999, 'あ'), '𠮷'.padEnd(999, 'い'), '🌍🦊\r\n</p>'];
+  const html = parts.join('');
+  const { id } = await createDocument(env.DB, env.DOCUMENTS_BUCKET, env.VIEWER_ORIGIN, { title: '分割', project: 'P', html });
+  const get = (args: Record<string, unknown>) => callTool(1, 'get_document', { document_id: id, ...args });
+
+  const tooLarge = await get({});
+  assert.equal(tooLarge.isError, true);
+  const guidance = JSON.parse(tooLarge.content[0].text);
+  assert.equal(guidance.error, 'document_too_large');
+  assert.equal(guidance.version, 1);
+  assert.deepEqual(guidance.chunk_example.arguments, { document_id: id, expected_version: 1, offset: 0, max_chars: 1000 });
+
+  let offset = 0;
+  let combined = '';
+  for (const part of parts) {
+    const result = await get(offset === 0 ? guidance.chunk_example.arguments : { offset, expected_version: 1 });
+    assert.notEqual(result.isError, true);
+    const data = result.structuredContent;
+    assert.ok(data);
+    assert.deepEqual(JSON.parse(result.content[0].text), data);
+    assert.equal(data.version, 1);
+    assert.equal(data.html, part);
+    assert.ok(data.html.isWellFormed());
+    combined += data.html;
+    const chunk = data.chunk as { next_offset?: number };
+    assert.deepEqual(chunk, {
+      offset, length: part.length, total_length: html.length, has_more: combined.length < html.length,
+      ...(combined.length < html.length ? { next_offset: combined.length } : {}),
+    });
+    offset = chunk.next_offset ?? html.length;
+  }
+  assert.equal(combined, html);
+
+  // With this start the first surrogate pair fits exactly at the end of the chunk.
+  const exactFit = await get({ offset: 1 });
+  assert.equal(exactFit.structuredContent?.html, parts[0].slice(1) + '𠮷');
+  for (const invalid of [1000, 1999, html.length + 1]) {
+    const result = await get({ offset: invalid });
+    assert.equal(result.isError, true);
+    assert.equal(JSON.parse(result.content[0].text).status, 400);
+  }
+  const atEnd = await get({ offset: html.length });
+  assert.equal(atEnd.structuredContent?.html, '');
+  assert.deepEqual(atEnd.structuredContent?.chunk, { offset: html.length, length: 0, total_length: html.length, has_more: false });
+});
+
+test('get_document checks the requested version even when R2 retries after a concurrent replacement', async (t) => {
+  const { env, r2, callTool } = await createMcpFixture(t);
+  const storage = [env.DB, env.DOCUMENTS_BUCKET, env.VIEWER_ORIGIN] as const;
+  const { id } = await createDocument(...storage, { title: '更新', project: 'P', html: '<p>' + '旧'.repeat(1500) + '</p>' });
+  const first = await callTool(1, 'get_document', { document_id: id, max_chars: 1000 });
+  const { version, chunk } = first.structuredContent as { version: number; chunk: { next_offset: number } };
+  const next = { document_id: id, offset: chunk.next_offset, expected_version: version };
+
+  // The previous R2 object disappears between the D1 lookup and the R2 read.
+  const originalGet = r2.get.bind(r2);
+  r2.get = async (key: string) => {
+    r2.get = originalGet;
+    await updateDocument(...storage, id, { html: '<p>新版</p>' });
+    return originalGet(key);
+  };
+  const before = r2.getCount;
+  for (const requestId of [2, 3]) {
+    const stale = await callTool(requestId, 'get_document', next);
+    assert.equal(stale.isError, true);
+    assert.equal(stale.structuredContent, undefined);
+    const error = JSON.parse(stale.content[0].text);
+    assert.equal(error.error, 'conflict');
+    assert.equal(error.status, 409);
+    assert.equal(error.html, undefined);
+  }
+  assert.equal(r2.getCount, before + 1);
+  const fresh = await callTool(4, 'get_document', { document_id: id, offset: 0 });
+  assert.equal(fresh.structuredContent?.version, 2);
+  assert.equal(fresh.structuredContent?.html, '<p>新版</p>');
 });
 
 test('MCP rejects invalid inputs, oversized HTML, rate limit violations, and rolls back R2 on D1 failure', async (t) => {

@@ -56,6 +56,16 @@ function readScript(name) {
   return code;
 }
 
+// The feature functions receive their dependencies from the console entry point.
+// Keep them private and ship one authenticated script, with no runtime loader.
+function readConsole() {
+  const names = ['cards', 'dates', 'menu', 'move', 'pages', 'search', 'swipe', 'trash', 'upload'];
+  const features = names.map((name) => readScript(`console/${name}.js`));
+  const code = ['(() => {', ...features, readScript('console.js'), '})();'].join('\n');
+  new Script(code, { filename: 'console.js' });
+  return code;
+}
+
 function shellScript(assets, name) {
   const code = assets[`/${name}`].content;
   if (/<\/script/i.test(code)) {
@@ -73,7 +83,7 @@ function writeAssetModule(name, source) {
 function main() {
   mkdirSync(GENERATED_DIR, { recursive: true });
 
-  const scripts = ['console.js', 'pull-to-refresh.js', 'ask-ai.js', 'theme-toggle.js'];
+  const scripts = ['pull-to-refresh.js', 'ask-ai.js', 'theme-toggle.js'];
   // Both Workers serve these icons and use the same links.
   const appIconFiles = [
     ['/icons/favicon-32.png', 'image/png', 'rel="icon" sizes="32x32" type="image/png"'],
@@ -87,7 +97,9 @@ function main() {
     ['/icons/icon-maskable-512.png', 'image/png'],
   ];
 
-  const assets = {};
+  const assets = {
+    '/console.js': { contentType: JS, encoding: 'utf8', content: readConsole() },
+  };
   for (const name of scripts) {
     assets[`/${name}`] = { contentType: JS, encoding: 'utf8', content: readScript(name) };
   }

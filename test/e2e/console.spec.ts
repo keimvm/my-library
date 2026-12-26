@@ -3,6 +3,25 @@ import { test } from './fixtures.js';
 import { ADMIN_ORIGIN, VIEWER_ORIGIN, documentRow, sampleDocumentHtml, writeDocument } from './helpers.js';
 
 test.describe('Console timeline, search and state changes', () => {
+  test('console features load from the authenticated script and stay out of the global scope', async ({ ownerPage: page, request }) => {
+    const script = `${ADMIN_ORIGIN}/console.js`;
+    expect((await request.get(script)).status()).toBe(401);
+    const loaded = page.waitForResponse(script);
+    const errors: Error[] = [];
+    page.on('pageerror', error => errors.push(error));
+    await page.goto(ADMIN_ORIGIN);
+    expect((await loaded).status()).toBe(200);
+    await expect(page.locator('#list-count')).toHaveText(/\d+件/);
+    await page.locator('#upload-open').click();
+    await expect(page.locator('#upload-modal-backdrop')).toBeVisible();
+    const exposed = await page.evaluate(() => [
+      'createDocumentPages', 'renderCards', 'createJstDates', 'setupSearch', 'setupRowMenu',
+      'setupUploads', 'setupProjectMoves', 'setupTrash', 'setupSwipes',
+    ].filter(name => Object.hasOwn(window, name)));
+    expect(exposed).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
   test('persists the selected filter chip across reloads and viewer returns while keeping search across all docs', async ({ ownerPage: page }) => {
     const uniqueSuffix = Date.now().toString(36);
     const project = `フィルター記憶-${uniqueSuffix}`;
@@ -75,15 +94,28 @@ test.describe('Console timeline, search and state changes', () => {
       { id: 'early', projectId: 'b', title: '朝の資料', updatedAt: '2026-12-13T00:00:00+09:00' },
       { id: 'old', projectId: 'b', title: '前日の資料', updatedAt: '2026-12-12T23:59:00+09:00' },
     ];
-    await page.route(`${ADMIN_ORIGIN}/api/owner/documents?view=console`, (route) => route.fulfill({
-      json: {
-        projects, trash: [],
-        documents: documents.map((doc) => ({
+    await page.route(`${ADMIN_ORIGIN}/api/owner/documents?view=console&*`, (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const filter = params.get('filter');
+      const project = params.get('projectId');
+      const rows = documents.filter((doc) => (!project || doc.projectId === project)
+        && filter !== 'trash' && (filter !== 'favorite' || doc.id !== 'early'));
+      const days: Record<string, number> = {};
+      for (const { updatedAt } of rows) {
+        const day = updatedAt.slice(0, 10);
+        days[day] = (days[day] ?? 0) + 1;
+      }
+      const groups = params.has('group') ? ['a', 'b'].map((projectId) => ({
+        projectId, count: rows.filter((doc) => doc.projectId === projectId).length, nextCursor: null,
+      })) : undefined;
+      return route.fulfill({ json: {
+        projects, trash: [], groups, days, total: rows.length, nextCursor: null,
+        documents: rows.map((doc) => ({
           ...doc, projectName: projects.find((p) => p.id === doc.projectId)!.name,
           viewerUrl: `${VIEWER_ORIGIN}/d/${doc.id}`, isUnread: true, isFavorite: doc.id !== 'early',
         })),
-      },
-    }));
+      } });
+    });
     await page.goto(ADMIN_ORIGIN);
     const titles = page.locator('.row .t');
     await expect(titles).toHaveText(['別の計画', '朝の資料', '前日の資料']);
@@ -130,20 +162,30 @@ test.describe('Console timeline, search and state changes', () => {
       id: `doc-${i}`, projectId: 'a', projectName, title: `資料 ${i}`, viewerUrl: `${VIEWER_ORIGIN}/d/doc-${i}`,
       updatedAt: i < 53 ? '2026-12-13T12:00:00+09:00' : '2026-12-12T12:00:00+09:00',
     }));
-    await page.route(`${ADMIN_ORIGIN}/api/owner/documents?view=console`, (route) => route.fulfill({
-      json: { projects: [{ id: 'a', name: projectName }], documents, trash: [] },
-    }));
+    const pageStarts: number[] = [];
+    await page.route(`${ADMIN_ORIGIN}/api/owner/documents?view=console&*`, (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const start = Number(params.get('cursor') ?? 0);
+      pageStarts.push(start);
+      return route.fulfill({ json: {
+        projects: [{ id: 'a', name: projectName }], documents: documents.slice(start, start + 50), trash: [],
+        total: documents.length, days: { '2026-12-13': 53, '2026-12-12': 51 },
+        nextCursor: start + 50 < documents.length ? String(start + 50) : null,
+      } });
+    });
     await page.goto(ADMIN_ORIGIN);
     const rows = page.locator('.row-wrap');
     const headings = page.locator('.dhead');
     await expect(rows).toHaveCount(50);
     await expect(headings).toHaveText(['今日53件']);
+    expect(pageStarts).toEqual([0]);
     const first = await rows.first().elementHandle();
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     await expect(rows).toHaveCount(100);
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     await expect(page.locator('.row .t')).toHaveText(documents.map((doc) => doc.title));
     await expect(headings).toHaveText(['今日53件', '昨日51件']);
+    expect(pageStarts).toEqual([0, 50, 100]);
     await expect(page.locator('.timeline-more')).toHaveCount(0);
     expect(await first.evaluate((el) => el.isConnected)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
@@ -207,6 +249,12 @@ test.describe('Console timeline, search and state changes', () => {
     await expect(page.locator('.row-wrap').filter({ hasText: project })).toHaveCount(6);
     await page.getByRole('button', { name: 'プロジェクト別', exact: true }).click();
     const group = page.locator(`.theme[data-project-name="${project}"]`);
+    // Earlier tests may already fill one or more pages of projects.
+    await expect.poll(async () => {
+      const found = await group.count();
+      if (!found) await page.evaluate(() => document.querySelector('#tiles > .timeline-more')?.scrollIntoView());
+      return found;
+    }).toBe(1);
     const rows = group.locator('.row-wrap');
     await expect(rows).toHaveCount(5);
     const first = await rows.first().elementHandle();
@@ -245,6 +293,77 @@ test.describe('Console timeline, search and state changes', () => {
     await rows.first().locator('.star').click();
     await expect(rows).toHaveCount(0);
   });
+
+  for (const { succeeds, alreadyFailed } of [
+    { succeeds: true, alreadyFailed: false }, { succeeds: false, alreadyFailed: false },
+    { succeeds: true, alreadyFailed: true }, { succeeds: false, alreadyFailed: true },
+  ]) {
+    const outcome = succeeds ? 'success' : 'failure';
+    const state = alreadyFailed ? 'error' : 'pending state';
+    test(`a delayed move ${outcome} leaves another move dialog's ${state} intact`, async ({ ownerPage: page }) => {
+      const project = `移動元-${crypto.randomUUID()}`;
+      const publish = (title: string) => writeDocument('publish_html', { project, title, html: '<p>本文</p>' });
+      const docA = await publish('資料A');
+      const docB = await publish('資料B');
+      const moveUrl = (id: string) => `${ADMIN_ORIGIN}/api/owner/documents/${id}/move`;
+      const dialog = page.locator('#move-modal-backdrop');
+      const input = dialog.locator('#move-project-new');
+      const submit = dialog.locator('#move-submit');
+      const error = dialog.locator('#move-modal-error');
+      const startMove = async (id: string, destination: string) => {
+        await documentRow(page, id).locator('[data-action="menu"]').click();
+        await page.locator('#menu-move').click();
+        await input.fill(destination);
+        const request = page.waitForRequest(moveUrl(id));
+        await submit.click();
+        await request;
+      };
+      const releaseA = Promise.withResolvers<void>();
+      const releaseB = Promise.withResolvers<void>();
+      await page.route(moveUrl(docA.document_id), async (route) => {
+        await releaseA.promise;
+        if (succeeds) return route.continue();
+        await route.fulfill({ status: 409, json: { error: '資料Aの競合' } });
+      });
+      await page.route(moveUrl(docB.document_id), async (route) => {
+        await releaseB.promise;
+        await route.fulfill({ status: 409, json: { error: '資料Bの競合' } });
+      }, { times: 1 });
+
+      await page.goto(ADMIN_ORIGIN);
+      try {
+        await startMove(docA.document_id, '移動先A');
+        await dialog.locator('#move-cancel').click();
+        await startMove(docB.document_id, '移動先B');
+        await expect(submit).toBeDisabled();
+        if (alreadyFailed) {
+          releaseB.resolve();
+          await expect(error).toHaveText('資料Bの競合');
+          await expect(submit).toBeEnabled();
+        }
+        releaseA.resolve();
+        await expect(page.locator('#toast')).toContainText(succeeds ? '「移動先A」へ移動しました' : '資料Aの競合');
+        await expect(dialog).toBeVisible();
+        await expect(dialog.locator('#move-modal-desc')).toContainText('資料B');
+        await expect(input).toHaveValue('移動先B');
+        if (alreadyFailed) {
+          await expect(submit).toBeEnabled();
+          await expect(error).toHaveText('資料Bの競合');
+        } else {
+          await expect(submit).toBeDisabled();
+          await expect(error).toBeEmpty();
+        }
+      } finally {
+        releaseA.resolve();
+        releaseB.resolve();
+      }
+      await expect(error).toHaveText('資料Bの競合');
+      await expect(submit).toBeEnabled();
+      await submit.click();
+      await expect(dialog).toBeHidden();
+      await expect(documentRow(page, docB.document_id).locator('.proj-badge')).toHaveText('移動先B');
+    });
+  }
 
   test('console actions stay consistent with changes made while they run', async ({ ownerPage: page }) => {
     const suffix = Date.now().toString(36);

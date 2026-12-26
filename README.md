@@ -18,6 +18,8 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 2. **開いて使う**　「ハンドドリップの分量早見表」を開き、「2 杯」を選ぶと、豆が **30 g**、お湯が **480 ml** に変わります。読み終えたら右上のチェックを押すと、資料を既読にして一覧に戻ります。
 3. **更新する**　ホームで資料の「…」→「HTMLを差し替え…」を選ぶと、同じ URL のまま更新できます。前の版も残したい場合は、先に「HTMLをダウンロード」で保存します。
 
+管理画面で登録・差し替えできる HTML は UTF-8 です。原本をダウンロードすると、先頭の BOM の有無や改行コードも含めて選択したファイルと一致します。UTF-8 として読み取れないファイルは送信前にお知らせします。
+
 <p align="center">
   <img src="docs/images/upload.png" width="296" alt="登録画面で coffee.html を選び、プロジェクト名と任意の概要・タグを入力したところ">
   <img src="docs/images/recipe.png" width="230" alt="閲覧画面で 2 杯を選ぶと、豆 30 g、お湯 480 ml と表示される">
@@ -151,7 +153,7 @@ Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクラ
 | **管理用 Worker** | `src/workers/admin/` (`my-library-admin`) | 管理画面、プロジェクト別一覧、全文・タグ検索、未読/お気に入り同期、プロジェクト移動、HTML と PDF の登録・差し替え・ダウンロード、HTML の「AIに質問する…」、ゴミ箱（移動・復元・タイトル確認つき完全削除）、日次 Cron Trigger による 30 日経過分の自動完全削除。iPhone のホーム画面から起動したときは、HTML を Viewer と同じ処理（`handleDocumentRequest`）で Admin オリジンの `/d/<id>` に表示（iOS は別オリジンを Safari View Controller で開くため） |
 | **閲覧用 Worker** | `src/workers/viewer/` (`my-library-view`) | `/d/<id>` で PDF を直接配信し、HTML を隔離表示。HTML のスクリプトは自動で実行し、通信・WebRTC・動的実行・難読化・入れ子フレームを使う資料だけスクリプト無効で開いて右上の稲妻アイコン（質問アイコンの左隣）で有効化（その表示中のみ、押すとアイコンは消える）。既読ボタン左隣の質問アイコンで ChatGPT・Gemini・Claude から質問先を選択（ゴミ箱内の資料では非表示）。「既読にして戻る」（`POST /d/<id>/read`、同一オリジンのみ受付）で表示した版を既読にして一覧に戻る。開くだけでは未読のまま。ゴミ箱内の資料は既読ボタンの代わりに「ゴミ箱」表示を出して読み取り専用でプレビュー |
 | **MCP Worker** | `src/workers/mcp/` (`my-library-mcp`) | ステートレスなリモート MCP サーバー（`agents/mcp/server` の `createMcpHandler` + `@modelcontextprotocol/server` v2 + `zod` v4 + Streamable HTTP）。5 ツール＋設計ガイド 1 リソースを提供し、Rate Limiting と Access JWT 検証を強制 |
-| **D1** | `migrations/0001_initial.sql` 〜 `0011_cleanup_not_before.sql` | プロジェクト、資料メタデータ（`format` / `summary` / `tags_json` / `source`）、タグ索引（`document_tags`）、NFKC 正規化済み検索索引、状態同期、ゴミ箱（`deleted_at`）、冪等性キー、R2 後片付けキュー |
+| **D1** | `migrations/0001_initial.sql` 〜 `0012_document_pages.sql` | プロジェクト、資料メタデータ（`format` / `summary` / `tags_json` / `source`）、タグ索引（`document_tags`）、NFKC 正規化済み検索索引、状態同期、一覧の変更番号、ゴミ箱（`deleted_at`）、冪等性キー、R2 後片付けキュー |
 | **R2** | `my-library-documents`（非公開） | バージョン付き不変キー（末尾は `.html` または `.pdf`）で原本を保存。`r2.dev` 公開配信・カスタムドメインはいずれも無効 |
 | **Cloudflare Access** | `config/access.example.json`, `scripts/apply-access.mjs` | Admin・Viewer は本人 GitHub SSO、MCP は本人 GitHub SSO + Managed OAuth（DCR 有効）の計 3 アプリ |
 | **MCP Server Portal** | `config/mcp-portal.example.json`, `scripts/apply-mcp-portal.mjs` | AI クライアントの共通入口 `https://mcp.example.com/mcp`。Portal 用 Access アプリ（本人 GitHub SSO + Managed OAuth / DCR + ローカルエージェント用 Service Token）、上流 MCP サーバー `my-library`、Origin 専用 Service Token、DNS CNAME を管理 |
@@ -225,10 +227,15 @@ MCP は HTML 資料のみを扱います。全ツールに OAuth 認証前提の
 
 - **入力**:
   - `document_id`（必須）: 資料 ID
-  - `offset`（任意, 0 以上）: 大容量 HTML の分割取得用開始文字位置
-  - `max_chars`（任意, 1,000〜200,000）: 1 回あたりの取得文字数上限
-- **大容量時の挙動**: `offset`・`max_chars` 未指定で既定上限（200,000 文字）を超える場合、`document_too_large` エラーとともに `offset` / `max_chars` を使った分割取得例と閲覧 URL を返します。
+  - `offset`（任意、0 以上）は HTML の取得開始位置です。
+  - `max_chars`（任意、既定の設定では 1,000〜200,000）は 1 回の取得上限です。
+  - `expected_version`（任意、1 以上）で取得する版を指定できます。
+- **大容量時の挙動**　`offset` と `max_chars` を省略して上限を超えると、`document_too_large` とともに現在の `version`、分割取得例 `chunk_example`、閲覧 URL を返します。
 - **出力**: `document_id`, `title`, `project`, `summary`, `tags`, `source?`, `version`, `size_bytes`, `is_read`, `is_favorite`, `created_at`, `updated_at`, `url`, `html`, `chunk?`
+
+分割取得は `offset: 0` から始めます。`chunk.has_more` が `true` の間は、直前の `chunk.next_offset` を次の `offset` に、最初の `version` を毎回の `expected_version` に指定します。途中で版が変わると `409 conflict` になります。取得済みの断片を破棄し、`expected_version` を外して先頭から取り直してください。
+
+位置・長さは UTF-16 コード単位です。「𠮷」のような 2 単位の文字が境界に来ると、その文字を次の断片に回します。`chunk.length` は実際に返した長さ、`chunk.total_length` は BOM も含めた HTML 全体の長さです。サロゲートペアの途中を `offset` に指定すると `400 invalid_input` になります。
 
 #### 4. `update_document`
 
@@ -380,18 +387,27 @@ HTML の作成は AI クライアントが担当します。My Library が受け
 
 Node.js 22.18 以降の 22 系、または 24.11 以上で、初回は `npm ci` を実行します。E2E を実行する場合は `npx playwright install chromium webkit` でブラウザーを準備してください。
 
+### 管理画面の一覧と原本配信
+
+- `GET /api/owner/documents?view=console&filter=all` は更新日時、作成日時、資料 ID の降順に最大 50 件を返します。`limit` は 1〜50 件で、同じ条件に `cursor=<nextCursor>` を追加すると続きが届きます。`nextCursor` が `null` なら最後です。
+- `filter` は `all`・`unread`・`favorite`・`trash` から選びます。検索語 `q`、プロジェクト `projectId`、タグ `tag` はゴミ箱以外で使えます。検索時の管理画面は未読・お気に入りの選択を一時解除し、プロジェクト・タグの範囲を保ちます。ゴミ箱は削除日時の降順で、資料は `trash` に入ります。従来の `filter` 省略時は通常一覧の初回にゴミ箱の先頭分も返します。
+- 初回に全体の件数や日別の件数を取得します。`group=projects` ではプロジェクト名順に各 5 件までを表示し、カードを開くとそのプロジェクトの続きだけを取得します。閲覧後は開いていたページ数と行の位置を復元します。
+- 画面に戻ったときは `If-None-Match` で一覧を再確認します。一覧の条件と D1 の変更番号が同じなら、資料行を読み直さずに `304` を返します。途中で一覧が変わると古いカーソルには `409` を返し、管理画面は表示していた範囲を先頭から取り直します。
+- PDF の閲覧・ダウンロードでは、認証後に単一の `Range: bytes=…` を受け付けます。指定範囲だけを R2 から読み出し、`206` と `Content-Range`、`Content-Length` を返します。範囲外は `416` です。複数範囲の指定や `If-Range` と現在の ETag が一致しない場合は全体を返します。`HEAD` では本文を読み出しません。
+
 ### 変更箇所とテストの対応
 
-Worker は [db.ts](src/shared/db.ts) から資料を操作します。たとえば検索結果の抜粋を変えるときは、[document-queries.ts](src/shared/document-queries.ts) の `listDocuments` で本文の取得範囲を、[html.ts](src/shared/html.ts) の `buildSearchSnippet` で表示する文字列を確認します。
+資料の書き込みは [db.ts](src/shared/db.ts) に集約しています。検索結果の抜粋を変えるときは、[document-queries.ts](src/shared/document-queries.ts) の `documentSelection` で本文の取得範囲を、[html.ts](src/shared/html.ts) の `buildSearchSnippet` で表示する文字列を確認します。
 
 | 変更したい箇所 | 主な実装 | 関連するテスト |
 | --- | --- | --- |
 | 登録・差し替え・部分編集 | [入力検証と置換](src/shared/document-input.ts)、[入力と応答の型](src/shared/types.ts)、[上限と保持期間](src/shared/document-limits.ts) | [入力と省略値](test/unit/document-input.test.ts)、[更新時の整合性](test/unit/db-consistency.test.ts) |
 | 検索・一覧・本文取得 | [照会と一覧用データの組み立て](src/shared/document-queries.ts)、[検索用の本文抽出](src/shared/html.ts)、[長文の分割と索引の更新](src/shared/document-search.ts) | [検索](test/unit/db-search.test.ts)、[長文と移行](test/unit/document-search.test.ts)、[一覧](test/unit/listing.test.ts)、[管理画面と MCP からの検索](test/e2e/search.spec.ts) |
+| 一覧のページ分けと再確認 | [管理 API のページ取得](src/workers/admin/listing.ts)、[D1 の変更番号](src/shared/listing-revision.ts)、[画面のページ取得](web/console/pages.js)、[カード表示](web/console/cards.js) | [同時刻の資料と絞り込み](test/unit/document-pages.test.ts)、[スクロールと復帰](test/e2e/pagination.spec.ts) |
 | 既読・移動・ゴミ箱・R2 の回収 | [書き込み処理](src/shared/db.ts)、[管理 API と日次処理](src/workers/admin/index.ts) | [管理 API](test/unit/admin-api.test.ts)、[ゴミ箱](test/unit/db-trash.test.ts)、[削除と復元の競合](test/unit/trash-purge.test.ts)、[別タブからの復元](test/e2e/app.spec.ts)、[保存失敗時の回収](test/unit/db-consistency.test.ts) |
 | バックアップと復旧 | [取得と照合](scripts/backup.mjs)、[検証と復元](scripts/restore.mjs)、[D1 取り込み用 SQL の生成](scripts/restore-sql.mjs) | [形式別の復元と異常時の中止](test/unit/backup.test.ts)、[長文を含むローカル D1 への復旧](test/e2e/restore.spec.ts) |
-| 管理画面・アップロード | [画面](web/index.html)、[操作](web/console.js)、[アセット生成](scripts/build-assets.mjs) | [一覧操作](test/e2e/console.spec.ts)、[読書リストと閲覧後の復帰](test/e2e/reading-list.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
-| PDF の登録・配信 | [バイナリ受信と形式検証](src/shared/pdf.ts)、[管理 API](src/workers/admin/index.ts)、[原本配信](src/workers/viewer/index.ts) | [失敗時の保護と検索](test/unit/pdf.test.ts)、[登録・管理・50 MiB の転送](test/e2e/pdf.spec.ts) |
+| 管理画面・アップロード | [画面](web/index.html)、[画面の初期化](web/console.js)、[機能別の処理](web/console/)、[アセット生成](scripts/build-assets.mjs) | [一覧操作](test/e2e/console.spec.ts)、[読書リストと閲覧後の復帰](test/e2e/reading-list.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
+| PDF の登録・配信 | [バイナリ受信と形式検証](src/shared/pdf.ts)、[管理 API](src/workers/admin/index.ts)、[原本配信](src/workers/viewer/index.ts) | [失敗時の保護と検索](test/unit/pdf.test.ts)、[部分取得](test/unit/viewer.test.ts)、[登録・管理・50 MiB の転送](test/e2e/pdf.spec.ts) |
 | 閲覧・資料の隔離 | [Viewer](src/workers/viewer/index.ts)、[本文の加工](src/shared/html.ts)、[CSP](src/shared/security.ts) | [閲覧](test/e2e/viewer.spec.ts)、[隔離](test/e2e/isolation.spec.ts) |
 | 手元の HTML の登録 | [共通スキル](.agents/skills/my-library/SKILL.md)、[原本と認証](.agents/skills/my-library/scripts/publish.mjs)、[Portal 通信](.agents/skills/my-library/scripts/portal.mjs) | [原本の転送、再送、応答の検証](test/unit/my-library-skill.test.ts) |
 | MCP | [HTTP と認証](src/workers/mcp/index.ts)、[ツール定義と入出力](src/workers/mcp/server.ts) | [ツールの仕様](test/unit/mcp.test.ts)、[登録から閲覧まで](test/e2e/mcp.spec.ts) |
@@ -416,7 +432,7 @@ npm run test:unit -- --test-name-pattern="a retry" document-input.test.ts
 npm run test:e2e -- upload.spec.ts --project=chromium-desktop
 ```
 
-型だけを再確認するときは `npm run typecheck`、生成物がないときや画面の変更後は `npm run build` を使います。アセット生成時にブラウザー用 JavaScript の構文も検査します。
+型だけを再確認するときは `npm run typecheck`、生成物がないときや画面の変更後は `npm run build` を使います。アセット生成時にブラウザー用 JavaScript の構文も検査します。`web/console/` の機能別の関数と `web/console.js` は同じスコープにまとめ、認証付きの `/console.js` として配信します。
 
 不変条件の検出力は Git の作業ツリーで `npm run test:mutations` を実行して確認します。検査対象のソースを未コミットの変更も含めて一時ディレクトリに複製し、変異ごとに元のコピーからやり直します。
 
@@ -533,7 +549,7 @@ npm run configure:workers
 npx wrangler d1 migrations apply my-library-db --remote --config src/workers/admin/wrangler.production.jsonc
 ```
 
-**Worker のデプロイ前に、`0011` までのマイグレーションを適用してください。** 既存の資料は残ります。
+**Worker のデプロイ前に、`0012` までのマイグレーションを適用してください。** 既存の資料は残ります。
 
 - `0003` で検索用の正規化キーを、`0004` でゴミ箱に移した日時を保存する列を追加します。Admin Worker のデプロイで日次削除の Cron Trigger が毎日 03:17（日本時間）に設定されます。
 - `0005` と `0006` は検索用データの補完と資料の一覧表示に使うインデックスを追加します。
@@ -542,6 +558,7 @@ npx wrangler d1 migrations apply my-library-db --remote --config src/workers/adm
 - `0009` は資料の形式を保存する列を追加します。既存の資料はすべて HTML として扱います。原本の移動や再登録は不要です。
 - `0010` は本文検索用の小文字の列と、索引を作成した原本のキーを追加します。`</head>` が省略された HTML も含め、既存の HTML はキーワード検索のたびに最大 4 件ずつ R2 の原本から索引を作り直します。処理前の資料には古い索引を使うため、すべての検索結果に反映されるまで数回の検索が必要な場合があります。ゴミ箱内の資料は復元後に処理し、新規登録や本文の差し替えでは保存時に索引を作ります。
 - `0011` は R2 の回収キューに再試行の開始時刻を追加します。保存エラーの後に原本の存在を確認できなければ、すぐに削除を試み、5 分経過後の書き込みや日次処理で再度回収します。既存のキューと通常の削除失敗時の再試行には待ち時間を設けません。
+- `0012` は一覧のページ取得用インデックスと、一覧の変更番号を保持する `listing_revision` を追加します。管理・閲覧・MCP の各 Worker が一覧に影響する書き込みと同じトランザクションで変更番号を進めます。3 つの Worker の更新後、開いていた管理画面を再読み込みしてください。
 
 #### 4. 各 Worker をデプロイ
 
@@ -631,7 +648,7 @@ npm run backup
 | Codex / Claude Code / Antigravity から Portal への接続が `401` / `403` になる | クライアント専用の Service Token が設定されていない、別クライアントのトークンを使っている、またはトークンが無効化・期限切れになっています。パスワード管理ツールの値と各設定ファイルのヘッダを確認してください。Origin 専用 Service Token をクライアントに使うと拒否されます。 |
 | 認証は通るがツール呼び出しで `401` / `403` が返る | Portal 経由の場合は、`portal:apply` の出力で `sync` が `status: ready` か、`MCP_PORTAL_TOKEN`（Workers Secret と Portal の上流認証情報）と Origin 専用 Service Token が一致しているか確認します（更新手順は [docs/mcp-portal-operations.md](docs/mcp-portal-operations.md) の 5-3 節）。直結の場合は、`src/workers/mcp/wrangler.production.jsonc` の `MCP_ACCESS_AUD` が `apply-access.mjs` 出力の `mcpOwnerAud` と一致しているか、`OWNER_EMAIL` が GitHub アカウントのプライマリ（確認済み）メールアドレスと完全一致しているか確認してください。 |
 | `publish_html` で `payload_too_large`（413）になる | UTF-8 の HTML 原本と、JSON に変換した後の送信サイズを確認してください。[サイズ上限](#セキュリティ制限値)を超える場合は、埋め込み画像の解像度や数を下げてください。 |
-| `get_document` で `document_too_large` になる | 既定の 1 回取得上限は 200,000 文字です。エラー応答内の `chunk_example` に従い `offset` と `max_chars` を指定して分割取得するか、返却された閲覧 URL から直接確認してください。 |
+| `get_document` で `document_too_large` になる | 既定の取得上限は UTF-16 で 200,000 コード単位です。`chunk_example` に従って分割取得し、続きには `chunk.next_offset` と同じ `expected_version` を使ってください。 |
 | グラフや試算が動かない | 通信（`fetch` 等）・WebRTC・`eval`・難読化・`<iframe>` などを使う資料はスクリプトを止めて開きます。右上に稲妻アイコン（「この資料を信頼して操作を有効にする」）が出ていれば、信頼できる資料の場合のみタップしてください（その表示中のみ有効、再読み込みで再確認）。外部通信・外部画像・入れ子フレーム・WebRTC はどの場合も使えないため、それらに依存する資料は動きません。 |
 | 自動実行で問題が起きた | `npx wrangler rollback --config src/workers/viewer/wrangler.production.jsonc` で閲覧用 Worker を直前の版へ戻せます（`npx wrangler deployments list --config src/workers/viewer/wrangler.production.jsonc` で版を確認）。 |
 | `429 Rate limit exceeded` が返る | Workers Rate Limiting（全体 60 req/60s・書き込み 20 req/60s）に達しています。1 分ほど待って再試行してください。 |

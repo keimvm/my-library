@@ -12,10 +12,18 @@ export class MemoryR2 {
     this.objects.set(key, typeof value === 'string' ? value : Buffer.from(value));
   }
 
-  async get(key: string) {
+  async get(key: string, options?: { range: { offset: number; length: number } }) {
     this.getCount += 1;
     const val = this.objects.get(key);
-    return val === undefined ? null : { body: val, text: async () => val.toString() };
+    if (val === undefined) return null;
+    const bytes = typeof val === 'string' ? new TextEncoder().encode(val) : val;
+    const range = options?.range;
+    const body = range ? bytes.subarray(range.offset, range.offset + range.length) : bytes;
+    return {
+      body,
+      text: async () => new TextDecoder().decode(body),
+      arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+    };
   }
 
   async head(key: string): Promise<{ size: number } | null> {
@@ -85,8 +93,14 @@ export class SqliteD1 {
     // D1 counts cascaded deletes in meta.changes as well as the directly affected rows.
     const total = this.sql.prepare('SELECT total_changes() AS n');
     const before = Number(total.get()?.n);
-    this.sql.prepare(query).run(...params);
-    return { meta: { changes: Number(total.get()?.n) - before } };
+    const statement = this.sql.prepare(query);
+    if (statement.columns().length) {
+      const results = statement.all(...params);
+      this.onRows?.(results);
+      return { results, meta: { changes: Number(total.get()?.n) - before } };
+    }
+    statement.run(...params);
+    return { results: [], meta: { changes: Number(total.get()?.n) - before } };
   }
 
   async batch(stmts: BatchStatement[]) {

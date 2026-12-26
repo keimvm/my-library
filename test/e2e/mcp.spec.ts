@@ -17,6 +17,36 @@ type DocumentResult = { isError?: boolean; structuredContent: Record<string, unk
 type SearchResult = { isError?: boolean; structuredContent: { documents: { document_id: string; url: string }[] } };
 
 test.describe('Remote MCP and shared library', () => {
+  test('get_document restarts a changed HTML revision without losing the BOM or splitting a character', async () => {
+    const prefix = '\ufeff<p>\r\n'.padEnd(999, '日');
+    const html = prefix + '𠮷野家\r\n</p>';
+    const { document_id } = await writeDocument('publish_html', { title: '分割確認', project: 'MCP', html });
+    const get = async (offset: number, expected_version?: number) => {
+      const { json } = await mcpPost(toolCall(1, 'get_document', { document_id, offset, max_chars: 1000, expected_version }));
+      return json.result as {
+        isError?: boolean;
+        content: Array<{ text: string }>;
+        structuredContent: { html: string; version: number; chunk: { next_offset: number; has_more: boolean } };
+      };
+    };
+    const first = (await get(0)).structuredContent;
+    expect(first.html).toBe(prefix);
+    expect(first.chunk.next_offset).toBe(prefix.length);
+
+    const edit = await mcpPost(toolCall(2, 'edit_document', {
+      document_id, expected_version: first.version, edits: [{ old_str: '野家', new_str: '田家' }],
+    }));
+    expect((edit.json.result as DocumentResult).structuredContent.version).toBe(2);
+    const stale = await get(first.chunk.next_offset, first.version);
+    expect(stale.isError).toBe(true);
+    expect(JSON.parse(stale.content[0].text)).toMatchObject({ error: 'conflict', status: 409 });
+    const restart = (await get(0)).structuredContent;
+    expect(restart.version).toBe(2);
+    const last = (await get(restart.chunk.next_offset, restart.version)).structuredContent;
+    expect(last.chunk.has_more).toBe(false);
+    expect(restart.html + last.html).toBe(html.replace('野家', '田家'));
+  });
+
   test('a 5 MiB HTML file full of JSON escapes round-trips through both upload routes', async ({ ownerPage: page }) => {
     const start = '<pre>';
     const end = '</pre>';

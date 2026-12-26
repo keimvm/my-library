@@ -53,7 +53,9 @@ test.describe('Viewer navigation, reading and home screen', () => {
 
     // Ordinary documents start interactive (sandbox="allow-scripts"); the disabled mode is covered above.
     await expect(page.locator('#document-sandbox')).toHaveAttribute('sandbox', 'allow-scripts');
-    await frame.locator('.toc a[href="#s2"]').click();
+    const secondSection = frame.locator('.toc a[href="#s2"]');
+    await expect(secondSection).toBeInViewport({ ratio: 1 });
+    await secondSection.click();
     await expectSectionInView('s2');
 
     // Return to top via empty fragment `#`, then jump to a Japanese ID anchor
@@ -98,6 +100,7 @@ test.describe('Viewer navigation, reading and home screen', () => {
     expect(readBox!.x).toBeGreaterThan(viewport.width / 2);
 
     const checkboxBetweenControls = page.frameLocator('#document-sandbox').getByRole('checkbox', { name: '本文の操作' });
+    await expect(checkboxBetweenControls).toBeInViewport({ ratio: 1 });
     await checkboxBetweenControls.click();
     await expect(checkboxBetweenControls).toBeChecked();
 

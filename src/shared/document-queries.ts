@@ -5,8 +5,8 @@ import { buildSearchSnippet, searchKey, tokenizeSearchQuery } from './html.js';
 import type { DocumentContentResult, DocumentFormat, DocumentRow, DocumentSummary, ProjectSummary } from './types.js';
 
 // Keep storage details out of list queries. Keyword searches add only a window of search_text.
-type SummaryRow = Omit<DocumentRow, 'r2_key' | 'content_sha256' | 'read_state_at'>;
-const SUMMARY_COLUMNS = `d.id, d.format, d.project_id, d.title, d.summary, d.tags_json, d.source,
+export type SummaryRow = Omit<DocumentRow, 'r2_key' | 'content_sha256' | 'read_state_at'>;
+export const SUMMARY_COLUMNS = `d.id, d.format, d.project_id, d.title, d.summary, d.tags_json, d.source,
   d.size_bytes, d.version, d.is_favorite, d.read_version_at, d.created_at, d.updated_at,
   d.deleted_at, d.trash_generation, p.name AS project_name`;
 
@@ -120,15 +120,29 @@ export async function loadDocumentObject<T>(
   return { row: latest, object: await read(latest) };
 }
 
+/** R2ObjectBody.text() strips a leading UTF-8 BOM. Reads and exact edits need the original string. */
+export async function readOriginalHtml(object: R2ObjectBody): Promise<string> {
+  const bytes = await object.arrayBuffer();
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+}
+
 export async function getDocumentWithContent(
   db: D1Database,
   bucket: R2Bucket,
   viewerOrigin: string,
   documentId: string,
+  expectedVersion?: number,
 ): Promise<DocumentContentResult> {
   const validId = assertValidDocumentId(documentId);
   const loaded = await loadDocumentObject(db, validId, {}, (row) => {
     if (row.format !== 'html') throw new HttpError(400, 'HTML資料のみ取得できます');
+    // Check both the initial lookup and a retry after a concurrent replacement.
+    if (expectedVersion !== undefined && row.version !== expectedVersion) {
+      throw new HttpError(
+        409,
+        `資料の版が変わりました（指定: v${expectedVersion} / 現在: v${row.version}）。取得済みの断片を破棄し、expected_version を外して先頭から取得し直してください。`,
+      );
+    }
     return bucket.get(row.r2_key);
   });
   if (!loaded) {
@@ -137,7 +151,7 @@ export async function getDocumentWithContent(
   if (!loaded.object) {
     throw new HttpError(404, '資料のHTML本体が見つかりません');
   }
-  const html = await loaded.object.text();
+  const html = await readOriginalHtml(loaded.object);
   return {
     document: toDocumentSummary(loaded.row, viewerOrigin),
     html,
@@ -149,32 +163,15 @@ export async function getDocumentWithContent(
  * keeps its row (so a concurrent create that just resolved it can still insert) but is hidden,
  * and is reused by name if a document is registered into it again.
  */
-async function listProjects(db: D1Database): Promise<ProjectSummary[]> {
-  const result = await db
-    .prepare(
-      `SELECT p.id, p.name, p.created_at, p.updated_at, d.doc_count
-       FROM projects p
-       JOIN (
-         SELECT project_id, COUNT(*) AS doc_count, MAX(updated_at) AS latest
-         FROM documents WHERE deleted_at IS NULL GROUP BY project_id
-       ) d ON d.project_id = p.id
-       ORDER BY d.latest DESC, p.name ASC`,
-    )
-    .all<{
-      id: string;
-      name: string;
-      created_at: string;
-      updated_at: string;
-      doc_count: number;
-    }>();
-
-  return (result.results ?? []).map((row) => ({
-    id: row.id,
-    name: row.name,
-    documentCount: Number(row.doc_count ?? 0),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }));
+export function projectListQuery(db: D1Database, compact: boolean) {
+  // The console's move/upload menus only need names in recent-activity order.
+  const details = compact ? '' : `, p.created_at AS createdAt, p.updated_at AS updatedAt,
+    (SELECT count(*) FROM documents WHERE project_id = p.id AND deleted_at IS NULL) AS documentCount`;
+  return db.prepare(`
+    SELECT p.id, p.name${details} FROM projects p
+    WHERE EXISTS (SELECT 1 FROM documents WHERE project_id = p.id AND deleted_at IS NULL)
+    ORDER BY (SELECT updated_at FROM documents WHERE project_id = p.id AND deleted_at IS NULL
+              ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT 1) DESC, p.name ASC`);
 }
 
 /** Chars of search_text read on each side of the earliest match; at least the snippet length (130). */
@@ -199,18 +196,18 @@ export async function listTrashedDocuments(db: D1Database, viewerOrigin: string)
        FROM documents d
        JOIN projects p ON p.id = d.project_id
        WHERE d.deleted_at IS NOT NULL
-       ORDER BY d.deleted_at DESC, d.updated_at DESC`,
+       ORDER BY d.deleted_at DESC, d.updated_at DESC, d.created_at DESC, d.id DESC`,
     )
     .all<SummaryRow>();
   return (result.results ?? []).map((row) => toDocumentSummary(row, viewerOrigin));
 }
 
-export async function listDocuments(
-  db: D1Database,
-  viewerOrigin: string,
-  options: ListDocumentsOptions = {},
-): Promise<{ documents: DocumentSummary[]; projects: ProjectSummary[] }> {
-  const tokens = [...new Set(tokenizeSearchQuery(options.query ?? ''))];
+// The management pages, their counts, and MCP use identical search and tag predicates.
+export function documentSelection(
+  options: ListDocumentsOptions,
+  tokens: string[],
+  names: Pick<ProjectSummary, 'id' | 'name'>[],
+) {
   const whereClauses: string[] = ['d.deleted_at IS NULL'];
   const params: unknown[] = [];
 
@@ -234,15 +231,7 @@ export async function listDocuments(
     }
   }
 
-  if (tokens.length > 0) {
-    await backfillSearchIndex(db, options.bucket);
-  }
-  // MCP needs names for keyword/project matching but never needs the console's counts.
-  const projects = options.includeProjects === false ? [] : await listProjects(db);
   const needsNames = tokens.length > 0 || Boolean(options.projectName?.trim());
-  const names = options.includeProjects === false && needsNames
-    ? (await db.prepare('SELECT id, name FROM projects').all<{ id: string; name: string }>()).results
-    : projects;
   const projectKeys = needsNames ? names.map(({ id, name }) => ({ id, key: searchKey(name) })) : [];
 
   if (options.projectName !== undefined && options.projectName.trim() !== '') {
@@ -252,9 +241,6 @@ export async function listDocuments(
     const matchingIds = projectKeys
       .filter((project) => project.key === projectKey)
       .map((project) => project.id);
-    if (matchingIds.length === 0) {
-      return { documents: [], projects };
-    }
     // One JSON parameter keeps any number of matching projects under D1's bound-parameter limit.
     whereClauses.push('d.project_id IN (SELECT value FROM json_each(?))');
     params.push(JSON.stringify(matchingIds));
@@ -289,13 +275,6 @@ export async function listDocuments(
   }
 
   const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
-  let limitSql = '';
-  if (options.limit !== undefined) {
-    const safeLimit = Math.max(1, Math.min(50, Math.trunc(options.limit)));
-    limitSql = 'LIMIT ?';
-    params.push(safeLimit);
-  }
-
   // Return one small window around the earliest body match, even for multi-part documents.
   const selectParams: unknown[] = [];
   let snippetSourceSql = '';
@@ -311,12 +290,41 @@ export async function listDocuments(
     selectParams.push(SNIPPET_SOURCE_CONTEXT * 2 + longestToken, tokens.length === 1 ? tokens[0] : JSON.stringify(tokens));
   }
 
+  return { whereSql, params, columns: SUMMARY_COLUMNS + snippetSourceSql, selectParams };
+}
+
+export const LIST_ORDER = 'd.updated_at DESC, d.created_at DESC, d.id DESC';
+
+export async function listDocuments(
+  db: D1Database,
+  viewerOrigin: string,
+  options: ListDocumentsOptions = {},
+): Promise<{ documents: DocumentSummary[]; projects: ProjectSummary[] }> {
+  const tokens = [...new Set(tokenizeSearchQuery(options.query ?? ''))];
+  if (tokens.length > 0) {
+    await backfillSearchIndex(db, options.bucket);
+  }
+  // MCP needs names for keyword/project matching but never needs the console's counts.
+  const projects = options.includeProjects === false ? []
+    : (await projectListQuery(db, false).all<ProjectSummary>()).results;
+  const needsNames = tokens.length > 0 || Boolean(options.projectName?.trim());
+  const names = options.includeProjects === false && needsNames
+    ? (await db.prepare('SELECT id, name FROM projects').all<{ id: string; name: string }>()).results
+    : projects;
+  const { whereSql, params, columns, selectParams } = documentSelection(options, tokens, names);
+  let limitSql = '';
+  if (options.limit !== undefined) {
+    const safeLimit = Math.max(1, Math.min(50, Math.trunc(options.limit)));
+    limitSql = 'LIMIT ?';
+    params.push(safeLimit);
+  }
+
   const sql = `
-    SELECT ${SUMMARY_COLUMNS}${snippetSourceSql}
+    SELECT ${columns}
     FROM documents d
     JOIN projects p ON p.id = d.project_id
     ${whereSql}
-    ORDER BY d.updated_at DESC, d.created_at DESC
+    ORDER BY ${LIST_ORDER}
     ${limitSql}
   `;
 

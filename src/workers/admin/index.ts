@@ -4,8 +4,6 @@ import {
   deleteDocumentWithTitleCheck,
   getDocumentRowById,
   HttpError,
-  listDocuments,
-  listTrashedDocuments,
   moveDocumentProject,
   patchDocumentState,
   purgeExpiredTrash,
@@ -15,7 +13,7 @@ import {
   updateDocument,
 } from '../../shared/db.js';
 import { MAX_ADMIN_HTML_BYTES, MAX_ADMIN_JSON_BODY_BYTES } from '../../shared/document-limits.js';
-import { base64ToBytes, sha256Hex } from '../../shared/html.js';
+import { base64ToBytes } from '../../shared/html.js';
 import { readPdfUpload } from '../../shared/pdf.js';
 import {
   ADMIN_CSP,
@@ -36,6 +34,7 @@ import type {
 import type { BaseWorkerEnv } from '../../shared/worker-env.js';
 import { forceColorScheme, readThemePreference, themeCookieHeader } from '../../shared/theme.js';
 import { ADMIN_ASSETS } from '../../generated/admin-assets.js';
+import { listOwnerDocuments } from './listing.js';
 import { handleDocumentRequest } from '../viewer/index.js';
 
 const MAX_CONTROL_JSON_BODY_BYTES = 64 * 1024;
@@ -203,23 +202,7 @@ async function handleOwnerApiRoute(request: Request, env: BaseWorkerEnv, url: UR
   }
 
   if (pathname === '/api/owner/documents' && method === 'GET') {
-    const query = url.searchParams.get('q') ?? '';
-    const projectId = url.searchParams.get('projectId') ?? undefined;
-    const consoleView = url.searchParams.get('view') === 'console';
-    const [{ documents, projects }, trash] = await Promise.all([
-      listDocuments(env.DB, env.VIEWER_ORIGIN, { query, projectId, bucket: env.DOCUMENTS_BUCKET }),
-      consoleView && query.trim() ? [] : listTrashedDocuments(env.DB, env.VIEWER_ORIGIN),
-    ]);
-    if (consoleView) {
-      // The open console can revalidate its in-memory view without caching private
-      // responses. Hash the actual representation, including moves and read state.
-      const body = JSON.stringify({ documents, projects: projects.map(({ id, name }) => ({ id, name })), trash, query });
-      const etag = `W/"${await sha256Hex(body)}"`;
-      const headers = baseSecurityHeaders(NON_DOCUMENT_CSP, { 'Content-Type': 'application/json; charset=utf-8', ETag: etag });
-      if (request.headers.get('If-None-Match') === etag) return new Response(null, { status: 304, headers });
-      return new Response(body, { headers });
-    }
-    return jsonResponse({ documents, projects, trash, query, generatedAt: new Date().toISOString() });
+    return listOwnerDocuments(request, env, url);
   }
 
   if (create) {
