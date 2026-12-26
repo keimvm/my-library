@@ -74,7 +74,11 @@ async function checkSchedule(initial: (number | null)[], steps: Step[], staleQue
         db.batch = batch;
         for (const [n, { index, action }] of steps.entries()) {
           const id = ids[index];
-          if (action === 'restore') await restoreDocument(d1, VIEWER, id);
+          if (action === 'restore') {
+            const entry = db.doc(id);
+            assert.ok(entry);
+            await restoreDocument(d1, VIEWER, id, Number(entry.version), Number(entry.trash_generation));
+          }
           if (action === 'trash') await trashDocument(d1, VIEWER, id);
           if (action === 'update') await updateDocument(d1, bucket, VIEWER, id, { html: `<p>edit ${n}</p>` });
         }

@@ -97,7 +97,7 @@ test('permanent deletion rechecks the version in the delete batch even when the 
   assert.ok(deletedAt);
 
   db.beforeNextBatch = async () => {
-    await restoreDocument(d1, VIEWER, id);
+    await restoreDocument(d1, VIEWER, id, version, trashGeneration);
     const updated = await updateDocument(d1, bucket, VIEWER, id, { html: '<p>v2</p>' });
     await trashDocument(d1, VIEWER, id, updated.version);
     db.sql.prepare('UPDATE documents SET deleted_at = ?, trash_generation = ? WHERE id = ?')
@@ -162,7 +162,8 @@ test('trashDocument hides a document everywhere but keeps it restorable with its
   assert.deepEqual(trash.map((doc) => doc.id), [created.id]);
 
   // Restore brings back the same URL, project, tags, and states.
-  const restored = await restoreDocument(d1, VIEWER, created.id);
+  const restore = () => restoreDocument(d1, VIEWER, created.id, trashed.version, trashed.trashGeneration);
+  const restored = await restore();
   assert.equal(restored.viewerUrl, created.viewerUrl);
   assert.equal(restored.projectName, 'Alpha');
   assert.deepEqual(restored.tags, ['keep']);
@@ -171,7 +172,35 @@ test('trashDocument hides a document everywhere but keeps it restorable with its
   assert.equal(restored.deletedAt, null);
   assert.deepEqual((await listDocuments(d1, VIEWER, { query: 'trash-body' })).documents.map((doc) => doc.id), [created.id]);
   assert.deepEqual(await listTrashedDocuments(d1, VIEWER), []);
-  await assert.rejects(() => restoreDocument(d1, VIEWER, created.id), (err) => err instanceof HttpError && err.status === 404);
+  await assert.rejects(restore, (err) => err instanceof HttpError && err.status === 404);
+});
+
+test('undo stays bound to the original trash write if another tab restores and re-trashes before the response', async (t) => {
+  const { db, d1, bucket, r2 } = createStorage(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
+  const { id, version } = await createDocument(d1, bucket, VIEWER, {
+    project: 'P', title: 'Report', html: '<p>same revision</p>',
+  });
+  const batch = db.batch.bind(db);
+  db.batch = async statements => {
+    db.batch = batch;
+    const result = await batch(statements);
+    await restoreDocument(d1, VIEWER, id, version, 1);
+    await trashDocument(d1, VIEWER, id, version);
+    return result;
+  };
+
+  const first = await trashDocument(d1, VIEWER, id, version);
+  const [second] = await listTrashedDocuments(d1, VIEWER);
+  assert.equal(first.trashGeneration, 1);
+  assert.equal(second.trashGeneration, 2);
+  assert.equal(first.deletedAt, second.deletedAt);
+  assert.equal(first.version, second.version);
+  await assert.rejects(restoreDocument(d1, VIEWER, id, first.version, first.trashGeneration), { status: 409 });
+  assert.deepEqual(await listTrashedDocuments(d1, VIEWER), [second]);
+  assert.deepEqual([...r2.objects.values()], ['<p>same revision</p>']);
+  const restored = await restoreDocument(d1, VIEWER, id, second.version, second.trashGeneration);
+  assert.equal(restored.deletedAt, null);
 });
 
 test('a retried idempotent registration after trashing creates a new document', async (t) => {
@@ -270,7 +299,7 @@ test('manual purge cannot remove a new trash entry made in the same millisecond'
   const first = await trashDocument(d1, VIEWER, id);
   assert.ok(first.deletedAt);
   db.beforeNextBatch = async () => {
-    await restoreDocument(d1, VIEWER, id);
+    await restoreDocument(d1, VIEWER, id, version, first.trashGeneration);
     const second = await trashDocument(d1, VIEWER, id);
     assert.equal(first.deletedAt, second.deletedAt);
   };

@@ -108,7 +108,7 @@ npm run dev:viewer
 
 **3. ログイン済みのブラウザーを開く**（ターミナル 3）
 
-ターミナル 2 にも `Ready` と表示されたら、次のブロックをまとめて実行します。[テスト用のログイン処理](test/e2e/helpers.ts) を使い、管理画面と閲覧画面の両方にログインした Chromium を開きます。
+ターミナル 2 にも `Ready` と表示されたら、次のブロックをまとめて実行します。[テスト用のログイン処理](test/e2e/helpers.ts) を使い、管理画面と閲覧画面の両方にログインした Chromium を開きます。手動起動時は既定で管理画面のポート 8787 と閲覧画面のポート 8788 に接続するため、E2E 用の環境変数は不要です。
 
 ```bash
 node --import tsx --input-type=module <<'JS'
@@ -151,7 +151,7 @@ Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクラ
 | **管理用 Worker** | `src/workers/admin/` (`my-library-admin`) | 管理画面、プロジェクト別一覧、全文・タグ検索、未読/お気に入り同期、プロジェクト移動、HTML と PDF の登録・差し替え・ダウンロード、HTML の「AIに質問する…」、ゴミ箱（移動・復元・タイトル確認つき完全削除）、日次 Cron Trigger による 30 日経過分の自動完全削除。iPhone のホーム画面から起動したときは、HTML を Viewer と同じ処理（`handleDocumentRequest`）で Admin オリジンの `/d/<id>` に表示（iOS は別オリジンを Safari View Controller で開くため） |
 | **閲覧用 Worker** | `src/workers/viewer/` (`my-library-view`) | `/d/<id>` で PDF を直接配信し、HTML を隔離表示。HTML のスクリプトは自動で実行し、通信・WebRTC・動的実行・難読化・入れ子フレームを使う資料だけスクリプト無効で開いて右上の稲妻アイコン（質問アイコンの左隣）で有効化（その表示中のみ、押すとアイコンは消える）。既読ボタン左隣の質問アイコンで ChatGPT・Gemini・Claude から質問先を選択（ゴミ箱内の資料では非表示）。「既読にして戻る」（`POST /d/<id>/read`、同一オリジンのみ受付）で表示した版を既読にして一覧に戻る。開くだけでは未読のまま。ゴミ箱内の資料は既読ボタンの代わりに「ゴミ箱」表示を出して読み取り専用でプレビュー |
 | **MCP Worker** | `src/workers/mcp/` (`my-library-mcp`) | ステートレスなリモート MCP サーバー（`agents/mcp/server` の `createMcpHandler` + `@modelcontextprotocol/server` v2 + `zod` v4 + Streamable HTTP）。5 ツール＋設計ガイド 1 リソースを提供し、Rate Limiting と Access JWT 検証を強制 |
-| **D1** | `migrations/0001_initial.sql` 〜 `0009_document_format.sql` | プロジェクト、資料メタデータ（`format` / `summary` / `tags_json` / `source`）、タグ索引（`document_tags`）、NFKC 正規化済み検索索引、状態同期、ゴミ箱（`deleted_at`）、冪等性キー、R2 後片付けキュー |
+| **D1** | `migrations/0001_initial.sql` 〜 `0011_cleanup_not_before.sql` | プロジェクト、資料メタデータ（`format` / `summary` / `tags_json` / `source`）、タグ索引（`document_tags`）、NFKC 正規化済み検索索引、状態同期、ゴミ箱（`deleted_at`）、冪等性キー、R2 後片付けキュー |
 | **R2** | `my-library-documents`（非公開） | バージョン付き不変キー（末尾は `.html` または `.pdf`）で原本を保存。`r2.dev` 公開配信・カスタムドメインはいずれも無効 |
 | **Cloudflare Access** | `config/access.example.json`, `scripts/apply-access.mjs` | Admin・Viewer は本人 GitHub SSO、MCP は本人 GitHub SSO + Managed OAuth（DCR 有効）の計 3 アプリ |
 | **MCP Server Portal** | `config/mcp-portal.example.json`, `scripts/apply-mcp-portal.mjs` | AI クライアントの共通入口 `https://mcp.example.com/mcp`。Portal 用 Access アプリ（本人 GitHub SSO + Managed OAuth / DCR + ローカルエージェント用 Service Token）、上流 MCP サーバー `my-library`、Origin 専用 Service Token、DNS CNAME を管理 |
@@ -212,7 +212,7 @@ MCP は HTML 資料のみを扱います。全ツールに OAuth 認証前提の
 
 #### 2. `search_documents`
 
-検索語と検索対象をともに NFKC 正規化して照合するため、全角・半角の違いを問わず一致します。強調やリンクのタグをまたぐ語も検索できます。長文の検索用テキストは D1 に分割して保存し、20 万文字を超えた部分も検索対象にします。検索結果に HTML 全文は含めません。
+検索語と検索対象をともに NFKC 正規化して小文字で照合します。全角・半角の違いを問わず、`café` で本文の `CAFÉ` も見つかります。強調やリンクのタグをまたぐ語も検索できます。長文の検索用テキストは D1 に分割して保存し、20 万文字を超えた部分も検索対象にします。検索結果に HTML 全文は含めません。
 
 - **入力**:
   - `query`（必須, 最大 300 文字）: 検索キーワード（空文字で最新一覧を取得可能）
@@ -387,8 +387,9 @@ Worker は [db.ts](src/shared/db.ts) から資料を操作します。たとえ�
 | 変更したい箇所 | 主な実装 | 関連するテスト |
 | --- | --- | --- |
 | 登録・差し替え・部分編集 | [入力検証と置換](src/shared/document-input.ts)、[入力と応答の型](src/shared/types.ts)、[上限と保持期間](src/shared/document-limits.ts) | [入力と省略値](test/unit/document-input.test.ts)、[更新時の整合性](test/unit/db-consistency.test.ts) |
-| 検索・一覧・本文取得 | [照会と一覧用データの組み立て](src/shared/document-queries.ts)、[検索用の本文抽出](src/shared/html.ts)、[長文の分割と索引の更新](src/shared/document-search.ts) | [検索](test/unit/db-search.test.ts)、[長文と移行](test/unit/document-search.test.ts)、[一覧](test/unit/listing.test.ts) |
-| 既読・移動・ゴミ箱・R2 の回収 | [書き込み処理](src/shared/db.ts)、[管理 API と日次処理](src/workers/admin/index.ts) | [管理 API](test/unit/admin-api.test.ts)、[ゴミ箱](test/unit/db-trash.test.ts)、[削除と復元の競合](test/unit/trash-purge.test.ts) |
+| 検索・一覧・本文取得 | [照会と一覧用データの組み立て](src/shared/document-queries.ts)、[検索用の本文抽出](src/shared/html.ts)、[長文の分割と索引の更新](src/shared/document-search.ts) | [検索](test/unit/db-search.test.ts)、[長文と移行](test/unit/document-search.test.ts)、[一覧](test/unit/listing.test.ts)、[管理画面と MCP からの検索](test/e2e/search.spec.ts) |
+| 既読・移動・ゴミ箱・R2 の回収 | [書き込み処理](src/shared/db.ts)、[管理 API と日次処理](src/workers/admin/index.ts) | [管理 API](test/unit/admin-api.test.ts)、[ゴミ箱](test/unit/db-trash.test.ts)、[削除と復元の競合](test/unit/trash-purge.test.ts)、[別タブからの復元](test/e2e/app.spec.ts)、[保存失敗時の回収](test/unit/db-consistency.test.ts) |
+| バックアップと復旧 | [取得と照合](scripts/backup.mjs)、[検証と復元](scripts/restore.mjs)、[D1 取り込み用 SQL の生成](scripts/restore-sql.mjs) | [形式別の復元と異常時の中止](test/unit/backup.test.ts)、[長文を含むローカル D1 への復旧](test/e2e/restore.spec.ts) |
 | 管理画面・アップロード | [画面](web/index.html)、[操作](web/console.js)、[アセット生成](scripts/build-assets.mjs) | [一覧操作](test/e2e/console.spec.ts)、[読書リストと閲覧後の復帰](test/e2e/reading-list.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
 | PDF の登録・配信 | [バイナリ受信と形式検証](src/shared/pdf.ts)、[管理 API](src/workers/admin/index.ts)、[原本配信](src/workers/viewer/index.ts) | [失敗時の保護と検索](test/unit/pdf.test.ts)、[登録・管理・50 MiB の転送](test/e2e/pdf.spec.ts) |
 | 閲覧・資料の隔離 | [Viewer](src/workers/viewer/index.ts)、[本文の加工](src/shared/html.ts)、[CSP](src/shared/security.ts) | [閲覧](test/e2e/viewer.spec.ts)、[隔離](test/e2e/isolation.spec.ts) |
@@ -532,13 +533,15 @@ npm run configure:workers
 npx wrangler d1 migrations apply my-library-db --remote --config src/workers/admin/wrangler.production.jsonc
 ```
 
-**Worker のデプロイ前に、`0009` までのマイグレーションを適用してください。** 既存の資料は残ります。
+**Worker のデプロイ前に、`0011` までのマイグレーションを適用してください。** 既存の資料は残ります。
 
 - `0003` で検索用の正規化キーを、`0004` でゴミ箱に移した日時を保存する列を追加します。Admin Worker のデプロイで日次削除の Cron Trigger が毎日 03:17（日本時間）に設定されます。
 - `0005` と `0006` は検索用データの補完と資料の一覧表示に使うインデックスを追加します。
-- `0007` は長文の検索用テーブルを追加します。既存資料はキーワード検索のたびに最大 4 件ずつ R2 の原本から索引を作り直します。再構築が済むまでは古い索引で検索します。ゴミ箱内の資料は復元後に処理します。新規登録と本文の差し替えは保存時に索引を作ります。
-- `0008` は資料をゴミ箱へ移すたびに増える番号を追加します。手動の完全削除では、確認画面の番号と本文の版が現在の資料と一致するかを確認します。更新前から開いていた管理画面では一覧を再読み込みしてください。
+- `0007` は長文の検索用テーブルを追加します。
+- `0008` は資料をゴミ箱へ移すたびに増える番号を追加します。復元・「元に戻す」・手動の完全削除では、画面に表示したときの番号と本文の版が現在の資料と一致するかを確認します。更新前から開いていた管理画面は再読み込みしてください。
 - `0009` は資料の形式を保存する列を追加します。既存の資料はすべて HTML として扱います。原本の移動や再登録は不要です。
+- `0010` は本文検索用の小文字の列と、索引を作成した原本のキーを追加します。`</head>` が省略された HTML も含め、既存の HTML はキーワード検索のたびに最大 4 件ずつ R2 の原本から索引を作り直します。処理前の資料には古い索引を使うため、すべての検索結果に反映されるまで数回の検索が必要な場合があります。ゴミ箱内の資料は復元後に処理し、新規登録や本文の差し替えでは保存時に索引を作ります。
+- `0011` は R2 の回収キューに再試行の開始時刻を追加します。保存エラーの後に原本の存在を確認できなければ、すぐに削除を試み、5 分経過後の書き込みや日次処理で再度回収します。既存のキューと通常の削除失敗時の再試行には待ち時間を設けません。
 
 #### 4. 各 Worker をデプロイ
 
@@ -577,12 +580,11 @@ npm run verify:prod -- \
 npm run backup
 # → backups/<YYYYMMDD-HHMMSS>/
 #     my-library-db.sql   D1 全体の SQL エクスポート
-#     r2-objects/docs/…   エクスポートした SQL の documents.r2_key が参照する R2 上の HTML 本体
-#     manifest.json       取得した資料 ID・R2 キー・SHA-256 の一覧
+#     r2-objects/docs/…   ゴミ箱を含め、SQL から参照されている HTML と PDF の原本
+#     manifest.json       SQL の SHA-256、資料ごとの ID・形式・R2 キー・SHA-256
 ```
 
-- 取得する R2 キーはエクスポートした SQL から決め、各 HTML を `content_sha256` と照合します。バックアップ中に資料が更新されて照合できない資料があれば失敗として終了するので、再実行してください。
-
+- エクスポートした SQL の `documents.r2_key` から取得対象を決め、各原本の SHA-256 を `content_sha256` と照合します。資料の更新などで取得や照合に失敗した場合は、バックアップを取り直してください。`manifest.json` は全件成功したときだけ作成されます。
 - Wrangler のログイン（または `CLOUDFLARE_API_TOKEN`）を使い、Cloudflare 上のデータは一切変更しません。
 - 出力ディレクトリは所有者のみアクセス可能（`0700`・子プロセスも `umask 077`）で作成されます。`--out <dir>` / `--database <name>` / `--bucket <name>` で出力先・対象を変更できます。
 
@@ -590,24 +592,23 @@ npm run backup
 
 ### 復旧
 
-対象アカウントを確認し、`npm run configure:workers` で復旧先の設定を生成します。
+1. **手元で検証する**　検証時にメモリ上の SQLite で SQL を実行するため、自分で取得した信頼できるバックアップを指定してください。`--apply` を付けなければ Cloudflare には接続しません。
+   ```bash
+   node scripts/restore.mjs --from "backups/<YYYYMMDD-HHMMSS>"
+   ```
+   SQL と `manifest.json` の資料一覧、原本の有無と SHA-256 を照合します。以前のバックアップで SQL のハッシュや形式が記録されていない場合も検証できます。SQL のハッシュは記録がある場合に照合し、`format` 列のない旧版の SQL はすべて HTML として扱います。
 
-1. **R2 を先に復元**（D1 の `r2_key` が参照するオブジェクトを戻す）:
+   SQL ファイルが [D1 の 1 文あたりの上限](https://developers.cloudflare.com/d1/platform/limits/)（100,000 バイト）を超える場合、元のファイルを保ったまま一時ディレクトリに取り込み用の SQL を作ります。長い検索用テキストは複数の文に分け、SQLite の内部統計は除きます。各文が上限に収まることを確認し、転送前に生成した SQL を手元で実行して元の資料一覧と照合します。一時ファイルは検証・復旧の終了時に削除します。
+2. **R2 と D1 を復元する**　復旧先のアカウント、空の D1、非公開の R2 バケットを確認し、復旧中は他の書き込みを止めます。`--apply` は指定先に書き込み、R2 の同名キーを上書きします。D1 への取り込みも追加の確認なしで始まります。
    ```bash
-   cd "backups/<YYYYMMDD-HHMMSS>/r2-objects"
-   find docs -type f | while read -r key; do
-     npx wrangler r2 object put "my-library-documents/$key" --remote --file "$key" \
-       --content-type "text/html; charset=utf-8" --config ../../../src/workers/admin/wrangler.production.jsonc
-   done
-   cd -
+   npm run configure:workers &&
+   node scripts/restore.mjs --from "backups/<YYYYMMDD-HHMMSS>" --apply \
+     --database my-library-db --bucket my-library-documents
    ```
-2. **D1 を復元**:
-   ```bash
-   npx wrangler d1 execute my-library-db --remote \
-     --file "backups/<YYYYMMDD-HHMMSS>/my-library-db.sql" \
-     --config src/workers/admin/wrangler.production.jsonc
-   ```
-3. **Access 保護・Worker 疎通を再確認**:
+   [復旧スクリプト](scripts/restore.mjs) が全件のローカル検証を繰り返し、HTML は `text/html; charset=utf-8`、PDF は `application/pdf` で R2 に保存します。1 件ずつ再取得して SHA-256 を確かめ、すべて一致した後に D1 へ SQL を取り込みます。資料の情報は D1 に復元され、R2 のカスタムメタデータは再作成されません。
+
+   原本の欠落、照合の不一致、R2 の転送失敗があれば D1 を変更せずに停止します。すでに転送した原本は R2 に残ります。D1 への取り込み開始後にエラーが出た場合は、取り込みが完了している可能性もあるため、再実行前に D1 の状態を確認してください。
+3. **復旧結果を確認する**　旧版から復元した場合は[未適用のマイグレーション](#3-設定を生成して本番-d1-にマイグレーションを適用)を確認します。Access の保護と Worker の疎通を再確認し、本人として HTML・PDF の閲覧と原本のダウンロードを試します。
    ```bash
    npm run verify:prod -- \
      --admin "https://library.example.com" \
@@ -646,7 +647,7 @@ npm run backup
 サンプルをローカルで試すだけなら Cloudflare へのデプロイは不要です。本番の費用は契約プラン、保存量、閲覧・検索回数などで変わります。独自ドメインの取得・更新費用も確認してください。
 
 - [Workers](https://developers.cloudflare.com/workers/platform/pricing/) では 3 つの Worker のリクエストと CPU 使用量、日次のゴミ箱処理が対象です。
-- [R2](https://developers.cloudflare.com/r2/pricing/) には HTML 本体を保存します。ゴミ箱内の資料も完全削除まで容量を使います。
+- [R2](https://developers.cloudflare.com/r2/pricing/) には HTML と PDF の原本を保存します。ゴミ箱内の資料も完全削除まで容量を使います。
 - [D1](https://developers.cloudflare.com/d1/platform/pricing/) では、保存量に加えて本文検索などで読み取る行数や書き込み行数を確認します。
 
 </details>

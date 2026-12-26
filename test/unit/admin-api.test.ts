@@ -214,6 +214,9 @@ test('owner API moves documents to the trash, lists and restores them, and purge
     { title: '捨てる資料', project: 'P', html: '<html><body>x</body></html>' },
   );
   const docId = String(created.body.document.id);
+  const restore = (entry: DocumentSummary) => call('POST', `/api/owner/documents/${docId}/restore`, {
+    expectedVersion: entry.version, expectedTrashGeneration: entry.trashGeneration,
+  });
   const purge = (expectedVersion?: number, expectedTrashGeneration?: number) =>
     call('DELETE', `/api/owner/documents/${docId}`, { confirmTitle: '捨てる資料', expectedVersion, expectedTrashGeneration });
 
@@ -230,7 +233,7 @@ test('owner API moves documents to the trash, lists and restores them, and purge
   assert.deepEqual(listing.documents, []);
   assert.deepEqual(listing.trash.map((doc) => doc.id), [docId]);
 
-  const restored = await call('POST', `/api/owner/documents/${docId}/restore`, {});
+  const restored = await restore(trashed.body.document);
   assert.equal(restored.status, 200);
   assert.equal(restored.body.document.deletedAt, null);
   listing = await list();
@@ -256,7 +259,32 @@ test('owner API moves documents to the trash, lists and restores them, and purge
   assert.deepEqual(listing.documents, []);
   assert.deepEqual(listing.trash, []);
   assert.equal(r2.objects.size, 0);
-  assert.equal((await call('POST', `/api/owner/documents/${docId}/restore`, {})).status, 404);
+  assert.equal((await restore(again.body.document)).status, 404);
+});
+
+test('owner restore requires the displayed version and trash generation, including legacy generation zero', async (t) => {
+  const { db, env } = createLocalWorker(t);
+  const created = await adminWorker.fetch(
+    ownerRequest('POST', '/api/owner/documents', { title: '旧資料', project: 'P', html: '<p>本文</p>' }), env,
+  );
+  const { document: { id } } = await created.json() as { document: DocumentSummary };
+  // An entry trashed before migration 0008 still has generation zero.
+  const deletedAt = new Date().toISOString();
+  db.sql.prepare('UPDATE documents SET deleted_at = ? WHERE id = ?').run(deletedAt, id);
+  const restore = (body: Record<string, unknown>) =>
+    adminWorker.fetch(ownerRequest('POST', `/api/owner/documents/${id}/restore`, body), env);
+  for (const body of [
+    {}, { expectedVersion: 1 }, { expectedTrashGeneration: 0 },
+    { expectedVersion: '1', expectedTrashGeneration: 0 },
+    ...[-1, 0.5, '0', null, Number.MAX_SAFE_INTEGER + 1].map(expectedTrashGeneration => ({ expectedVersion: 1, expectedTrashGeneration })),
+  ]) {
+    assert.equal((await restore(body)).status, 400);
+  }
+  assert.equal((await restore({ expectedVersion: 2, expectedTrashGeneration: 0 })).status, 409);
+  assert.equal((await restore({ expectedVersion: 1, expectedTrashGeneration: 1 })).status, 409);
+  assert.equal(db.doc(id)?.deleted_at, deletedAt);
+  assert.equal((await restore({ expectedVersion: 1, expectedTrashGeneration: 0 })).status, 200);
+  assert.equal(db.doc(id)?.deleted_at, null);
 });
 
 test('scheduled handler purges expired trash', async (t) => {

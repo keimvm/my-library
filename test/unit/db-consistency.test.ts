@@ -12,6 +12,7 @@ import {
   purgeExpiredTrash,
   updateDocument,
 } from '../../src/shared/db.js';
+import { samplePdf } from '../pdf.js';
 import { createStorage, type MemoryR2, type SqliteD1 } from './helpers.js';
 
 const VIEWER = 'https://viewer.example';
@@ -27,6 +28,84 @@ function holdPuts(r2: MemoryR2, count: number) {
   };
   return { started: started.promise, release: release.resolve };
 }
+
+function loseNextPutResponse(r2: MemoryR2) {
+  const put = r2.put.bind(r2);
+  r2.put = async (key, value) => {
+    r2.put = put;
+    await put(key, value);
+    throw new Error('Simulated lost R2 response after put');
+  };
+}
+
+test('a lost R2 put response leaves no orphan and registration can retry with the same key', async (t) => {
+  const { db, r2, d1, bucket } = createStorage(t);
+  const payload = { project: 'P', title: 'Doc', html: '<p>original</p>' };
+  const register = () => createDocument(d1, bucket, VIEWER, payload, 'same-key');
+  loseNextPutResponse(r2);
+  await assert.rejects(register, /Simulated lost R2 response after put/);
+  assert.equal(db.count('documents'), 0);
+  assert.equal(db.count('ingest_idempotency'), 0);
+  assert.equal(db.count('r2_cleanup_queue'), 0);
+  assert.equal(r2.objects.size, 0);
+
+  const created = await register();
+  assert.equal(created.created, true);
+  assert.equal((await register()).id, created.id);
+  assert.equal(r2.objects.size, 1);
+  assert.equal((await getDocumentWithContent(d1, bucket, VIEWER, created.id)).html, payload.html);
+});
+
+test('a lost PDF put response preserves the old revision and retries a failed cleanup', async (t) => {
+  const { db, r2, d1, bucket } = createStorage(t);
+  const pdf = samplePdf();
+  const { id } = await createDocument(d1, bucket, VIEWER, { project: 'P', title: 'Doc', pdf });
+  const before = db.doc(id)!;
+  const replacement = samplePdf(2);
+  const replace = () => updateDocument(d1, bucket, VIEWER, id, { pdf: replacement, expectedVersion: 1 });
+  loseNextPutResponse(r2);
+  r2.failNextDelete = true;
+  await assert.rejects(replace, /Simulated lost R2 response after put/);
+  assert.deepEqual(db.doc(id), before);
+  assert.equal(r2.objects.size, 2);
+  assert.equal(db.count('r2_cleanup_queue'), 1);
+
+  await purgeExpiredTrash(d1, bucket);
+  assert.equal(db.count('r2_cleanup_queue'), 0);
+  assert.deepEqual([...r2.objects.entries()], [[before.r2_key, pdf]]);
+  assert.equal((await replace()).version, 2);
+  assert.deepEqual([...r2.objects.entries()], [[db.doc(id)?.r2_key, replacement]]);
+});
+
+test('cleanup rechecks an R2 put that finishes after the first deletion', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
+  const { db, r2, d1, bucket } = createStorage(t);
+  const payload = { project: 'P', title: 'Original', html: '<p>original</p>' };
+  const { id } = await createDocument(d1, bucket, VIEWER, payload);
+  const before = db.doc(id)!;
+  const put = r2.put.bind(r2);
+  const pending: Parameters<MemoryR2['put']>[] = [];
+  r2.put = async (...args) => {
+    pending.push(args);
+    throw new Error('Simulated timeout before R2 commit');
+  };
+  await assert.rejects(updateDocument(d1, bucket, VIEWER, id, { html: '<p>late</p>' }), /Simulated timeout/);
+  assert.equal(r2.deleteCalls, 1);
+  assert.equal(pending.length, 1);
+  // An unrelated write and a sweep may both run before the PUT settles.
+  r2.put = put;
+  const other = await createDocument(d1, bucket, VIEWER, { ...payload, title: 'Other' });
+  const otherKey = db.doc(other.id)?.r2_key;
+  await purgeExpiredTrash(d1, bucket);
+  assert.equal(db.count('r2_cleanup_queue'), 1);
+  await put(...pending[0]);
+  assert.equal(r2.objects.size, 3);
+  t.mock.timers.tick(5 * 60_000);
+  await purgeExpiredTrash(d1, bucket);
+  assert.deepEqual(db.doc(id), before);
+  assert.deepEqual([...r2.objects.entries()], [[before.r2_key, payload.html], [otherKey, payload.html]]);
+  assert.equal(db.count('r2_cleanup_queue'), 0);
+});
 
 test('createDocument rolls back R2 object if D1 write fails and leaves nothing dangling', async (t) => {
   const { db, r2, d1, bucket } = createStorage(t);

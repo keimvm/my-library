@@ -66,10 +66,18 @@ export function extractSearchText(html: string): string {
     .replace(/<style\b[^<>]*>[\s\S]*?(?:<\/style\s*>|$)/gi, ' ')
     .replace(/<noscript\b[^<>]*>[\s\S]*?(?:<\/noscript\s*>|$)/gi, ' ')
     .replace(/<svg\b[^<>]*class\s*=\s*["'][^"']*\bbrief-defs\b[^"']*["'][^<>]*>[\s\S]*?(?:<\/svg\s*>|$)/gi, ' ')
-    .replace(/<(head|template)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ');
+    .replace(/<template(?=[\s/>])[^<>]*>[\s\S]*?(?:<\/template\s*>|$)/gi, ' ');
+
+  // Both </head> and <body> are optional. An SVG also ends the head, and
+  // its <title> is searchable text that may use the self-closing <title/>.
+  // Find the opening title first so literal markup in its text cannot end the head.
+  const first = /<(title|\/head|body|svg)(?=[\s/>])/i.exec(withoutNoise);
+  const content = first?.[1].toLowerCase() === 'title'
+    ? withoutNoise.replace(/<title(?=[\s/>])[^<>]*>[\s\S]*?(?:<\/title\s*>|$)/i, ' ')
+    : withoutNoise;
 
   // Inline formatting can split a single word. Keep explicit whitespace and block separators.
-  const text = withoutNoise
+  const text = content
     .replace(/<\/?(?:a|abbr|b|bdi|bdo|cite|code|del|dfn|em|i|ins|kbd|mark|q|s|samp|small|span|strong|sub|sup|time|u|var|wbr)(?=[\s/>])[^<>]*>/gi, '')
     .replace(/<[^<>]+>/g, ' ');
   return normalizeForSearch(decodeHtmlEntities(text))
@@ -80,6 +88,23 @@ export function extractSearchText(html: string): string {
 /** Unicode normalization shared by stored search columns and search queries. */
 export function normalizeForSearch(text: string): string {
   return text.normalize('NFKC');
+}
+
+/**
+ * Keep snippet positions aligned with lowercase matches. Capital dotted I is
+ * the one character whose default Unicode lowercase expands to two code points.
+ */
+export function alignSearchText(text: string): string {
+  return text.replaceAll('\u0130', 'I\u0307');
+}
+
+/** Do not split a surrogate pair or the two units of a decomposed dotted I. */
+export function searchSliceBoundary(text: string, index: number): number {
+  if (index <= 0 || index >= text.length) return index;
+  const code = text.charCodeAt(index);
+  if (code >= 0xdc00 && code <= 0xdfff) return index - 1;
+  if (code === 0x0307 && text[index - 1] === 'I') return index - 1;
+  return index;
 }
 
 /** Case-insensitive match key: tags (document_tags.tag_lower), project names, and search tokens. */
@@ -102,7 +127,7 @@ export function tokenizeSearchQuery(query: string): string[] {
 
 export function buildSearchSnippet(searchText: string, tokens: string[], maxLength = 130): string | undefined {
   if (!searchText || tokens.length === 0) return undefined;
-  const normalized = normalizeForSearch(searchText);
+  const normalized = alignSearchText(normalizeForSearch(searchText));
   const lower = normalized.toLowerCase();
   let matchIndex = -1;
   let matchLen = 0;
@@ -116,11 +141,11 @@ export function buildSearchSnippet(searchText: string, tokens: string[], maxLeng
   if (matchIndex < 0) return undefined;
 
   const half = Math.floor((maxLength - matchLen) / 2);
-  const start = Math.max(0, matchIndex - Math.max(24, half));
-  const end = Math.min(normalized.length, start + maxLength);
+  const start = searchSliceBoundary(normalized, Math.max(0, matchIndex - Math.max(24, half)));
+  const end = searchSliceBoundary(normalized, Math.min(normalized.length, start + maxLength));
   const prefix = start > 0 ? '…' : '';
   const suffix = end < normalized.length ? '…' : '';
-  return `${prefix}${normalized.slice(start, end).trim()}${suffix}`;
+  return `${prefix}${normalizeForSearch(normalized.slice(start, end).trim())}${suffix}`;
 }
 
 // Tags that open a nested browsing context. A srcdoc child would run its own scripts in a realm the
