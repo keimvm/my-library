@@ -52,7 +52,7 @@ function serveViewerIcon(pathname: string): Response | null {
   return new Response(base64ToBytes(asset.base64), { status: 200, headers });
 }
 
-function originalHeaders({ id, title, format }: DocumentRow, download: boolean): Headers {
+function originalHeaders({ id, title, format, size_bytes, content_sha256 }: DocumentRow, download: boolean): Headers {
   const stem = title.replace(format === 'pdf' ? /\.pdf$/i : /\.html?$/i, '').replace(/[<>:"/\\|?*\p{Cc}\p{Cs}\p{Bidi_Control}]/gu, '_');
   // Leave room for the extension within a 255-byte UTF-8 filename.
   const name = [...stem].slice(0, 60).join('').replace(/^[.\s]+|[.\s]+$/g, '');
@@ -61,7 +61,44 @@ function originalHeaders({ id, title, format }: DocumentRow, download: boolean):
   return baseSecurityHeaders(NON_DOCUMENT_CSP, {
     'Content-Type': format === 'pdf' ? 'application/pdf' : 'application/octet-stream',
     'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${id}.${format}"; filename*=UTF-8''${filename}`,
+    ...(format === 'pdf' && {
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(size_bytes),
+      ETag: `"${content_sha256}"`,
+    }),
   });
+}
+
+// Ignore unknown units, malformed fields and multipart requests. Normalize a single byte range
+// against the current version's size before asking R2, which throws for unsatisfiable ranges.
+function pdfRange(value: string | null, size: number) {
+  const match = value && /^bytes=(\d*)-(\d*)$/i.exec(value);
+  if (!match || (!match[1] && !match[2])) return null;
+  const [, first, last] = match;
+  const offset = first ? Number(first) : Math.max(0, size - Number(last));
+  const end = first && last ? Math.min(Number(last), size - 1) : size - 1;
+  return offset > end ? 'unsatisfiable' : { offset, length: end - offset + 1 };
+}
+
+async function servePdf(request: Request, bucket: R2Bucket, row: DocumentRow, headers: Headers) {
+  const ifRange = request.headers.get('If-Range');
+  const range = ifRange === null || ifRange === headers.get('ETag')
+    ? pdfRange(request.headers.get('Range'), row.size_bytes)
+    : null;
+  if (range === 'unsatisfiable') {
+    // Still distinguish a missing (or concurrently replaced) object from an invalid range.
+    if (!await bucket.head(row.r2_key)) return null;
+    headers.set('Content-Range', `bytes */${row.size_bytes}`);
+    headers.set('Content-Length', '0');
+    return new Response(null, { status: 416, headers });
+  }
+  const object = await bucket.get(row.r2_key, range ? { range } : undefined);
+  if (!object) return null;
+  if (!range) return new Response(object.body, { headers });
+  const { offset, length } = range;
+  headers.set('Content-Range', `bytes ${offset}-${offset + length - 1}/${row.size_bytes}`);
+  headers.set('Content-Length', String(length));
+  return new Response(object.body, { status: 206, headers });
 }
 
 function renderReadControl(options: {
@@ -450,10 +487,14 @@ export async function handleDocumentRequest(
     });
   }
 
-  const loaded = await loadDocumentObject(env.DB, documentId, rowOptions, (row) => env.DOCUMENTS_BUCKET.get(row.r2_key));
+  const loaded = await loadDocumentObject(env.DB, documentId, rowOptions, async (row) => {
+    if (row.format === 'pdf') return servePdf(request, env.DOCUMENTS_BUCKET, row, viewerHeaders(row));
+    return env.DOCUMENTS_BUCKET.get(row.r2_key);
+  });
   if (!loaded?.object) return renderNotFoundPage(homeUrl, theme);
   const { row: doc, object } = loaded;
-  if (isDownload || doc.format === 'pdf') {
+  if (object instanceof Response) return object;
+  if (isDownload) {
     return new Response(object.body, { headers: viewerHeaders(doc) });
   }
 

@@ -15,12 +15,14 @@ import {
   buildViewerUrl,
   getDocumentRowById,
   parseTagsJson,
+  readOriginalHtml,
   rowSource,
   rowSummary,
   toDocumentSummary,
 } from './document-queries.js';
 import { searchChunkStatements, searchLower, searchParts } from './document-search.js';
 import { buildSearchMeta, generateRandomId, searchKey, sha256Hex } from './html.js';
+import { writeListingBatch } from './listing-revision.js';
 import { validatePdf } from './pdf.js';
 import type {
   CreateDocumentPayload,
@@ -366,7 +368,7 @@ export async function createDocument(
         .bind(nowIso, project.id),
     );
 
-    await db.batch(statements);
+    await writeListingBatch(db, statements);
   } catch (error) {
     const committed = await isR2KeyReferenced(db, r2Key);
     if (committed !== true) {
@@ -480,7 +482,7 @@ export async function updateDocument(
         supersededR2Key: existing.r2_key,
         nowIso,
       });
-      const results = await db.batch([
+      const results = await writeListingBatch(db, [
         ...guarded,
         db
           .prepare(
@@ -552,7 +554,7 @@ export async function updateDocument(
       tags: hasTags ? nextTags : undefined,
       nowIso,
     });
-    const results = await db.batch([
+    const results = await writeListingBatch(db, [
       ...guarded,
       db
         .prepare(
@@ -564,7 +566,7 @@ export async function updateDocument(
                search_meta = ?,
                version = ?,
                read_version_at = CASE
-                 WHEN read_version_at IS NOT NULL AND read_version_at >= updated_at THEN ?
+                 WHEN julianday(read_version_at) >= julianday(updated_at) THEN ?
                  ELSE read_version_at
                END,
                updated_at = ?
@@ -652,7 +654,7 @@ export async function editDocument(
     throw new HttpError(404, '資料のHTML本体が見つかりません');
   }
 
-  const html = applyEdits(await object.text());
+  const html = applyEdits(await readOriginalHtml(object));
   return updateDocument(db, bucket, viewerOrigin, validId, { ...changes, html }, options);
 }
 
@@ -672,24 +674,25 @@ export async function patchDocumentState(
   }
   if (patch.isRead === true && patch.readUpdatedAt !== undefined) {
     // Mark only the version the owner saw as read, so a stale list can't mark a newer revision read.
+    const shownAt = new Date(patch.readUpdatedAt).toISOString();
     assignments.push(
       `read_version_at = CASE
-         WHEN read_version_at IS NULL OR read_version_at < MIN(?, updated_at) THEN MIN(?, updated_at)
+         WHEN read_version_at IS NULL OR julianday(read_version_at) < julianday(MIN(?, updated_at)) THEN MIN(?, updated_at)
          ELSE read_version_at
        END`,
       'read_state_at = ?',
     );
-    params.push(patch.readUpdatedAt, patch.readUpdatedAt, nowIso);
+    params.push(shownAt, shownAt, nowIso);
   } else if (patch.isRead !== undefined) {
     assignments.push(patch.isRead ? 'read_version_at = updated_at' : 'read_version_at = NULL', 'read_state_at = ?');
     params.push(nowIso);
   }
 
   if (assignments.length > 0) {
-    await db
-      .prepare(`UPDATE documents SET ${assignments.join(', ')} WHERE id = ? AND deleted_at IS NULL`)
-      .bind(...params, documentId)
-      .run();
+    await writeListingBatch(db, [
+      db.prepare(`UPDATE documents SET ${assignments.join(', ')} WHERE id = ? AND deleted_at IS NULL`)
+        .bind(...params, documentId),
+    ]);
   }
 
   const updated = await getDocumentRowById(db, documentId);
@@ -701,14 +704,14 @@ export async function patchDocumentState(
 
 export async function markDocumentReadByViewer(db: D1Database, documentId: string, updatedAt: string): Promise<void> {
   const nowIso = new Date().toISOString();
-  await db
-    .prepare(
+  const shownAt = new Date(updatedAt).toISOString();
+  await writeListingBatch(db, [
+    db.prepare(
       `UPDATE documents
        SET read_version_at = ?, read_state_at = ?
-       WHERE id = ? AND deleted_at IS NULL AND (read_version_at IS NULL OR read_version_at < ?)`,
-    )
-    .bind(updatedAt, nowIso, documentId, updatedAt)
-    .run();
+       WHERE id = ? AND deleted_at IS NULL AND (read_version_at IS NULL OR julianday(read_version_at) < julianday(?))`,
+    ).bind(shownAt, nowIso, documentId, shownAt),
+  ]);
 }
 
 export async function moveDocumentProject(
@@ -739,7 +742,7 @@ export async function moveDocumentProject(
     throw new HttpError(400, '移動先のプロジェクトを指定してください');
   }
 
-  await db.batch([
+  await writeListingBatch(db, [
     db
       .prepare('UPDATE documents SET project_id = ? WHERE id = ? AND deleted_at IS NULL')
       .bind(destination.id, documentId),
@@ -774,7 +777,7 @@ export async function trashDocument(
 
   const nowIso = new Date().toISOString();
   const generation = existing.trash_generation + 1;
-  const results = await db.batch([
+  const results = await writeListingBatch(db, [
     db
       .prepare(
         `UPDATE documents SET deleted_at = ?, trash_generation = ?
@@ -803,13 +806,12 @@ export async function restoreDocument(
   expectedVersion: number,
   expectedTrashGeneration: number,
 ): Promise<DocumentSummary> {
-  const result = await db
-    .prepare(
+  const [result] = await writeListingBatch(db, [
+    db.prepare(
       `UPDATE documents SET deleted_at = NULL
        WHERE id = ? AND version = ? AND trash_generation = ? AND deleted_at IS NOT NULL`,
-    )
-    .bind(documentId, expectedVersion, expectedTrashGeneration)
-    .run();
+    ).bind(documentId, expectedVersion, expectedTrashGeneration),
+  ]);
   if ((result.meta?.changes ?? 0) !== 1) {
     const current = await getDocumentRowById(db, documentId, { includeTrashed: true });
     if (current?.deleted_at) {
@@ -861,7 +863,7 @@ function didPurgeDocument(result: D1Result | undefined): boolean {
 }
 
 async function purgeTrashedRow(db: D1Database, bucket: R2Bucket, row: DocumentRow): Promise<boolean> {
-  const results = await db.batch(purgeStatements(db, row, new Date().toISOString(), row.trash_generation));
+  const results = await writeListingBatch(db, purgeStatements(db, row, new Date().toISOString(), row.trash_generation));
   if (!didPurgeDocument(results[0])) {
     return false;
   }
@@ -931,7 +933,7 @@ export async function purgeExpiredTrash(
   if (rows.length > 0) {
     const nowIso = new Date().toISOString();
     const batches = rows.map((row) => purgeStatements(db, row, nowIso));
-    const results = await db.batch(batches.flat());
+    const results = await writeListingBatch(db, batches.flat());
     const statementsPerRow = batches[0].length;
     purged = rows.filter((_, index) => didPurgeDocument(results[index * statementsPerRow])).length;
   }

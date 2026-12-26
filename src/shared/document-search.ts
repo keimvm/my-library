@@ -1,4 +1,5 @@
 import { alignSearchText, buildSearchMeta, extractSearchText, normalizeForSearch, searchSliceBoundary } from './html.js';
+import { writeListingBatch } from './listing-revision.js';
 
 // Each UTF-16 unit needs at most three UTF-8 bytes in either column. Even if an
 // older Worker writes a 400k-unit first part while a 240k-unit lowercase column
@@ -59,10 +60,12 @@ export async function backfillSearchIndex(db: D1Database, bucket?: R2Bucket): Pr
     const meta = buildSearchMeta(row.title, row.summary);
     if (row.normalized_source !== null) {
       const text = alignSearchText(normalizeForSearch(row.normalized_source));
-      await db.prepare(
-        `UPDATE documents SET search_meta = ?, search_text = ?, search_lower = ?
-         WHERE id = ? AND version = ? AND deleted_at IS NULL AND search_meta = ''`,
-      ).bind(meta, text, searchLower(text), row.id, row.version).run();
+      await writeListingBatch(db, [
+        db.prepare(
+          `UPDATE documents SET search_meta = ?, search_text = ?, search_lower = ?
+           WHERE id = ? AND version = ? AND deleted_at IS NULL AND search_meta = ''`,
+        ).bind(meta, text, searchLower(text), row.id, row.version),
+      ]);
       continue;
     }
     if (!bucket) continue;
@@ -77,7 +80,7 @@ export async function backfillSearchIndex(db: D1Database, bucket?: R2Bucket): Pr
       continue;
     }
     const parts = searchParts(await object.text());
-    await db.batch([
+    await writeListingBatch(db, [
       db.prepare(
         `UPDATE documents SET search_meta = ?, search_text = ?, search_lower = ?,
            search_indexed_key = r2_key, search_lower_key = r2_key, search_retries = 0

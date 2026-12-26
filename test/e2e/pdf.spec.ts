@@ -51,9 +51,29 @@ test('upload, manage, replace and download a private PDF without exposing it as 
       expect(result.headers()['content-disposition']).toMatch(suffix ? /^attachment;/ : /^inline;/);
       expect(result.headers()['cache-control']).toContain('no-store');
       expect(result.headers()['x-content-type-options']).toBe('nosniff');
+      expect(result.headers()['accept-ranges']).toBe('bytes');
       expect(await result.body()).toEqual(pdf);
+
+      const options = { headers: { Range: 'bytes=10-13' } };
+      expect((await request.get(url, options)).status()).toBe(401);
+      const head = await page.request.head(url, options);
+      expect(head.status()).toBe(200);
+      expect(head.headers()['content-length']).toBe(String(pdf.length));
+      expect(head.headers()['content-range']).toBeUndefined();
+      const part = await page.request.get(url, options);
+      expect(part.status()).toBe(206);
+      for (const name of ['accept-ranges', 'cache-control', 'content-disposition', 'content-security-policy', 'content-type', 'etag']) {
+        expect(part.headers()[name]).toBe(result.headers()[name]);
+      }
+      expect(part.headers()['content-range']).toBe(`bytes 10-13/${pdf.length}`);
+      expect(part.headers()['content-length']).toBe('4');
+      expect(await part.body()).toEqual(pdf.subarray(10, 14));
     }
   }
+  const outside = await page.request.get(viewerUrl, { headers: { Range: `bytes=${pdf.length}-` } });
+  expect(outside.status()).toBe(416);
+  expect(outside.headers()['content-range']).toBe(`bytes */${pdf.length}`);
+  expect(await outside.body()).toHaveLength(0);
   const search = await mcpPost(toolCall(1, 'search_documents', { query: title }));
   expect(search.json.result).toMatchObject({ structuredContent: { documents: [] } });
   for (const [tool, changes] of [
@@ -103,6 +123,7 @@ test('upload, manage, replace and download a private PDF without exposing it as 
   await page.locator('.chip[data-filter=trash]').click();
   await expect(row.locator('.format-badge')).toHaveText('PDF');
   expect((await page.request.get(viewerUrl + '/download')).status()).toBe(404);
+  expect((await page.request.get(viewerUrl + '/download', { headers: { Range: 'bytes=0-9' } })).status()).toBe(404);
   expect(await (await page.request.get(viewerUrl)).body()).toEqual(replacement);
   await row.locator('[data-action=restore]').click();
   await expect(row).toHaveCount(0);
@@ -140,6 +161,11 @@ test('the upload form sends exactly 50 MiB of PDF bytes and rejects one extra by
   expect((await saved).status()).toBe(201);
   const row = page.locator('.row-wrap').filter({ hasText: title });
   const id = await row.getAttribute('data-doc-id');
+  const tail = await page.request.get(`${VIEWER_ORIGIN}/d/${id}`, { headers: { Range: 'bytes=-16' } });
+  expect(tail.status()).toBe(206);
+  expect(tail.headers()['content-range']).toBe(`bytes ${limit - 16}-${limit - 1}/${limit}`);
+  expect(tail.headers()['content-length']).toBe('16');
+  expect(await tail.body()).toEqual(pdf.subarray(-16));
   const restored = await page.evaluate(async id => {
     const response = await fetch(`/d/${id}/download`);
     const bytes = await response.arrayBuffer();

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import viewerWorker from '../../src/workers/viewer/index.js';
 import { LOCAL_OWNER_COOKIE } from '../../src/shared/auth.js';
-import { createDocument } from '../../src/shared/db.js';
+import { createDocument, updateDocument } from '../../src/shared/db.js';
+import { samplePdf } from '../pdf.js';
 import { createLocalWorker } from './local-worker.js';
 
 test('HEAD on a document answers from object metadata without reading or rendering the body', async (t) => {
@@ -29,4 +30,107 @@ test('HEAD on a document answers from object metadata without reading or renderi
 
   r2.objects.clear();
   assert.equal((await viewerWorker.fetch(request('HEAD', `/d/${doc.id}`), env)).status, 404);
+});
+
+test('a single PDF byte range reads just the selected bytes from R2', async t => {
+  const { env, r2 } = createLocalWorker(t);
+  const pdf = samplePdf();
+  const { viewerUrl } = await createDocument(env.DB, env.DOCUMENTS_BUCKET, env.VIEWER_ORIGIN, {
+    project: 'P', title: 'T', pdf,
+  });
+  const cookie = `${LOCAL_OWNER_COOKIE}=${env.LOCAL_DEV_OWNER_TOKEN}`;
+  const fetchPdf = (range: string, method = 'GET') =>
+    viewerWorker.fetch(new Request(viewerUrl, { method, headers: { cookie, range } }), env);
+  const get = t.mock.method(r2, 'get');
+  const size = pdf.length;
+  for (const [value, offset, length] of [
+    ['bytes=0-0', 0, 1],
+    ['bytes=8-17', 8, 10],
+    [`bytes=${size - 12}-`, size - 12, 12],
+    ['bytes=-17', size - 17, 17],
+    [`bytes=${size - 1}-${size + 1}`, size - 1, 1],
+    ['Bytes=-99999999999999999999', 0, size],
+  ] as const) {
+    const previousReads = get.mock.callCount();
+    const response = await fetchPdf(value);
+    assert.equal(response.status, 206, value);
+    assert.equal(get.mock.callCount(), previousReads + 1);
+    assert.deepEqual(get.mock.calls.at(-1)?.arguments[1], { range: { offset, length } });
+    assert.equal(response.headers.get('Accept-Ranges'), 'bytes');
+    assert.equal(response.headers.get('Content-Range'), `bytes ${offset}-${offset + length - 1}/${size}`);
+    assert.equal(response.headers.get('Content-Length'), String(length));
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), pdf.subarray(offset, offset + length));
+  }
+
+  r2.getCount = 0;
+  for (const range of [`bytes=${size}-`, 'bytes=99999999999999999999-', 'bytes=-0', 'bytes=4-3']) {
+    const rejected = await fetchPdf(range);
+    assert.equal(rejected.status, 416, range);
+    assert.equal(rejected.headers.get('Content-Range'), `bytes */${size}`);
+    assert.equal(await rejected.text(), '');
+  }
+  const head = await fetchPdf('bytes=8-17', 'HEAD');
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('Content-Length'), String(size));
+  assert.equal(head.headers.get('Accept-Ranges'), 'bytes');
+  assert.equal(head.headers.get('Content-Range'), null);
+  assert.equal(await head.text(), '');
+  assert.equal(r2.getCount, 0);
+
+  for (const range of ['bytes=0-2,4-6', 'bytes=-', 'items=1-2']) {
+    const response = await fetchPdf(range);
+    assert.equal(response.status, 200, range);
+    assert.equal(response.headers.get('Content-Range'), null);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), pdf);
+  }
+  r2.objects.clear();
+  assert.equal((await fetchPdf('bytes=0-1')).status, 404);
+  assert.equal((await fetchPdf(`bytes=${size}-`)).status, 404);
+});
+
+test('HTML shells and original HTML downloads ignore byte ranges', async t => {
+  const { env } = createLocalWorker(t);
+  const html = '<p>本文</p>';
+  const { viewerUrl } = await createDocument(env.DB, env.DOCUMENTS_BUCKET, env.VIEWER_ORIGIN, {
+    project: 'P', title: 'T', html,
+  });
+  const headers = { cookie: `${LOCAL_OWNER_COOKIE}=${env.LOCAL_DEV_OWNER_TOKEN}`, range: 'bytes=0-0' };
+  for (const suffix of ['', '/download']) {
+    const response = await viewerWorker.fetch(new Request(viewerUrl + suffix, { headers }), env);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Accept-Ranges'), null);
+    assert.equal(response.headers.get('Content-Range'), null);
+    if (suffix) assert.equal(await response.text(), html);
+    else assert.match(await response.text(), /本文/);
+  }
+});
+
+test('replacing a PDF during a range read recalculates the suffix and invalidates If-Range', async t => {
+  const { env, r2 } = createLocalWorker(t);
+  const { DB, DOCUMENTS_BUCKET, VIEWER_ORIGIN } = env;
+  const { id, viewerUrl } = await createDocument(DB, DOCUMENTS_BUCKET, VIEWER_ORIGIN, {
+    project: 'P', title: 'T', pdf: samplePdf(1),
+  });
+  const fetchSuffix = (extra: Record<string, string> = {}) => viewerWorker.fetch(new Request(viewerUrl, {
+    headers: { cookie: `${LOCAL_OWNER_COOKIE}=${env.LOCAL_DEV_OWNER_TOKEN}`, range: 'bytes=-16', ...extra },
+  }), env);
+  const first = await fetchSuffix();
+  const etag = first.headers.get('ETag');
+  assert.ok(etag);
+  assert.equal((await fetchSuffix({ 'If-Range': etag })).status, 206);
+  const updated = samplePdf(100);
+  const get = r2.get.bind(r2);
+  r2.get = async (key, options) => {
+    r2.get = get;
+    await updateDocument(DB, DOCUMENTS_BUCKET, VIEWER_ORIGIN, id, { pdf: updated, expectedVersion: 1 });
+    return get(key, options);
+  };
+  const latest = await fetchSuffix();
+  assert.equal(latest.status, 206);
+  assert.equal(latest.headers.get('Content-Range'), `bytes ${updated.length - 16}-${updated.length - 1}/${updated.length}`);
+  assert.deepEqual(Buffer.from(await latest.arrayBuffer()), updated.subarray(-16));
+  const stale = await fetchSuffix({ 'If-Range': etag });
+  assert.equal(stale.status, 200);
+  assert.notEqual(stale.headers.get('ETag'), etag);
+  assert.deepEqual(Buffer.from(await stale.arrayBuffer()), updated);
 });

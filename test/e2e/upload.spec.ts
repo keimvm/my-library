@@ -6,6 +6,51 @@ import { ADMIN_ORIGIN, documentRow, sampleDocumentHtml, writeDocument } from './
 test.describe('HTML upload and replacement', () => {
   test.use(desktop);
 
+  for (const startsWithBom of [true, false]) {
+    test(`preserves HTML bytes when ${startsWithBom ? 'removing' : 'adding'} a UTF-8 BOM on replacement`, async ({ ownerPage: page }) => {
+      const title = `原本確認-${crypto.randomUUID()}`;
+      const original = Buffer.from(`${startsWithBom ? '\uFEFF' : ''}<!doctype html>\r\n<title>${title}</title>\r\n<p>初版</p>\r\n`);
+      const revised = Buffer.from(`${startsWithBom ? '' : '\uFEFF'}<!doctype html>\n<title>${title}</title>\r<p>改訂版𠮷</p>\n`);
+      const file = page.locator('#upload-file-input');
+      const submit = page.locator('#upload-submit');
+      const selectHtml = (buffer: Buffer) => file.setInputFiles({ name: 'original.html', mimeType: 'text/html', buffer });
+
+      await page.goto(ADMIN_ORIGIN);
+      await page.locator('#upload-open').click();
+      await selectHtml(original);
+      await expect(page.locator('#upload-title-input')).toHaveValue(title);
+      const project = page.locator('#upload-project-select');
+      if (await project.isVisible()) await project.selectOption({ label: '＋ 新しいプロジェクト' });
+      await page.locator('#upload-project-new').fill(title);
+      const endpoint = `${ADMIN_ORIGIN}/api/owner/documents`;
+      const created = page.waitForResponse(res => res.url() === endpoint && res.request().method() === 'POST');
+      await submit.click();
+      const createResponse = await created;
+      expect(createResponse.status()).toBe(201);
+      const { document: doc } = await createResponse.json();
+      const download = async () => {
+        const response = await page.request.get(`${ADMIN_ORIGIN}/d/${doc.id}/download`);
+        expect(response.status()).toBe(200);
+        return response.body();
+      };
+      expect(doc.sizeBytes).toBe(original.length);
+      expect(await download()).toEqual(original);
+
+      await documentRow(page, doc.id).locator('[data-action="menu"]').click();
+      await page.locator('#menu-replace').click();
+      await selectHtml(Buffer.concat([Buffer.from('\uFEFF<p>'), Buffer.from([0xff]), Buffer.from('</p>')]));
+      await expect(page.locator('#upload-modal-error')).toContainText('UTF-8');
+      await expect(submit).toBeDisabled();
+      await selectHtml(revised);
+      const replaced = page.waitForResponse(`${endpoint}/${doc.id}/content`);
+      await submit.click();
+      const replaceResponse = await replaced;
+      expect(replaceResponse.status()).toBe(200);
+      expect((await replaceResponse.json()).document.sizeBytes).toBe(revised.length);
+      expect(await download()).toEqual(revised);
+    });
+  }
+
   test('the console and Admin API accept exactly 5 MiB and reject one byte more', async ({ ownerPage: page }) => {
     const limit = 5 * 1024 * 1024;
     const buffer = Buffer.alloc(limit + 1, ' ');
@@ -227,7 +272,7 @@ test.describe('HTML upload and replacement', () => {
     await expect(uploadedRow).toHaveCount(0);
     await expect(searchedRow).toBeVisible();
     let failList = true;
-    await page.route(`${ADMIN_ORIGIN}/api/owner/documents?view=console`, (route) => (failList
+    await page.route(`${ADMIN_ORIGIN}/api/owner/documents?view=console&filter=all`, (route) => (failList
       ? route.fulfill({ status: 503, json: { error: '一覧の通信エラー' } })
       : route.continue()));
     await page.locator('#search-toggle').click();
