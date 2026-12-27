@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>川沿いの散歩メモ</title>
+  <style>
+    body { margin: auto; max-width: 36rem; padding: 1.25rem; background: #fffdf7; color: #163e37; font: 1rem/1.8 system-ui, sans-serif; }
+    h1, h2 { line-height: 1.4; }
+    h1 { font-size: 1.7rem; }
+    h2 { font-size: 1.3rem; }
+    figure { margin: 1.5rem 0; }
+    svg { display: block; width: 100%; height: auto; }
+    figcaption, small { font-size: .9rem; }
+    label { font-weight: bold; }
+    textarea { display: block; box-sizing: border-box; width: 100%; margin: .4rem 0; padding: .75rem; background: #fff; color: #163e37; font: inherit; border: 1px solid #668e83; border-radius: .5rem; }
+    section { margin: 2rem 0; padding-top: .75rem; border-top: 1px solid #aac4b8; }
+    #bridge { scroll-margin-top: 5rem; }
+    a { color: #136152; }
+    @media (prefers-color-scheme: dark) {
+      body, textarea { background: #132724; color: #f6f6ed; }
+      a { color: #93ddc8; }
+    }
+  </style>
+</head>
+<body>
+  <h1>川沿いの散歩メモ</h1>
+  <p>図書館から並木道を抜けて、川沿いの橋まで歩きます。図を拡大して「橋のメモへ」を押すと、下の記録に移動します。</p>
+  <figure data-zoom data-zoom-title="図書館から橋まで">
+    <svg viewBox="0 0 360 235" xmlns="http://www.w3.org/2000/svg" aria-label="図書館と並木道、橋を結ぶ散歩道">
+      <rect width="360" height="235" rx="14" fill="#e7efdc"/>
+      <path d="M242 -5 Q174 75 258 118 T263 245" fill="none" stroke="#9bd3e2" stroke-width="42"/>
+      <path d="M56 175 V91 Q56 60 87 60 H162 Q180 60 180 82 V123 H305" stroke="#fffdf6" stroke-width="17" fill="none"/>
+      <path d="M56 175 V91 Q56 60 87 60 H162 Q180 60 180 82 V123 H305" stroke="#bd5724" stroke-width="3" stroke-dasharray="6 4" fill="none"/>
+      <g fill="#649978">
+        <circle cx="89" cy="35" r="10"/><circle cx="125" cy="35" r="10"/><circle cx="161" cy="35" r="10"/>
+        <circle cx="89" cy="85" r="10"/><circle cx="125" cy="85" r="10"/><circle cx="161" cy="85" r="10"/>
+      </g>
+      <g fill="#163e37" font-size="15" font-weight="600" text-anchor="middle">
+        <circle cx="56" cy="175" r="8"/><text x="56" y="207">図書館</text>
+        <text x="125" y="116">並木道</text>
+        <path d="M216 111 H297 M216 135 H297" stroke="#795330" stroke-width="5"/>
+        <a href="#bridge">
+          <rect x="182" y="155" width="144" height="51" rx="10"/>
+          <text x="254" y="186" fill="#fff">橋のメモへ ↓</text>
+        </a>
+      </g>
+    </svg>
+    <figcaption>午前中は並木道の東側に木陰ができます。</figcaption>
+  </figure>
+  <label for="notes">試し書き</label>
+  <textarea id="notes" rows="4" placeholder="J K M や日本語を入力してみてください"></textarea>
+  <small>この欄に入力した内容は保存されません。</small>
+  <section>
+    <h2>並木道のメモ</h2>
+    <p>図書館を出たら左へ。並木道の終わりに小さな水飲み場があります。そこから川へ向かうと、右手に木の橋が見えます。</p>
+  </section>
+  <section>
+    <h2 id="bridge">橋のメモ</h2>
+    <p>橋を渡った先にベンチが二つ。ここでひと休みして、帰りは川沿いを歩きます。</p>
+  </section>
+</body>
+</html>
