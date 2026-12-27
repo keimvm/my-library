@@ -18,6 +18,7 @@
     HTML file upload / replacement modal, one-tap move to a 30-day trash with undo, trash view
     (restore / preview), and title-confirmed single-document permanent deletion from the trash.
   - Shows MCP metadata (summary, tags, source) and filters the list by project or tag.
+  - Show the complete summary and tag list in a scrollable document information dialog.
   - Persists the selected tab in localStorage. A search starts across all tabs.
   - Removed the toolbar refresh button.
   - Removed out-of-scope features (external sharing/OGP, inbox/approvals, retention archive,
@@ -303,7 +304,7 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
 .menu .tagset [aria-checked="true"] { background: var(--soft); }
 .menu .danger { color: var(--danger); }
 
-/* ── Modals (Upload / Move project / Delete with title confirmation) ── */
+/* ── Modals (Information / Upload / Move project / Delete with title confirmation) ── */
 .modal-backdrop {
   padding: 0; border: 0; background: transparent; color: inherit;
   width: min(30rem, calc(100% - 2rem)); max-width: none; max-height: none;
@@ -330,6 +331,21 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
 .modal input:focus, .modal select:focus {
   outline: 0; border-color: var(--ink); box-shadow: 0 0 0 3px var(--focus-ring);
 }
+.info { display: flex; flex-direction: column; overflow: hidden; padding: 0; color: var(--ink); }
+.info header {
+  display: flex; flex: none; align-items: center; justify-content: space-between;
+  padding: 10px 12px 10px 22px; border-bottom: 1px solid var(--line);
+}
+.info h2 { margin: 0; font-size: .94rem; font-weight: 650; }
+#info-body { padding: 20px 22px 24px; overflow: auto; overflow-wrap: anywhere; outline-offset: -4px; overscroll-behavior: contain; }
+#info-title { margin: 0; font-size: 1.15rem; line-height: 1.55; }
+#info-meta { margin: 6px 0 0; font-size: .82rem; }
+.info dl { margin: 0; }
+.info dt { margin: 20px 0 6px; color: var(--sub); font-size: .8rem; font-weight: 650; }
+.info dd { margin: 0; font-size: .93rem; line-height: 1.75; }
+#info-summary { white-space: pre-wrap; }
+#info-tags { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0; list-style: none; }
+#info-tags li { max-width: 100%; padding: 3px 9px; border-radius: 7px; background: var(--soft); font-size: .86rem; }
 /* Upload modal: quiet neutral surfaces, one accent color, generous spacing. */
 .upload-modal { width: min(30rem, 100%); padding: 1.6rem 1.6rem 1.35rem; }
 .upload-modal h2 { margin: 0; font-size: 1.1rem; font-weight: 700; letter-spacing: .01em; }
@@ -724,6 +740,7 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
     <button class="menu-item" id="menu-read-toggle" type="button" role="menuitem"></button>
     <button class="menu-item" id="menu-favorite" type="button" role="menuitem"></button>
     <a class="menu-item" id="menu-open-tab" role="menuitem" target="_blank" rel="noopener noreferrer">新しいタブで開く</a>
+    <button class="menu-item" id="menu-info" type="button" role="menuitem" aria-haspopup="dialog">資料の情報</button>
     <hr>
     <button class="menu-item" id="menu-move" type="button" role="menuitem">プロジェクトを移動…</button>
     <button class="menu-item" id="menu-replace" type="button" role="menuitem"></button>
@@ -734,6 +751,25 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
     <button class="menu-item" id="menu-delete" type="button" role="menuitem">ゴミ箱に移動</button>
     <button class="menu-item" id="menu-restore" type="button" role="menuitem" hidden>元に戻す</button>
     <button class="menu-item danger" id="menu-purge" type="button" role="menuitem" hidden>今すぐ完全に削除…</button>
+  </div>
+</dialog>
+
+<dialog class="modal-backdrop" id="document-info" aria-labelledby="info-heading">
+  <div class="modal info">
+    <header>
+      <h2 id="info-heading">資料の情報</h2>
+      <button class="ib" id="info-close" type="button" aria-label="閉じる" title="閉じる"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <section id="info-body" tabindex="0" aria-labelledby="info-title">
+      <h3 id="info-title"></h3>
+      <p id="info-meta"></p>
+      <dl>
+        <dt>概要</dt>
+        <dd id="info-summary"></dd>
+        <dt>タグ</dt>
+        <dd><ul id="info-tags" role="list"></ul><span id="info-no-tags">タグはありません</span></dd>
+      </dl>
+    </section>
   </div>
 </dialog>
 

@@ -381,6 +381,24 @@ test.describe('On an iPhone', () => {
     await expect(page).toHaveURL(`${ADMIN_ORIGIN}/`);
   });
 
+  test('turning upright keeps an explicitly chosen document but retires its enlarged figure first', async ({ ownerPage: page }) => {
+    const { project, docs: [doc] } = await publishProject('図と選択', ['自分で選ぶ資料'], figure);
+    const upright = page.viewportSize()!;
+    await page.setViewportSize({ width: upright.height, height: upright.width });
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    await onScreen(page, doc.title);
+    // Even the automatic preview becomes an explicit choice when its row is pressed.
+    await openRow(page, doc.document_id);
+    const frame = await enlarge(page);
+    await page.setViewportSize(upright);
+    await expect(page.locator('body')).toHaveClass(isReading);
+    await expect(frame.locator('.mbz-over')).toHaveCount(0);
+    await expect(frame.locator('h1')).toHaveText(doc.title);
+    await backToList(page);
+    await expect(documentRow(page, doc.document_id).locator('a.row')).toBeFocused();
+  });
+
   test('turning the phone back to the list closes an enlarged figure', async ({ ownerPage: page }) => {
     const { project, docs } = await publishProject('図と回転', ['次の資料', '図のある資料'], figure);
     const upright = page.viewportSize()!;

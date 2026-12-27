@@ -6,7 +6,8 @@ import {
   pressMenuItem, readerFrame, sampleDocumentHtml, unreadMark, writeDocument,
 } from './helpers.js';
 import {
-  addPdf, afterDoublePressGuard, gate, inputDocument, linkedDocument, newerButton, openRow, openTitle, patchState, publishProject,
+  addPdf, afterDoublePressGuard, chooseInBarMenu, gate, inputDocument, linkedDocument, newerButton, openRow, openTitle,
+  ownerHeaders, patchState, publishProject,
   readButton, returnToPage, savePdf, setVisible, stepBack, toast, trashElsewhere,
 } from './reader-helpers.js';
 
@@ -19,6 +20,53 @@ const onlyThisDocument = (page: Page, id: string) => page.route(`${ADMIN_ORIGIN}
 });
 
 test.describe('Reading beside the list', () => {
+  test('document information shows the full summary and every tag without changing the selection', async ({ ownerPage: page, isMobile }) => {
+    const project = `資料の情報-${crypto.randomUUID().slice(0, 8)}`;
+    const title = 'プロジェクトの記録';
+    const summary = `初回の検討事項\n${'読み返したいこと。'.repeat(100)}\n<b>末尾の記録</b>`;
+    const tags = ['<b>分類</b>', 'a'.repeat(50), ...Array.from({ length: 18 }, (_, i) => `分類${i + 1}`)];
+    const response = await page.request.post(`${ADMIN_ORIGIN}/api/owner/documents`, {
+      headers: ownerHeaders, data: { project, title, html: sampleDocumentHtml(title, '記録の本文'), summary, tags },
+    });
+    expect(response.status(), await response.text()).toBe(201);
+    const { document: doc } = await response.json();
+    const pdf = await addPdf(page, '別の資料', project);
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    await openRow(page, pdf.id);
+    await expect(openTitle(page)).toHaveText(pdf.title);
+    if (isMobile) await leaveReader(page);
+    const row = documentRow(page, doc.id);
+    const trigger = row.locator('.row-more');
+    await trigger.focus();
+    await chooseInRowMenu(row, 'info');
+    const info = page.getByRole('dialog', { name: '資料の情報' });
+    await expect(info).toBeVisible();
+    await expect(info.getByRole('heading', { name: title })).toBeVisible();
+    await expect(info).toContainText(project);
+    expect(await info.locator('#info-summary').textContent()).toBe(summary);
+    await expect(info.getByRole('listitem')).toHaveText(tags.map((tag) => `#${tag}`));
+    await expect(info.locator('b')).toHaveCount(0);
+    await info.getByRole('listitem').last().scrollIntoViewIfNeeded();
+    await expect(info.getByRole('listitem').last()).toBeInViewport({ ratio: 1 });
+    await expect(info.getByRole('button', { name: '閉じる' })).toBeInViewport({ ratio: 1 });
+    expect(await info.locator('#info-body').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.keyboard.press('Escape');
+    await expect(info).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await expect(documentRow(page, pdf.id)).toHaveClass(/now/);
+    await expect(unreadMark(row)).toHaveCount(1);
+    if (isMobile) await openRow(page, pdf.id);
+    await chooseInBarMenu(page, 'info');
+    await expect(info.getByRole('heading', { name: pdf.title })).toBeVisible();
+    await expect(info.getByText('概要はありません')).toBeVisible();
+    await expect(info.getByText('タグはありません')).toBeVisible();
+    await expect(info.getByRole('listitem')).toHaveCount(0);
+    await info.getByRole('button', { name: '閉じる' }).click();
+    await expect(info).toBeHidden();
+    await expect(openTitle(page)).toHaveText(pdf.title);
+  });
+
   test('a document opens inside its sandbox beside the list and knows its width while it loads', async ({ ownerPage: page, isMobile }) => {
     const title = `幅を測る資料-${crypto.randomUUID()}`;
     const doc = await writeDocument('publish_html', {
@@ -365,7 +413,14 @@ test.describe('Reading beside the list', () => {
       const { project, docs: [doc] } = await publishProject('横取り', ['入力欄のある資料'], () => inputDocument(`<script>
         document.querySelector('h1').addEventListener('click', () => {
           document.querySelector('input').focus();
-          setInterval(() => { ${script}; document.title = String(Number(document.title) + 1 || 1); }, 700);
+          const timer = setInterval(() => {
+            ${script};
+            document.title = String(Number(document.title) + 1 || 1);
+            if (document.documentElement.hasAttribute('data-last-try')) {
+              clearInterval(timer);
+              document.documentElement.setAttribute('data-finished', '');
+            }
+          }, 700);
         });</script>`));
       await page.goto(ADMIN_ORIGIN);
       await chooseScope(page, project);
@@ -374,8 +429,11 @@ test.describe('Reading beside the list', () => {
       await heading.click();
       // After a press in the document its script can move the focus as usual.
       await page.keyboard.type('x');
-      await expect(readerFrame(page).locator('input')).toHaveValue('x');
-      const tries = () => page.frames().at(-1)!.evaluate(() => Number(document.title) || 0);
+      const field = readerFrame(page).locator('input');
+      await expect(field).toHaveValue('x');
+      // Keep the exact document, even if a search hides it or another frame is prefetched.
+      const root = await field.evaluateHandle((el) => el.ownerDocument.documentElement);
+      const tries = () => root.evaluate((el) => Number(el.ownerDocument.title) || 0);
       if (isMobile) await leaveReader(page);
       await page.locator('#q').click();
       const before = await tries();
@@ -384,11 +442,12 @@ test.describe('Reading beside the list', () => {
         await page.keyboard.type(text, { delay: 110 });
         await expect(page.locator('#q')).toHaveValue(text);
       }
-      // The console needs a moment to notice each try. Type between two of them.
+      // Let the document try again, then type after the console has recovered from that last attempt.
       await expect.poll(tries, { intervals: [50] }).toBeGreaterThan(before + 1);
       const last = await tries();
-      await expect.poll(tries, { intervals: [50] }).toBeGreaterThan(last);
-      await page.waitForTimeout(250);
+      await root.evaluate((el) => el.setAttribute('data-last-try', ''));
+      await expect.poll(() => root.evaluate((el) => el.hasAttribute('data-finished'))).toBe(true);
+      expect(await tries()).toBeGreaterThan(last);
       await expect(page.locator('#q')).toBeFocused();
       await page.keyboard.type('!');
       await expect(page.locator('#q')).toHaveValue(/!$/);
@@ -1179,6 +1238,31 @@ test.describe('On a Mac', () => {
 test.describe('On an iPhone', () => {
   test.use(mobile);
 
+  test('a document chosen sideways stays open upright until Back returns to its row', async ({ ownerPage: page }) => {
+    const { project, docs } = await publishProject('横向きの選択', ['選んだ資料', '自動で開く資料']);
+    const upright = page.viewportSize()!;
+    const sideways = { width: upright.height, height: upright.width };
+    await page.setViewportSize(sideways);
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    await expect(openTitle(page)).toHaveText(docs[0].title);
+    await openRow(page, docs[1].document_id);
+    await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
+    await page.setViewportSize(upright);
+    await expect(page.locator('body')).toHaveClass(/reading/);
+    await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
+    await stepBack(page);
+    await expect(page.locator('body')).not.toHaveClass(/reading/);
+    await expect(documentRow(page, docs[1].document_id).locator('a.row')).toBeFocused();
+    await expect(page).toHaveURL(`${ADMIN_ORIGIN}/`);
+    // Merely turning the phone again does not select anything.
+    await page.setViewportSize(sideways);
+    await expect(page.locator('#pane')).toHaveJSProperty('inert', false);
+    await page.setViewportSize(upright);
+    await expect(page.locator('#pane')).toHaveJSProperty('inert', true);
+    await expect(page.locator('body')).not.toHaveClass(/reading/);
+  });
+
   test('the document covers the list, and going back returns to its row', async ({ ownerPage: page }) => {
     const { project, docs } = await publishProject('戻る', ['後の一件', '先の一件']);
     await page.goto(ADMIN_ORIGIN);
@@ -1290,32 +1374,46 @@ test.describe('On an iPhone', () => {
   });
 
   test('going back counts even before the page hears that the phone was turned', async ({ ownerPage: page }) => {
-    // The browser reports a turn with the next frame, and "back" can come first. Here it always does.
+    // Let matches reflect the real viewport, but deliver the notification only after Back.
     await page.addInitScript(() => {
-      const listen = MediaQueryList.prototype.addEventListener;
-      MediaQueryList.prototype.addEventListener = function (type: string, listener: any) {
-        listen.call(this, type, (event: Event) => {
-          setTimeout(() => {
-            listener.call(this, event);
-            document.documentElement.dataset.turns = String(Number(document.documentElement.dataset.turns ?? 0) + 1);
-          }, 300);
+      if (window !== top) return;
+      const match = window.matchMedia.bind(window);
+      window.matchMedia = (query) => {
+        const list = match(query);
+        if (query !== '(max-width: 759px)') return list;
+        list.addEventListener('change', (event) => {
+          if (!event.isTrusted) return;
+          event.stopImmediatePropagation();
+          const root = document.documentElement;
+          root.dataset.pendingTurn = String(event.matches);
+          document.addEventListener('report-turn', () => {
+            delete root.dataset.pendingTurn;
+            list.dispatchEvent(new MediaQueryListEvent('change', { matches: event.matches, media: event.media }));
+            root.dataset.turns = String(Number(root.dataset.turns ?? 0) + 1);
+          }, { once: true });
         });
+        return list;
       };
     });
     const { project, docs } = await publishProject('回転の知らせ', ['後の資料', '先の資料']);
     const upright = page.viewportSize()!;
     const root = page.locator('html');
+    const reportTurn = () => page.evaluate(() => document.dispatchEvent(new Event('report-turn')));
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
     await documentRow(page, docs[1].document_id).locator('a.row').tap();
     await expect(page.locator('body')).toHaveClass(/reading/);
     await page.setViewportSize({ width: upright.height, height: upright.width });
+    await expect(root).toHaveAttribute('data-pending-turn', 'false');
     await page.goBack();
+    expect(await page.evaluate(() => Boolean(history.state?.reading))).toBe(false);
     await expect(root).not.toHaveAttribute('data-turns');
-    await expect(root).toHaveAttribute('data-turns', /[1-9]/);
-    const turns = Number(await root.getAttribute('data-turns'));
+    await reportTurn();
+    await expect(root).toHaveAttribute('data-turns', '1');
     await page.setViewportSize(upright);
-    await expect.poll(async () => Number(await root.getAttribute('data-turns'))).toBeGreaterThan(turns);
+    await expect(root).toHaveAttribute('data-pending-turn', 'true');
+    await reportTurn();
+    await expect(root).toHaveAttribute('data-turns', '2');
     await expect(page.locator('body')).not.toHaveClass(/reading/);
     await expect(documentRow(page, docs[1].document_id)).toBeVisible();
   });

@@ -12,6 +12,7 @@
  * - Preserve the requested pages, visible rows and keyboard focus through concurrent updates.
  * - Carry the chosen row across interrupted reloads, nested searches and failed background refreshes.
  * - Give an enlarged figure time to finish closing before detaching its document.
+ * - Keep a document chosen beside the list open on a turn to portrait, without promoting automatic previews.
  * - Load filtered pages from D1 and restore the view after a reload or a visit to a document's own page.
  * - Split page loading, rows, dates, search, menus, uploads, moves, trash and swipes by responsibility.
  * - Mark only the version on screen as read, and send each document's state changes in order.
@@ -101,6 +102,7 @@
   let currentIndex = 0; // the place of its row
   let around = []; // the documents in the list when its row was last there
   let picked = false; // the reader chose the open document, so returning to a list keeps it
+  let chosenBeside = null; // an explicit selection since the list and reader came side by side
   let sought = null; // the open document's id, while its row has yet to be reached
   let reading = false; // on a phone the document covers the list
   let wide = false;
@@ -1296,6 +1298,7 @@
   function closeDocument() {
     showTurn++;
     current = null;
+    chosenBeside = null;
     if (wide) setWide(false);
     showOnly(null);
     showNotice('');
@@ -1313,11 +1316,19 @@
   let openTimer = null;
   let trail = []; // on a phone, "previous" first goes back the way the reader came
 
+  function selectDoc(doc, options) {
+    picked = true;
+    // A document already covering the list has a step back of its own, also while the phone is sideways.
+    chosenBeside = !small.matches && !history.state?.reading ? doc.id : null;
+    openDoc(doc, options);
+  }
+
   /**
    * press: the row was pressed, so it stays under the pointer. quiet: do not leave the list on a phone.
    * back: returning to an earlier document. stay: leave the list where it is. fast: a key is held down.
    */
   function openDoc(doc, { press = false, quiet = false, back = false, stay = false, fast = false } = {}) {
+    if (doc.id !== chosenBeside) chosenBeside = null;
     if (doc.id !== current?.id) {
       if (reading && !back && current) trail.push(current);
       openedAt = performance.now();
@@ -1429,7 +1440,7 @@
 
   // Turning the phone and back keeps the document open and the list in its place. The history tells whether
   // a document covers the list: "back" can come before the event that reports the turn.
-  small.addEventListener('change', () => {
+  small.addEventListener('change', async () => {
     dismissSwipe();
     stage.querySelectorAll('.go-pdf').forEach(setPdfTarget);
     frames.forEach(tellPlace);
@@ -1439,7 +1450,15 @@
       if (current) show(current);
       else if (!waitingForList && !listError && !inTrash()) openFirst();
     } else {
-      withoutSliding(() => applyReading(Boolean(history.state?.reading && current)));
+      // Finish any history step inside the figure before putting the reader above the list.
+      const selected = chosenBeside && frames.get(chosenBeside);
+      if (selected) await closeFigure(selected);
+      if (!small.matches) return;
+      withoutSliding(() => {
+        if (chosenBeside && chosenBeside === current?.id) setReading(true);
+        else applyReading(Boolean(history.state?.reading && current));
+      });
+      chosenBeside = null;
       // The next step back belongs to the list in front.
       if (!reading) frames.forEach(closeFigure);
     }
@@ -1497,13 +1516,13 @@
     picked = true;
     const { before, after } = afterCurrent();
     const next = rowDoc(direction > 0 ? after[0] : before.at(-1));
-    if (next) return openDoc(next, { fast });
+    if (next) return selectDoc(next, { fast });
     if (direction < 0 || !list.nextCursor) return;
     const isHere = watchReader();
     return moveOnce(async () => {
       if (!await cards.more() || !isHere()) return;
       const [row] = afterCurrent().after;
-      if (row) openDoc(rowDoc(row));
+      if (row) selectDoc(rowDoc(row));
     });
   }
 
@@ -1579,7 +1598,7 @@
     if (next) {
       announce(next);
       readOnAt = performance.now();
-      return openDoc(next);
+      return selectDoc(next);
     }
     const isHere = watchReader();
     return moveOnce(async () => {
@@ -1595,7 +1614,7 @@
       if (failed) return;
       announce(found);
       readOnAt = performance.now();
-      if (found) openDoc(found);
+      if (found) selectDoc(found);
       else if (reading) leaveReading();
       else openedAt = performance.now() + 200; // the same spot now says "read"
     });
@@ -2083,7 +2102,7 @@
   });
   const { openMenu, openChoices } = setupMenus({ $, small });
   const openRowMenu = setupRowMenu({
-    $, openMenu, showToast, isUnread, isFavorite, documentHref, setRead, setFavorite,
+    $, openMenu, showToast, isUnread, isFavorite, documentHref, setRead, setFavorite, fmtDateTime,
     openMoveModal, openReplaceUploadModal, trashDoc, restoreDoc, openDeleteModal, notePdf,
   });
 
@@ -2193,8 +2212,7 @@
     if (button || !event.target.closest('a.row')) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return notePdf(doc);
     event.preventDefault();
-    picked = true;
-    openDoc(doc, { press: true });
+    selectDoc(doc, { press: true });
   });
   tilesEl.addEventListener('auxclick', (event) => {
     // The middle button opens a new tab, too.

@@ -57,7 +57,7 @@ export function documentRow(page: Page, id: string) {
 export const unreadMark = (row: Locator) => row.getByRole('img', { name: '未読', exact: true });
 export const favoriteMark = (row: Locator) => row.getByRole('img', { name: 'お気に入り', exact: true });
 
-export type RowMenuItem = 'read-toggle' | 'favorite' | 'move' | 'replace' | 'download' | 'ask-ai' | 'delete' | 'restore' | 'purge';
+export type RowMenuItem = 'read-toggle' | 'favorite' | 'info' | 'move' | 'replace' | 'download' | 'ask-ai' | 'delete' | 'restore' | 'purge';
 
 /**
  * Opens a row's menu from the keyboard, which works at every screen size. The pointer ways to open it
