@@ -56,8 +56,11 @@ test.describe('Changes and their undo', () => {
     const row = documentRow(page, doc.document_id);
     if (isMobile) await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
+    const marked = page.waitForResponse(patchState);
     await chooseInBarMenu(page, 'read-toggle');
     await expect(unreadMark(row)).toHaveCount(0);
+    // The dot disappears optimistically. Finish saving before the other device changes the title.
+    expect(await (await marked).json()).toMatchObject({ document: { id: doc.document_id, isRead: true } });
     await whileAway(page, () => writeDocument('update_document', { document_id: doc.document_id, title: '新しい題名' }));
     await expect(openTitle(page)).toHaveText('新しい題名');
     await chooseInBarMenu(page, 'read-toggle');
