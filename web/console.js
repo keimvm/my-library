@@ -15,6 +15,7 @@
  * - Carry the chosen row across interrupted reloads, nested searches and failed background refreshes.
  * - Give an enlarged figure time to finish closing before detaching its document.
  * - Keep a document chosen beside the list open on a turn to portrait, without promoting automatic previews.
+ * - Keep uploads selected and let only the latest layout change finish a pending turn.
  * - Load filtered pages from D1 and restore the view after a reload or a visit to a document's own page.
  * - Split page loading, rows, dates, search, menus, uploads, moves, trash and swipes by responsibility.
  * - Mark only the version on screen as read, and send each document's state changes in order.
@@ -1475,7 +1476,9 @@
 
   // A step in history can belong to the document that was open before an automatic preview.
   // Only a choice that is still on screen should cover the list on a turn back to portrait.
+  let layoutTurn = 0;
   small.addEventListener('change', async () => {
+    const turn = ++layoutTurn;
     dismissSwipe();
     stage.querySelectorAll('.go-pdf').forEach(setPdfTarget);
     frames.forEach(tellPlace);
@@ -1489,7 +1492,7 @@
       // Finish a figure's history step before adding or removing the reader's step.
       const entry = current && frames.get(current.id);
       if (entry && (chosenBeside === current.id) !== Boolean(history.state?.reading)) await closeFigure(entry);
-      if (!small.matches) return;
+      if (turn !== layoutTurn || !small.matches) return;
       withoutSliding(() => {
         if (chosenBeside && chosenBeside === current?.id) setReading(true);
         else {
@@ -2122,7 +2125,7 @@
     // The reader made this version.
     noteSeen(doc.id, doc.updatedAt);
     await loadDocuments();
-    openDoc(findDoc(doc.id) ?? doc);
+    selectDoc(findDoc(doc.id) ?? doc);
   }
 
   const dismissSwipe = setupSwipes({

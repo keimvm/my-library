@@ -26,7 +26,7 @@ test.describe('Console and viewer appearance', () => {
     await expect(frame.getByRole('button', { name: '完了' })).toBeVisible();
   });
 
-  test('a zoomed figure can be closed without activating the floating viewer controls', async ({ ownerPage: page }) => {
+  test('a zoomed figure can be closed without activating the floating viewer controls', async ({ ownerPage: page, isMobile }) => {
     const doc = await writeDocument('publish_html', {
       project: '閲覧操作',
       title: `図の拡大-${Date.now()}`,
@@ -38,6 +38,13 @@ test.describe('Console and viewer appearance', () => {
     const frame = page.frameLocator('#document-sandbox');
     const zoom = frame.getByRole('button', { name: /画面いっぱいに表示/ });
     await expect(zoom).toBeInViewport({ ratio: 1 });
+    if (!isMobile) {
+      // Chrome can paint the cross-process frame before it starts receiving pointer events.
+      await expect.poll(async () => {
+        await zoom.hover();
+        return zoom.evaluate((button) => button.matches(':hover'));
+      }).toBe(true);
+    }
     await zoom.click();
     const dialog = frame.getByRole('dialog');
     await expect(dialog).toBeVisible();

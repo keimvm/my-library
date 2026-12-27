@@ -451,6 +451,39 @@ test.describe('On an iPhone', () => {
     await expect(documentRow(page, doc.document_id).locator('a.row')).toBeFocused();
   });
 
+  test('only the last turn counts while waiting for the document to close a figure', async ({ ownerPage: page }) => {
+    const { project, docs: [doc] } = await publishProject('回転を繰り返す', ['選んだ資料'], figure);
+    const upright = page.viewportSize()!;
+    const sideways = { width: upright.height, height: upright.width };
+    await page.clock.install();
+    await page.setViewportSize(sideways);
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    await openRow(page, doc.document_id);
+    await onScreen(page, doc.title);
+    // Hold the close request until all three layout changes have been delivered.
+    await readerFrame(page).locator('html').evaluate(() => {
+      window.addEventListener('my-library:away', (event) => event.preventDefault(), { once: true });
+    });
+    await page.evaluate(() => {
+      let turns = 0;
+      matchMedia('(max-width: 759px)').addEventListener('change', () => {
+        document.body.dataset.turns = String(++turns);
+      });
+    });
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    for (const [index, size] of [upright, sideways, upright].entries()) {
+      await page.setViewportSize(size);
+      await expect(page.locator('body')).toHaveAttribute('data-turns', String(index + 1));
+    }
+    await page.clock.runFor(550);
+    await page.clock.resume();
+    await expect(page.locator('body')).toHaveClass(isReading);
+    await onScreen(page, doc.title);
+    await backToList(page);
+    await expect(documentRow(page, doc.document_id).locator('a.row')).toBeFocused();
+  });
+
   test('turning the phone back to the list closes an enlarged figure', async ({ ownerPage: page }) => {
     const { project, docs } = await publishProject('図と回転', ['次の資料', '図のある資料'], figure);
     const upright = page.viewportSize()!;

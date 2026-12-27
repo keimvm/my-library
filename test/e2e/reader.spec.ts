@@ -6,7 +6,7 @@ import {
   pressMenuItem, readerFrame, sampleDocumentHtml, unreadMark, writeDocument,
 } from './helpers.js';
 import {
-  addPdf, afterDoublePressGuard, chooseInBarMenu, gate, inputDocument, linkedDocument, newerButton, openRow, openTitle,
+  addPdf, afterDoublePressGuard, chooseInBarMenu, gate, inputDocument, linkedDocument, newerButton, onScreen, openRow, openTitle,
   ownerHeaders, patchState, publishProject,
   readButton, returnToPage, savePdf, setVisible, stepBack, toast, trashElsewhere,
 } from './reader-helpers.js';
@@ -929,17 +929,22 @@ test.describe('On a Mac', () => {
 
   test('two quick presses of M read one document', async ({ ownerPage: page }) => {
     const { project, docs } = await publishProject('連打', ['三番', '二番', '一番']);
+    await page.clock.install();
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    await expect(readerFrame(page).locator('h1')).toHaveText(docs[0].title);
+    await onScreen(page, docs[0].title);
+    // A slow load must not consume the double-press interval or be the reason M is ignored.
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
     await page.keyboard.press('m');
-    await page.waitForTimeout(150);
+    await onScreen(page, docs[1].title);
+    await page.clock.runFor(150);
     await page.keyboard.press('m');
     await expect(openTitle(page)).toHaveText(docs[1].title);
-    await afterDoublePressGuard(page);
+    await page.clock.runFor(450);
     await expect(openTitle(page)).toHaveText(docs[1].title);
     await expect(page.locator('[data-filter="unread"] .n')).toHaveText('2');
     await page.keyboard.press('m');
+    await page.clock.resume();
     await expect(openTitle(page)).toHaveText(docs[2].title);
   });
 
@@ -1328,6 +1333,28 @@ test.describe('On an iPhone', () => {
       await expect(page).toHaveURL(`${ADMIN_ORIGIN}/favicon.ico`);
     });
   }
+
+  test('a document uploaded sideways stays open when the phone turns upright', async ({ ownerPage: page }) => {
+    const { project, docs: [doc] } = await publishProject('横向きで追加', ['追加前の資料']);
+    const upright = page.viewportSize()!;
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    await openRow(page, doc.document_id);
+    await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
+    await page.setViewportSize({ width: upright.height, height: upright.width });
+    await page.locator('#upload-open').click();
+    const title = '横向きで追加した資料';
+    await page.locator('#upload-file-input').setInputFiles({
+      name: 'added.html', mimeType: 'text/html', buffer: Buffer.from(sampleDocumentHtml(title, '新しい本文')),
+    });
+    await page.locator('#upload-submit').click();
+    await expect(readerFrame(page).locator('h1')).toHaveText(title);
+    await page.setViewportSize(upright);
+    await expect(page.locator('body')).toHaveClass(/reading/);
+    await expect(readerFrame(page).locator('h1')).toHaveText(title);
+    await stepBack(page);
+    await expect(page.locator('a.row').filter({ hasText: title })).toBeFocused();
+  });
 
   test('the automatic neighbor after trashing sideways does not cover the list upright', async ({ ownerPage: page }) => {
     const { project, docs } = await publishProject('横向きで整理', ['隣にあった資料', '片付ける資料']);
