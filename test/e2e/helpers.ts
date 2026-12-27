@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from '@playwright/test';
+import { expect, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { escapeHtmlText } from '../../src/shared/html.js';
 import { firstSseJson, toolCall } from '../mcp.js';
 import { workerOrigins } from './origins.js';
@@ -51,6 +51,56 @@ export async function loginOwnerContext(context: BrowserContext): Promise<void> 
 
 export function documentRow(page: Page, id: string) {
   return page.locator(`.row-wrap[data-doc-id="${id}"]`);
+}
+
+/** Rows carry a mark only while a document is unread or a favorite. */
+export const unreadMark = (row: Locator) => row.getByRole('img', { name: '未読', exact: true });
+export const favoriteMark = (row: Locator) => row.getByRole('img', { name: 'お気に入り', exact: true });
+
+export type RowMenuItem = 'read-toggle' | 'favorite' | 'info' | 'move' | 'replace' | 'download' | 'ask-ai' | 'delete' | 'restore' | 'purge';
+
+/**
+ * Opens a row's menu from the keyboard, which works at every screen size. The pointer ways to open it
+ * (right click, a long press and the bar) have their own tests in reader.spec.ts.
+ */
+export async function chooseInRowMenu(row: Locator, item: RowMenuItem) {
+  await row.locator('[data-action="menu"]').press('Enter');
+  await pressMenuItem(row.page().locator(`#menu-${item}`));
+}
+
+/** `press` alone would send the key even while the menu is still closed. */
+export async function pressMenuItem(item: Locator) {
+  await expect(item).toBeVisible();
+  await item.press('Enter');
+}
+
+/**
+ * Picks a project, a `#tag` or an order from the filter menu beside the tabs, and waits for its list.
+ * Until the list arrives there is no next document, so J and K do nothing.
+ */
+export async function chooseScope(page: Page, name: string) {
+  await page.locator('#scope-open').click();
+  await pressMenuItem(page.locator('#choice-menu .menu-item').filter({ has: page.getByText(name, { exact: true }) }));
+  await expect(page.locator('#tiles')).toHaveAttribute('aria-busy', 'false');
+}
+
+export async function openTrash(page: Page) {
+  await page.locator('#brand').click();
+  await pressMenuItem(page.locator('#menu-trash'));
+}
+
+/** The document shown beside the list (or over it on a phone), inside its own sandbox. */
+export const readerFrame = (page: Page) => page.frameLocator('#stage iframe.on').frameLocator('#document-sandbox');
+
+/** On a phone, back to the list. It ignores presses for 0.4 s, so a double tap on "back" cannot hit a tab. */
+export async function leaveReader(page: Page) {
+  await page.locator('#reader-back').click();
+  await expect(page.locator('body')).not.toHaveClass(/reading/);
+  await page.waitForTimeout(450);
+}
+
+export function scrollListToEnd(page: Page) {
+  return page.locator('#scroll').evaluate((el) => el.scrollTo(0, el.scrollHeight));
 }
 
 export async function mcpPost(

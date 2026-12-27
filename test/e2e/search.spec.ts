@@ -15,7 +15,6 @@ test('console and MCP find a body after an implicit head end and keep its origin
     structuredContent: { documents: [{ document_id: doc.document_id, snippet: `${word} CAFÉ ÉCOLE` }] },
   });
   await page.goto(ADMIN_ORIGIN);
-  await page.locator('#search-toggle').click();
   await page.locator('#q').fill(query);
   await expect(documentRow(page, doc.document_id).locator('.snippet mark')).toHaveText([word, 'CAFÉ', 'ÉCOLE']);
 });

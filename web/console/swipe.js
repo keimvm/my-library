@@ -5,11 +5,15 @@
  *
  * Modifications for My Library (2026):
  * - Isolate swipe-to-reveal gestures and suppress clicks caused by scrolling or swiping.
+ * - Swipe only on a phone width, and open the document menu on a long press.
  */
-function setupSwipes() {
+function setupSwipes({ small, onHold }) {
+  const REVEALED = 112;
+  const HOLD_MS = 480;
   let drag = null;
   let revealed = null;
   let blockClick = false;
+  let holdTimer = null;
 
   function dismissSwipe() {
     if (!revealed) return false;
@@ -27,33 +31,47 @@ function setupSwipes() {
       blockClick = Boolean(event.target.closest('.row'));
       if (revealed !== row || event.target.closest('button')) dismissSwipe();
     }
-    if (!row?.querySelector('.swipe-read') || event.target.closest('button, .detail')) return;
-    drag = { row, id: event.pointerId, x: event.clientX, y: event.clientY, start: row === revealed ? 90 : 0 };
+    if (!row || event.target.closest('button') || (event.pointerType === 'mouse' && !small.matches)) return;
+    drag = {
+      row, id: event.pointerId, x: event.clientX, y: event.clientY, start: row === revealed ? REVEALED : 0,
+      swipes: small.matches && Boolean(row.querySelector('.swipe-read')),
+    };
+    if (event.pointerType === 'mouse' || blockClick) return;
+    holdTimer = setTimeout(() => {
+      if (!drag || drag.surface || !drag.row.isConnected) return;
+      blockClick = true;
+      drag = null;
+      onHold(row);
+    }, HOLD_MS);
   });
   document.addEventListener('pointermove', (event) => {
     if (drag?.id !== event.pointerId) return;
     const dx = event.clientX - drag.x;
     const dy = event.clientY - drag.y;
+    if (Math.hypot(dx, dy) > 8) clearTimeout(holdTimer);
     if (!drag.surface) {
       if (Math.abs(dy) > 6 && Math.abs(dy) >= Math.abs(dx)) {
         blockClick = true;
+        clearTimeout(holdTimer);
         drag = null;
         return;
       }
-      if (Math.abs(dx) <= 9 || !drag.row.isConnected) return;
-      drag.surface = drag.row.querySelector('.row-surface');
+      if (!drag.swipes || Math.abs(dx) <= 9 || !drag.row.isConnected) return;
+      drag.surface = drag.row.querySelector('.row');
       drag.row.classList.add('dragging');
       drag.row.setPointerCapture(event.pointerId);
       blockClick = true;
     }
-    drag.offset = Math.min(100, Math.max(0, drag.start + dx));
-    drag.surface.style.transform = `translateX(${drag.offset}px)`;
+    drag.offset = Math.max(0, drag.start + dx);
+    const shown = drag.offset > REVEALED ? REVEALED + (drag.offset - REVEALED) / 5 : drag.offset;
+    drag.surface.style.transform = `translateX(${shown}px)`;
   });
   function releaseSwipe(event) {
     if (drag?.id !== event.pointerId) return;
+    clearTimeout(holdTimer);
     if (drag.surface) {
       dismissSwipe();
-      if (event.type === 'pointerup' && drag.offset > 48 && drag.row.isConnected) {
+      if (event.type === 'pointerup' && drag.offset > REVEALED / 2 && drag.row.isConnected) {
         revealed = drag.row;
         revealed.classList.add('revealed');
         revealed.querySelector('.swipe-read').tabIndex = 0;

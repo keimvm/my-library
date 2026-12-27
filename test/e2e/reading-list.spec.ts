@@ -1,8 +1,8 @@
 import { expect } from '@playwright/test';
-import { test } from './fixtures.js';
-import { ADMIN_ORIGIN, documentRow, writeDocument } from './helpers.js';
+import { mobile, test } from './fixtures.js';
+import { ADMIN_ORIGIN, chooseInRowMenu, documentRow, leaveReader, unreadMark, writeDocument } from './helpers.js';
 
-test('returning from a document keeps the search and the position of the opened row', async ({ ownerPage: page }) => {
+test("returning from a document's own page keeps the search and the position of its row", async ({ ownerPage: page, isMobile }) => {
   const project = `再開-${Date.now()}`;
   const docs = [];
   for (let i = 0; i < 16; i++) {
@@ -18,29 +18,38 @@ test('returning from a document keeps the search and the position of the opened 
   const row = documentRow(page, doc.document_id);
   await row.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
   const top = await row.evaluate(el => el.getBoundingClientRect().top);
-  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
-  await row.locator('a.row').click();
-  await page.waitForURL(doc.url);
+  expect(await page.locator('#scroll').evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await page.goto(doc.url);
   await page.locator('a.home-btn').click();
   await page.waitForURL(`${ADMIN_ORIGIN}/`);
   await expect(page.locator('#q')).toHaveValue(project);
-  await expect(row.locator('a.row')).toBeFocused();
-  await expect(row.getByRole('img', { name: '未読' })).toBeVisible();
+  await expect(row.locator('a.row')).toHaveAttribute('aria-current', 'true');
+  if (isMobile) await expect(row.locator('a.row')).toBeFocused();
+  await expect(unreadMark(row)).toBeVisible();
   expect(Math.abs(await row.evaluate(el => el.getBoundingClientRect().top) - top)).toBeLessThanOrEqual(2);
 
+  // The read document leaves the unread tab. The reader goes on from the place it had.
   await page.locator('#q').press('Escape');
   await page.locator('[data-filter="unread"]').click();
   await row.locator('a.row').click();
+  await expect(page.locator('#reader-name b')).toHaveText(doc.title);
+  await page.goto(doc.url);
   await page.getByRole('button', { name: '既読にして戻る' }).click();
   await page.waitForURL(`${ADMIN_ORIGIN}/`);
   await expect(row).toHaveCount(0);
   const next = documentRow(page, docs[6].document_id).locator('a.row');
-  await expect(next).toBeFocused();
   await expect(next).toBeInViewport();
+  if (isMobile) {
+    await expect(next).toBeFocused();
+  } else {
+    await expect(page.locator('#reader-name b')).toHaveText(doc.title);
+    await page.keyboard.press('j');
+    await expect(next).toHaveAttribute('aria-current', 'true');
+  }
   const undone = page.waitForResponse(`${ADMIN_ORIGIN}/api/owner/documents/${doc.document_id}/state`);
   await page.locator('#toast').getByRole('button', { name: '元に戻す' }).click();
   expect((await undone).ok()).toBe(true);
-  await expect(row.getByRole('img', { name: '未読' })).toBeVisible();
+  await expect(unreadMark(row)).toBeVisible();
   await page.reload();
   await expect(row).toBeVisible();
   await expect(page.locator('#toast')).toBeHidden();
@@ -50,18 +59,19 @@ test('returning after an edit keeps the new version unread and offers no undo fo
   const doc = await writeDocument('publish_html', { project: '読書', title: '初版', html: '<p>旧版</p>' });
   await page.goto(ADMIN_ORIGIN);
   const row = documentRow(page, doc.document_id);
-  await row.locator('a.row').click();
-  await page.waitForURL(doc.url);
+  await expect(row).toBeVisible();
+  await page.goto(doc.url);
   await writeDocument('update_document', { document_id: doc.document_id, title: '改訂版', html: '<p>新版</p>' });
   await page.getByRole('button', { name: '既読にして戻る' }).click();
   await page.waitForURL(`${ADMIN_ORIGIN}/`);
   await expect(row.locator('.t')).toHaveText('改訂版');
-  await expect(row.getByRole('img', { name: '未読' })).toBeVisible();
+  await expect(unreadMark(row)).toBeVisible();
   await expect(page.locator('#toast')).toContainText('最新版は未読');
   await expect(page.locator('#toast').getByRole('button', { name: '元に戻す' })).toHaveCount(0);
 });
 
-test('a right swipe reveals the read action without opening the document or changing state', async ({ ownerPage: page }) => {
+test('on a phone a right swipe reveals the read action without opening the document or changing state', async ({ ownerPage: page }) => {
+  await page.setViewportSize(mobile.viewport);
   const doc = await writeDocument('publish_html', { project: '読書', title: '横に払う', html: '<p>本文</p>' });
   await page.goto(ADMIN_ORIGIN);
   const row = documentRow(page, doc.document_id);
@@ -80,16 +90,17 @@ test('a right swipe reveals the read action without opening the document or chan
   await expect(swipeRead).toBeHidden();
   await swipe(100);
   await expect(swipeRead).toBeVisible();
-  await expect(row.getByRole('img', { name: '未読' })).toBeVisible();
+  await expect(unreadMark(row)).toBeVisible();
+  await expect(page.locator('body')).not.toHaveClass(/reading/);
   await swipeRead.click();
-  await expect(row.getByRole('img', { name: '既読' })).toBeVisible();
+  await expect(unreadMark(row)).toHaveCount(0);
   await page.locator('#toast').getByRole('button', { name: '元に戻す' }).click();
-  await expect(row.getByRole('img', { name: '未読' })).toBeVisible();
-  await row.locator('[data-action="read"]').click();
-  await expect(row.getByRole('img', { name: '既読' })).toBeVisible();
+  await expect(unreadMark(row)).toBeVisible();
+  await chooseInRowMenu(row, 'read-toggle');
+  await expect(unreadMark(row)).toHaveCount(0);
 });
 
-test('a pending favorite follows both clicks and a failed save can be retried', async ({ ownerPage: page }) => {
+test('a pending favorite follows both clicks and a failed save can be retried', async ({ ownerPage: page, isMobile }) => {
   const doc = await writeDocument('publish_html', { project: '読書', title: '星の往復', html: '<p>本文</p>' });
   const url = `${ADMIN_ORIGIN}/api/owner/documents/${doc.document_id}/state`;
   const release = Promise.withResolvers<void>();
@@ -100,7 +111,9 @@ test('a pending favorite follows both clicks and a failed save can be retried', 
     await route.continue();
   }, { times: 1 });
   await page.goto(ADMIN_ORIGIN);
-  const star = documentRow(page, doc.document_id).locator('[data-action="favorite"]');
+  const row = documentRow(page, doc.document_id);
+  const star = page.locator('#reader-star');
+  await row.locator('a.row').click();
   let removed;
   try {
     await star.click();
@@ -127,7 +140,10 @@ test('a pending favorite follows both clicks and a failed save can be retried', 
   await page.reload();
   await expect(star).toHaveAttribute('aria-pressed', 'true');
 
+  if (isMobile) await leaveReader(page);
   await page.locator('[data-filter="favorite"]').click();
+  await expect(page.locator('[data-filter="favorite"]')).toHaveAttribute('aria-pressed', 'true');
+  await row.locator('a.row').click();
   const first = Promise.withResolvers<void>();
   const second = Promise.withResolvers<void>();
   await page.route(url, async route => {
@@ -135,6 +151,7 @@ test('a pending favorite follows both clicks and a failed save can be retried', 
     await route.continue();
   });
   const savingAgain = page.waitForRequest(req => req.url() === url && req.postDataJSON().isFavorite);
+  const savedAgain = page.waitForResponse(res => res.url() === url && res.request().postDataJSON().isFavorite);
   try {
     await star.click();
     await star.click();
@@ -145,7 +162,9 @@ test('a pending favorite follows both clicks and a failed save can be retried', 
     first.resolve();
     second.resolve();
   }
-  await expect(star).toHaveAttribute('aria-busy', 'false');
+  expect((await savedAgain).ok()).toBe(true);
+  await expect(star).toHaveAttribute('aria-pressed', 'true');
+  await expect(row).toHaveCount(1);
 });
 
 test('the document menu identifies its target and keeps focus until dismissed', async ({ ownerPage: page }) => {
@@ -158,12 +177,12 @@ test('the document menu identifies its target and keeps focus until dismissed', 
   await expect(page.locator('#row-menu')).toContainText(title);
   await expect(page.locator('#menu-read-toggle')).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await expect(page.locator('#menu-move')).toBeFocused();
+  await expect(page.locator('#menu-favorite')).toBeFocused();
   await page.keyboard.press('Tab');
-  await expect(page.locator('#menu-replace')).toBeFocused();
+  await expect(page.locator('#menu-open-tab')).toBeFocused();
   await page.keyboard.press('End');
   await page.keyboard.press('Tab');
-  await expect(page.locator('#menu-dismiss')).toBeFocused();
+  await expect(page.locator('#menu-read-toggle')).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(page.locator('#menu-delete')).toBeFocused();
   await page.keyboard.press('Escape');
@@ -203,10 +222,12 @@ test('pending searches describe their scope and remove stale links', async ({ ow
     release.resolve();
   }
   await expect(row.locator('.snippet mark')).toHaveText(keyword);
-  await expect(page.getByText(/すべての資料.*から/).first()).toBeVisible();
-  await row.locator('[data-action="read"]').click();
-  await expect(row.getByRole('img', { name: '既読' })).toBeVisible();
-  await expect(unreadCount).toBeHidden();
+  // The search looks through every document, not only the unread ones.
+  await expect(page.locator('[data-filter="all"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(unreadCount).toHaveText('1');
+  await chooseInRowMenu(row, 'read-toggle');
+  await expect(unreadMark(row)).toHaveCount(0);
+  await expect(unreadCount).toHaveText('0');
   await expect(page.locator('#list-count')).toHaveText('1件');
   await page.locator('#search-clear').click();
   await expect(page.locator('[data-filter="unread"]')).toHaveAttribute('aria-pressed', 'true');

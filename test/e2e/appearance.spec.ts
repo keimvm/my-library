@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expect, type Locator } from '@playwright/test';
-import { test, mobile } from './fixtures.js';
-import { ADMIN_ORIGIN, VIEWER_ORIGIN, writeDocument } from './helpers.js';
+import { test, desktop, mobile } from './fixtures.js';
+import {
+  ADMIN_ORIGIN, VIEWER_ORIGIN, leaveReader, pressMenuItem, readerFrame, writeDocument,
+} from './helpers.js';
 
 function background(locator: Locator) {
   return locator.evaluate((el) => getComputedStyle(el).backgroundColor);
@@ -24,7 +26,7 @@ test.describe('Console and viewer appearance', () => {
     await expect(frame.getByRole('button', { name: '完了' })).toBeVisible();
   });
 
-  test('a zoomed figure can be closed without activating the floating viewer controls', async ({ ownerPage: page }) => {
+  test('a zoomed figure can be closed without activating the floating viewer controls', async ({ ownerPage: page, isMobile }) => {
     const doc = await writeDocument('publish_html', {
       project: '閲覧操作',
       title: `図の拡大-${Date.now()}`,
@@ -36,6 +38,13 @@ test.describe('Console and viewer appearance', () => {
     const frame = page.frameLocator('#document-sandbox');
     const zoom = frame.getByRole('button', { name: /画面いっぱいに表示/ });
     await expect(zoom).toBeInViewport({ ratio: 1 });
+    if (!isMobile) {
+      // Chrome can paint the cross-process frame before it starts receiving pointer events.
+      await expect.poll(async () => {
+        await zoom.hover();
+        return zoom.evaluate((button) => button.matches(':hover'));
+      }).toBe(true);
+    }
     await zoom.click();
     const dialog = frame.getByRole('dialog');
     await expect(dialog).toBeVisible();
@@ -137,9 +146,9 @@ test.describe('Console and viewer appearance', () => {
     const notFoundRes = await page.goto(`${VIEWER_ORIGIN}/d/doesnotexist999`);
     expect(notFoundRes?.status()).toBe(404);
     await expectIconLinks();
-    expect(await background(page.locator('body'))).toBe('rgb(241, 245, 251)');
+    expect(await background(page.locator('body'))).toBe('rgb(234, 234, 232)');
     await page.goto(`${VIEWER_ORIGIN}/d/doesnotexist999?theme=dark`);
-    expect(await background(page.locator('body'))).toBe('rgb(17, 27, 44)');
+    expect(await background(page.locator('body'))).toBe('rgb(35, 35, 34)');
     await expect(page.getByRole('link', { name: 'My Library 一覧へ戻る' })).toBeInViewport();
   });
 
@@ -175,10 +184,14 @@ html{background:var(--bg);color-scheme:light dark}body{margin:0;padding:80px 16p
     // Console: the dark site theme paints the page and the browser chrome.
     await page.goto(`${ADMIN_ORIGIN}/?theme=dark`);
     await expect(page.locator('.row-wrap').filter({ hasText: darkAware.title })).toBeVisible();
-    expect(await background(page.locator('html'))).toBe('rgb(17, 27, 44)');
-    expect(await background(page.locator('#mybriefs-pull-to-refresh'))).toBe('rgb(29, 42, 64)');
-    const darkChrome = page.locator('meta[name="theme-color"][content="#111b2c"]');
-    expect(await darkChrome.evaluate((meta) => matchMedia(meta.getAttribute('media') ?? '').matches)).toBe(true);
+    expect(await background(page.locator('html'))).toBe('rgb(35, 35, 34)');
+    expect(await background(page.locator('#mybriefs-pull-to-refresh'))).toBe('rgb(48, 48, 46)');
+    // The page's own colors come first; the script then keeps the browser chrome in step with what is on screen.
+    expect(await (await context.request.get(`${ADMIN_ORIGIN}/?theme=dark`)).text())
+      .toContain('<meta name="theme-color" content="#232322"');
+    const chrome = () => page.locator('meta[name="theme-color"]').evaluateAll((metas) => metas
+      .filter((meta) => matchMedia(meta.getAttribute('media') ?? '').matches).map((meta) => meta.getAttribute('content')));
+    await expect.poll(chrome).toEqual(['rgb(35, 35, 34)']);
 
     // Viewer: the shell turns dark and the document's own dark palette applies inside the frame.
     await page.goto(`${darkAware.url}?theme=dark`);
@@ -200,7 +213,7 @@ html{background:var(--bg);color-scheme:light dark}body{margin:0;padding:80px 16p
     expect(await lightFrame.locator('body').evaluate((el) => getComputedStyle(el).color)).toBe('rgb(13, 27, 36)');
   });
 
-  test('switches between light and dark and carries the mode between console and viewer', async ({ newOwnerContext }) => {
+  test('switches between light and dark and carries the mode between console and viewer', async ({ newOwnerContext, isMobile }) => {
     const unique = Date.now().toString(36);
     const doc = await writeDocument('publish_html', {
       project: `表示切替-${unique}`,
@@ -212,22 +225,32 @@ html{background:var(--bg);color-scheme:light dark}</style></head>
     });
 
     // With no saved setting, the console defaults to light even on a dark device.
-    const context = await newOwnerContext({ colorScheme: 'dark' });
-    const page = await context.newPage();
-    const toggle = page.locator('#theme-toggle');
+    const context = await newOwnerContext({ ...(isMobile ? mobile : desktop), colorScheme: 'dark' });
+    let page = await context.newPage();
+    let toggle = page.locator('#theme-toggle');
 
     await page.goto(ADMIN_ORIGIN);
     const row = page.locator('.row-wrap').filter({ hasText: doc.title });
     await expect(row).toBeVisible();
-    await expect(toggle).toHaveAttribute('aria-label', /表示: ライト/);
-    expect(await background(page.locator('html'))).toBe('rgb(241, 245, 251)');
+    await page.locator('#brand').click();
+    await expect(toggle).toHaveText('ダーク表示にする');
+    expect(await background(page.locator('html'))).toBe('rgb(234, 234, 232)');
     await page.emulateMedia({ colorScheme: 'light' });
-    await toggle.click();
-    await expect(toggle).toHaveAttribute('aria-label', /表示: ダーク/);
-    expect(await background(page.locator('html'))).toBe('rgb(17, 27, 44)');
+    await pressMenuItem(toggle);
+    await expect(toggle).toHaveText('ライト表示にする');
+    expect(await background(page.locator('html'))).toBe('rgb(35, 35, 34)');
 
-    // Opening a document carries the mode to the viewer origin, which keeps it and cleans the URL.
+    // Beside the list the document follows the mode as well.
     await row.locator('a.row').click();
+    expect(await background(readerFrame(page).locator('html'))).toBe('rgb(20, 20, 19)');
+    if (isMobile) await leaveReader(page);
+
+    // Opening it on its own carries the mode to the viewer origin, which keeps it and cleans the URL.
+    await row.locator('[data-action="menu"]').press('Enter');
+    const [tab] = await Promise.all([context.waitForEvent('page'), pressMenuItem(page.locator('#menu-open-tab'))]);
+    await page.close();
+    page = tab;
+    toggle = page.locator('#theme-toggle');
     await page.waitForURL(doc.url);
     await expect(toggle).toHaveAttribute('aria-label', /表示: ダーク/);
     expect(await background(page.locator('body'))).toBe('rgb(20, 20, 19)');
@@ -248,7 +271,7 @@ html{background:var(--bg);color-scheme:light dark}</style></head>
     expect(await background(frame.locator('html'))).toBe('rgb(250, 249, 245)');
     await page.locator('.home-btn').click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);
-    await expect(toggle).toHaveAttribute('aria-label', /表示: ライト/);
-    expect(await background(page.locator('html'))).toBe('rgb(241, 245, 251)');
+    await expect(toggle).toHaveText('ダーク表示にする');
+    expect(await background(page.locator('html'))).toBe('rgb(234, 234, 232)');
   });
 });

@@ -83,6 +83,16 @@ const MUTATIONS = [
     replace('web/console/pages.js', '/api/owner/documents?', ['', 'api', 'ingest', 'documents?'].join('/'))],
   ['M34', 'INV-08', 'split console script loses its modification notice',
     replace('web/console/upload.js', ' * Modifications for My Library (2026):', ' * Changes:')],
+  ['M35', 'INV-03', 'any site may frame the embedded shell',
+    replace('src/shared/security.ts', `"frame-ancestors 'self'")`, '"frame-ancestors *")')],
+  ['M36', 'INV-03', 'the viewer origin honors ?embed=1',
+    replace('src/workers/viewer/index.ts', '!action && shellOrigin === env.ADMIN_ORIGIN &&', '!action &&')],
+  ['M37', 'INV-03', 'direct links become frameable',
+    replace('src/workers/viewer/index.ts', "embedded ? EMBEDDED_SHELL_CSP : buildViewerDocumentCsp(env.ADMIN_ORIGIN)", 'EMBEDDED_SHELL_CSP')],
+  ['M38', 'INV-03', 'the console frames other origins',
+    replace('src/shared/security.ts', `"frame-src 'self'"`, `"frame-src 'self' https:"`)],
+  ['M39', 'INV-03', 'embedded documents skip the consent check',
+    replace('src/workers/viewer/index.ts', '...documentOptions, updatedAt', '...documentOptions, requireScriptConsent: false, updatedAt')],
 ];
 
 function snapshot(root) {

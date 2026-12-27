@@ -1,6 +1,9 @@
-import { expect, type Locator } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { test } from './fixtures.js';
-import { ADMIN_ORIGIN, VIEWER_ORIGIN, documentRow, sampleDocumentHtml, writeDocument } from './helpers.js';
+import {
+  ADMIN_ORIGIN, VIEWER_ORIGIN, chooseInRowMenu, chooseScope, documentRow, favoriteMark, openTrash, sampleDocumentHtml,
+  scrollListToEnd, unreadMark, writeDocument,
+} from './helpers.js';
 
 test.describe('Console timeline, search and state changes', () => {
   test('console features load from the authenticated script and stay out of the global scope', async ({ ownerPage: page, request }) => {
@@ -15,14 +18,14 @@ test.describe('Console timeline, search and state changes', () => {
     await page.locator('#upload-open').click();
     await expect(page.locator('#upload-modal-backdrop')).toBeVisible();
     const exposed = await page.evaluate(() => [
-      'createDocumentPages', 'renderCards', 'createJstDates', 'setupSearch', 'setupRowMenu',
+      'createDocumentPages', 'renderCards', 'createRows', 'createJstDates', 'createHighlighter', 'setupMenus', 'setupRowMenu',
       'setupUploads', 'setupProjectMoves', 'setupTrash', 'setupSwipes',
     ].filter(name => Object.hasOwn(window, name)));
     expect(exposed).toEqual([]);
     expect(errors).toEqual([]);
   });
 
-  test('persists the selected filter chip across reloads and viewer returns while keeping search across all docs', async ({ ownerPage: page }) => {
+  test('persists the selected tab across reloads and viewer returns while searching every document', async ({ ownerPage: page }) => {
     const uniqueSuffix = Date.now().toString(36);
     const project = `フィルター記憶-${uniqueSuffix}`;
     const readTitle = `既読対象資料-${uniqueSuffix}`;
@@ -51,30 +54,34 @@ test.describe('Console timeline, search and state changes', () => {
     await page.reload();
     await expect(page.locator('.chip[data-filter="unread"]')).toHaveAttribute('aria-pressed', 'true');
 
-    // Open a document and mark it read -> returning to the console keeps "未読" selected and hides the read doc.
-    await readRow.locator('a.row').click();
-    await page.waitForURL(docRead.url);
+    // Mark a document read on its own page -> returning to the console keeps "未読" selected and hides the read doc.
+    await page.goto(docRead.url);
     await page.getByRole('button', { name: '既読にして戻る' }).click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);
     await expect(page.locator('.chip[data-filter="unread"]')).toHaveAttribute('aria-pressed', 'true');
     await expect(readRow).toHaveCount(0);
     await expect(unreadRow).toBeVisible();
 
-    // Searching still finds read documents even while "未読" is active; closing search restores "未読".
-    await page.locator('#search-toggle').click();
+    // Searching still finds read documents even while "未読" is active; clearing the search restores "未読".
     await page.locator('#q').fill(readTitle);
     await expect(readRow).toHaveCount(1);
     await page.locator('#search-clear').click();
-    await page.locator('#search-toggle').click();
-    await expect(page.locator('#search-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.locator('#q')).toHaveValue('');
     await expect(page.locator('.chip[data-filter="unread"]')).toHaveAttribute('aria-pressed', 'true');
     await expect(readRow).toHaveCount(0);
 
-    // Temporarily focusing a project shows both read and unread docs, and returning restores "未読".
-    await unreadRow.getByRole('button', { name: project, exact: true }).click();
-    await expect(page.locator('#filter-note .focus-back')).toHaveText('‹ 未読');
-    await expect(readRow).toHaveCount(1);
-    await page.locator('#filter-note .focus-back').click();
+    // A project narrows the tab. "すべて" inside it shows the read document too, and leaving it restores "未読".
+    await chooseScope(page, project);
+    await expect(page.locator('#scope-open span')).toHaveText(project);
+    await expect(page.locator('.row-wrap')).toHaveCount(1);
+    await expect(unreadRow).toBeVisible();
+    await page.locator('.chip[data-filter="all"]').click();
+    await expect(readRow).toBeVisible();
+    await expect(page.locator('.row-wrap')).toHaveCount(2);
+    await page.locator('.chip[data-filter="unread"]').click();
+    await expect(readRow).toHaveCount(0);
+    await page.locator('#scope-clear').click();
+    await expect(page.locator('#scope-clear')).toBeHidden();
     await expect(page.locator('.chip[data-filter="unread"]')).toHaveAttribute('aria-pressed', 'true');
     await expect(readRow).toHaveCount(0);
 
@@ -109,13 +116,20 @@ test.describe('Console timeline, search and state changes', () => {
         projectId, count: rows.filter((doc) => doc.projectId === projectId).length, nextCursor: null,
       })) : undefined;
       return route.fulfill({ json: {
-        projects, trash: [], groups, days, total: rows.length, nextCursor: null,
+        projects, trash: [], groups, days, total: rows.length, unread: rows.length, nextCursor: null,
+        counts: { all: documents.length, unread: documents.length, favorite: documents.length - 1, trash: 0 },
         documents: rows.map((doc) => ({
           ...doc, projectName: projects.find((p) => p.id === doc.projectId)!.name,
           viewerUrl: `${VIEWER_ORIGIN}/d/${doc.id}`, isUnread: true, isFavorite: doc.id !== 'early',
         })),
       } });
     });
+    await page.route(`${ADMIN_ORIGIN}/api/owner/scopes`, (route) => route.fulfill({ json: {
+      projects: projects.map((project) => ({
+        ...project, documentCount: documents.filter((doc) => doc.projectId === project.id).length,
+      })),
+      tags: [],
+    } }));
     await page.goto(ADMIN_ORIGIN);
     const titles = page.locator('.row .t');
     await expect(titles).toHaveText(['別の計画', '朝の資料', '前日の資料']);
@@ -128,34 +142,30 @@ test.describe('Console timeline, search and state changes', () => {
     await expect(periods.first().locator('.t')).toHaveText(order.slice(0, 3));
     await expect(periods.last().locator('.t')).toHaveText(['前日の資料']);
 
-    const timeline = page.getByRole('button', { name: '更新順', exact: true });
-    const grouped = page.getByRole('button', { name: 'プロジェクト別', exact: true });
-    await expect(timeline).toHaveAttribute('aria-pressed', 'true');
-    await page.locator('.row-wrap').first().getByRole('button', { name: 'B計画' }).click();
+    await chooseScope(page, 'B計画');
     await expect(titles).toHaveText(['新しい資料', '朝の資料', '前日の資料']);
-    await expect(grouped).toBeHidden();
-    await page.locator('.focus-back').click();
+    await page.locator('#scope-clear').click();
     await expect(titles).toHaveText(order);
 
     await page.locator('[data-filter="favorite"]').click();
     await expect(titles).toHaveText(['新しい資料', '別の計画', '前日の資料']);
-    await grouped.click();
-    await expect(grouped).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('.tname-btn')).toHaveText(['A計画', 'B計画']);
+    await chooseScope(page, 'プロジェクト別');
+    await expect(page.locator('#scope-open span')).toHaveText('プロジェクト別');
+    await expect(page.locator('.th')).toHaveText(['A計画1件', 'B計画2件']);
     await expect(page.locator('.theme[data-project-name="B計画"] .t')).toHaveText(['新しい資料', '前日の資料']);
     await expect(page.getByRole('heading', { name: /今日|昨日/ })).toHaveCount(0);
-    await page.locator('.tname-btn', { hasText: 'B計画' }).click();
-    await expect(titles).toHaveText(['新しい資料', '朝の資料', '前日の資料']);
+    await chooseScope(page, 'B計画');
+    await expect(titles).toHaveText(['新しい資料', '前日の資料']);
     await page.keyboard.press('Escape');
-    await expect(grouped).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.th')).toHaveText(['A計画1件', 'B計画2件']);
     await expect(page.locator('[data-filter="favorite"]')).toHaveAttribute('aria-pressed', 'true');
-    await timeline.click();
+    await chooseScope(page, '更新順');
     await expect(titles).toHaveText(['新しい資料', '別の計画', '前日の資料']);
-    await page.locator('[data-filter="trash"]').click();
-    await expect(grouped).toBeHidden();
+    await openTrash(page);
+    await expect(page.locator('#scope')).toBeHidden();
   });
 
-  test('scrolling continues a period in place and returning from a project restores the row', async ({ ownerPage: page }) => {
+  test('scrolling continues a period in place and returning from a project restores the position', async ({ ownerPage: page }) => {
     await page.clock.setFixedTime(new Date('2026-12-13T14:00:00+09:00'));
     const projectName = 'とても長いプロジェクト名'.repeat(9);
     const documents = Array.from({ length: 104 }, (_, i) => ({
@@ -169,10 +179,14 @@ test.describe('Console timeline, search and state changes', () => {
       pageStarts.push(start);
       return route.fulfill({ json: {
         projects: [{ id: 'a', name: projectName }], documents: documents.slice(start, start + 50), trash: [],
-        total: documents.length, days: { '2026-12-13': 53, '2026-12-12': 51 },
+        total: documents.length, unread: 0, days: { '2026-12-13': 53, '2026-12-12': 51 },
+        counts: { all: documents.length, unread: 0, favorite: 0, trash: 0 },
         nextCursor: start + 50 < documents.length ? String(start + 50) : null,
       } });
     });
+    await page.route(`${ADMIN_ORIGIN}/api/owner/scopes`, (route) => route.fulfill({ json: {
+      projects: [{ id: 'a', name: projectName, documentCount: documents.length }], tags: [],
+    } }));
     await page.goto(ADMIN_ORIGIN);
     const rows = page.locator('.row-wrap');
     const headings = page.locator('.dhead');
@@ -180,9 +194,9 @@ test.describe('Console timeline, search and state changes', () => {
     await expect(headings).toHaveText(['今日53件']);
     expect(pageStarts).toEqual([0]);
     const first = await rows.first().elementHandle();
-    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    await scrollListToEnd(page);
     await expect(rows).toHaveCount(100);
-    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    await scrollListToEnd(page);
     await expect(page.locator('.row .t')).toHaveText(documents.map((doc) => doc.title));
     await expect(headings).toHaveText(['今日53件', '昨日51件']);
     expect(pageStarts).toEqual([0, 50, 100]);
@@ -190,50 +204,60 @@ test.describe('Console timeline, search and state changes', () => {
     expect(await first.evaluate((el) => el.isConnected)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 
-    const project = rows.nth(95).getByRole('button', { name: projectName, exact: true });
-    await project.scrollIntoViewIfNeeded();
-    const position = await page.evaluate(() => scrollY);
+    const row = rows.nth(95);
+    await expect(row.locator('.proj')).toHaveText(projectName);
+    await row.scrollIntoViewIfNeeded();
+    const top = () => page.locator('#scroll').evaluate((el) => el.scrollTop);
+    const position = await top();
     expect(position).toBeGreaterThan(0);
-    await project.click();
+    await chooseScope(page, projectName);
     await expect(page.getByRole('heading', { name: projectName })).toBeVisible();
-    await page.locator('.focus-back').click();
-    await expect(project).toBeFocused();
-    expect(Math.abs(await page.evaluate(() => scrollY) - position)).toBeLessThanOrEqual(1);
+    await expect.poll(top).toBe(0);
+    await page.locator('#scope-clear').press('Enter');
+    await expect(page.locator('#scope-open')).toBeFocused();
+    await expect(page.getByRole('heading', { name: 'すべての資料' })).toBeVisible();
+    await expect(row).toBeInViewport();
+    expect(Math.abs(await top() - position)).toBeLessThanOrEqual(1);
   });
 
-  test('list rows expand to show the full summary and tags and highlight search excerpts', async ({ ownerPage: page }) => {
-    const keyword = `照合手順${Date.now().toString(36)}`;
+  test('search shows a highlighted excerpt and the matching tag, and the filter menu lists shared tags', async ({ ownerPage: page }) => {
+    const suffix = Date.now().toString(36);
+    const keyword = `照合手順${suffix}`;
+    const tag = `検証${suffix}`;
     const summary = '対象範囲と設計上の注意点を整理します。'.repeat(6) + keyword;
-    const created = await page.request.post(`${ADMIN_ORIGIN}/api/owner/documents`, {
-      headers: { 'x-my-library-client': 'console', origin: ADMIN_ORIGIN, 'sec-fetch-site': 'same-origin' },
-      data: { project: '記事一覧', title: '設計メモ', summary, tags: ['設計', '検証'], html: '<p>検証の流れ</p>' },
-    });
-    expect(created.status()).toBe(201);
-    const { document: doc } = await created.json();
+    const publish = async (data: Record<string, unknown>) => {
+      const created = await page.request.post(`${ADMIN_ORIGIN}/api/owner/documents`, {
+        headers: { 'x-my-library-client': 'console', origin: ADMIN_ORIGIN, 'sec-fetch-site': 'same-origin' },
+        data: { project: '記事一覧', html: '<p>検証の流れ</p>', ...data },
+      });
+      expect(created.status()).toBe(201);
+      return (await created.json()).document;
+    };
+    await publish({ title: '別の設計メモ', tags: [tag] });
+    const doc = await publish({ title: '設計メモ', summary, tags: ['設計', tag] });
     await page.goto(`${ADMIN_ORIGIN}/`);
     const row = documentRow(page, doc.id);
-    const preview = row.locator('.doc-summary');
-    const expand = row.locator('[data-action="expand"]');
-    await expect(expand).toHaveAttribute('aria-expanded', 'false');
-    await expect(preview).toBeHidden();
-    await expect(row.getByRole('button', { name: '#検証' })).toBeHidden();
-    await expand.click();
-    await expect(expand).toHaveAttribute('aria-expanded', 'true');
-    await expect(preview).toBeVisible();
-    await expect(preview).toHaveText(summary);
-    await expect(row.getByRole('button', { name: '#検証' })).toBeVisible();
-    await expect.poll(() => preview.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight))).toBeGreaterThan(1);
-    expect(await preview.evaluate((el) => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth)).toBe(true);
+    const excerpt = row.locator('.snippet mark');
+    await expect(row).toBeVisible();
+    await expect(row.locator('.snippet, .tag')).toHaveCount(0);
 
-    await page.locator('#search-toggle').click();
     await page.locator('#q').fill(keyword);
-    await expect(row.locator('.snippet mark')).toHaveText(keyword);
-    await expect(row.locator('.snippet mark')).toBeVisible();
-    await expect(preview).toBeHidden();
+    await expect(excerpt).toHaveText(keyword);
+    await expect(excerpt).toBeVisible();
+    // The match is inside the two lines a row has room for, not cut off below them.
+    expect(await excerpt.evaluate((mark) => mark.getBoundingClientRect().bottom
+      <= mark.closest('.snippet')!.getBoundingClientRect().bottom + 1)).toBe(true);
+    await page.locator('#q').fill(tag);
+    await expect(row.locator('.tag')).toHaveText(`#${tag}`);
+    await expect(row.locator('.tag mark')).toHaveText(tag);
     await page.locator('#search-clear').click();
-    await expect(expand).toHaveAttribute('aria-expanded', 'false');
-    await expect(preview).toBeHidden();
-    await expect(row.locator('.snippet')).toHaveCount(0);
+    await expect(row).toBeVisible();
+    await expect(row.locator('.snippet, .tag')).toHaveCount(0);
+
+    await chooseScope(page, `#${tag}`);
+    await expect(page.locator('.row-wrap')).toHaveCount(2);
+    await expect(row).toBeVisible();
+    await expect(page.locator('#scope-open span')).toHaveText(`#${tag}`);
   });
 
   test('state changes, expansion and unchanged refreshes keep the other rows intact', async ({ ownerPage: page, context }) => {
@@ -247,7 +271,7 @@ test.describe('Console timeline, search and state changes', () => {
     }
     await page.goto(`${ADMIN_ORIGIN}/`);
     await expect(page.locator('.row-wrap').filter({ hasText: project })).toHaveCount(6);
-    await page.getByRole('button', { name: 'プロジェクト別', exact: true }).click();
+    await chooseScope(page, 'プロジェクト別');
     const group = page.locator(`.theme[data-project-name="${project}"]`);
     // Earlier tests may already fill one or more pages of projects.
     await expect.poll(async () => {
@@ -276,21 +300,19 @@ test.describe('Console timeline, search and state changes', () => {
     await more.click();
     await expect(rows).toHaveCount(6);
     const last = rows.nth(5);
-    const star = last.locator('.star');
-    await star.click();
-    await expect(star).toHaveAttribute('aria-pressed', 'true');
-    await last.locator('.row-more').click();
-    await page.locator('#menu-read-toggle').click();
-    await expect(last.getByRole('img', { name: '既読' })).toBeVisible();
+    await chooseInRowMenu(last, 'favorite');
+    await expect(favoriteMark(last)).toBeVisible();
+    await chooseInRowMenu(last, 'read-toggle');
+    await expect(unreadMark(last)).toHaveCount(0);
     await more.click();
     await expect(rows).toHaveCount(5);
     await more.click();
-    await expect(star).toHaveAttribute('aria-pressed', 'true');
-    await expect(last.getByRole('img', { name: '既読' })).toBeVisible();
+    await expect(favoriteMark(last)).toBeVisible();
+    await expect(unreadMark(last)).toHaveCount(0);
     expect(await first.evaluate((el) => el.isConnected)).toBe(true);
     await page.locator('[data-filter="favorite"]').click();
     await expect(rows).toHaveCount(1);
-    await rows.first().locator('.star').click();
+    await chooseInRowMenu(rows.first(), 'favorite');
     await expect(rows).toHaveCount(0);
   });
 
@@ -311,8 +333,7 @@ test.describe('Console timeline, search and state changes', () => {
       const submit = dialog.locator('#move-submit');
       const error = dialog.locator('#move-modal-error');
       const startMove = async (id: string, destination: string) => {
-        await documentRow(page, id).locator('[data-action="menu"]').click();
-        await page.locator('#menu-move').click();
+        await chooseInRowMenu(documentRow(page, id), 'move');
         await input.fill(destination);
         const request = page.waitForRequest(moveUrl(id));
         await submit.click();
@@ -361,7 +382,7 @@ test.describe('Console timeline, search and state changes', () => {
       await expect(submit).toBeEnabled();
       await submit.click();
       await expect(dialog).toBeHidden();
-      await expect(documentRow(page, docB.document_id).locator('.proj-badge')).toHaveText('移動先B');
+      await expect(documentRow(page, docB.document_id).locator('.proj')).toHaveText('移動先B');
     });
   }
 
@@ -383,46 +404,49 @@ test.describe('Console timeline, search and state changes', () => {
     const rowA = documentRow(page, docA.document_id);
     const rowB = documentRow(page, docB.document_id);
     const rowC = documentRow(page, docC.document_id);
-    const openMenu = async (row: Locator, item: string) => {
-      await row.locator('button[data-action="menu"]').click();
-      await page.locator(`#menu-${item}`).click();
-    };
     await page.goto(`${ADMIN_ORIGIN}/`);
     await expect(rowA).toBeVisible();
 
-    // A project picked from search results narrows the results to that project.
-    await page.locator('#search-toggle').click();
+    // A project picked during a search narrows the results to that project.
+    const scope = page.locator('#scope-open span');
     await page.locator('#q').fill(keyword);
     await expect(rowC).toHaveCount(0);
     await expect(rowB).toBeVisible();
-    await rowA.getByRole('button', { name: projectA, exact: true }).click();
-    await expect(rowA).toBeVisible();
+    await chooseScope(page, projectA);
     await expect(rowB).toHaveCount(0);
-    await expect(page.locator('#filter-note')).toContainText(projectA);
-    await page.locator('.focus-back').click();
+    await expect(rowA).toBeVisible();
+    await expect(scope).toHaveText(projectA);
+    await page.locator('#scope-clear').click();
     await expect(page.locator('#q')).toHaveValue(keyword);
     await expect(rowB).toBeVisible();
-    await rowB.getByRole('button', { name: projectB, exact: true }).click();
+
+    // Inside a project, a search stays there and ending it shows the project again.
+    await page.locator('#q').press('Escape');
+    await chooseScope(page, projectB);
+    await expect(rowC).toBeVisible();
+    await page.locator('#q').fill(keyword);
     await expect(rowC).toHaveCount(0);
+    await expect(rowB).toBeVisible();
+    await expect(rowA).toHaveCount(0);
     await page.locator('#q').press('Escape');
     await expect(rowC).toBeVisible();
     await expect(rowA).toHaveCount(0);
-    await expect(page.locator('#filter-note')).toContainText(projectB);
-    await page.locator('#brand').click();
-    await expect(rowB).toBeVisible();
+    await expect(scope).toHaveText(projectB);
+    await page.locator('#scope-clear').click();
+    await expect(rowA).toBeVisible();
 
     // Marking read from a list that predates a revision leaves the revision unread.
     const revisedTitle = `A 改訂-${suffix}`;
     await writeDocument('update_document', {
       document_id: docA.document_id, title: revisedTitle, html: sampleDocumentHtml(revisedTitle, '改訂本文'),
     });
-    await openMenu(rowA, 'read-toggle');
+    await chooseInRowMenu(rowA, 'read-toggle');
     await expect(page.locator('#toast')).toContainText('既読にしませんでした');
     await expect(rowA.locator('.t')).toHaveText(revisedTitle);
-    await expect(rowA.getByRole('img', { name: '未読' })).toBeVisible();
+    await expect(unreadMark(rowA)).toBeVisible();
 
     // Choosing another file disables submit until it is read, and reopening drops a pending read.
-    await openMenu(rowB, 'replace');
+    await chooseInRowMenu(rowB, 'replace');
     const chooseFile = (name: string) => page.locator('#upload-file-input').setInputFiles({
       name: `${name}.html`, mimeType: 'text/html', buffer: Buffer.from(`<p>${name}</p>`),
     });
@@ -439,15 +463,15 @@ test.describe('Console timeline, search and state changes', () => {
     await chooseFile('second');
     await expect(page.locator('#upload-submit')).toBeDisabled();
     await page.locator('#upload-cancel').click();
-    await openMenu(rowC, 'replace');
+    await chooseInRowMenu(rowC, 'replace');
     await page.evaluate(() => (window as unknown as { finishRead: () => void }).finishRead());
     await expect(page.locator('#upload-file-meta')).toBeHidden();
     await expect(page.locator('#upload-submit')).toBeDisabled();
     await page.locator('#upload-cancel').click();
 
     // Closing the permanent-delete modal while the request runs still removes the deleted row.
-    await openMenu(rowC, 'delete');
-    await page.locator('.chip[data-filter="trash"]').click();
+    await chooseInRowMenu(rowC, 'delete');
+    await openTrash(page);
     await expect(rowC).toBeVisible();
     const deleteHeld = Promise.withResolvers<void>();
     await page.route(`${ADMIN_ORIGIN}/api/owner/documents/${docC.document_id}`, async (route) => {
@@ -455,7 +479,7 @@ test.describe('Console timeline, search and state changes', () => {
       await deleteHeld.promise;
       await route.fulfill({ response });
     });
-    await openMenu(rowC, 'purge');
+    await chooseInRowMenu(rowC, 'purge');
     await page.locator('#delete-confirm-input').fill(`C-${suffix}`);
     const deleted = page.waitForResponse((res) => res.request().method() === 'DELETE');
     await page.locator('#delete-submit').click();

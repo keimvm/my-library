@@ -17,6 +17,9 @@ interface Page {
   nextCursor: string | null;
   total?: number;
   counts?: Record<string, number>;
+  scopeCounts?: Record<string, number>;
+  unread?: number;
+  groups?: { projectId: string; count: number; unread: number }[];
   days?: Record<string, number>;
   returnDocument?: DocumentSummary;
 }
@@ -77,6 +80,9 @@ test('console pages cover 1,000 tied documents exactly once and fetch at most 51
     [{ filter: 'favorite' }, live.filter((doc) => doc.favorite)],
     [{ tag: 'tag' }, live.filter((doc) => doc.tagged)],
     [{ projectId: 'prj_01' }, live.filter((doc) => doc.projectId === 'prj_01')],
+    [{ projectId: 'prj_01', filter: 'unread' }, live.filter((doc) => doc.projectId === 'prj_01' && doc.unread)],
+    [{ projectId: 'prj_02', tag: 'tag', filter: 'favorite' },
+      live.filter((doc) => doc.projectId === 'prj_02' && doc.tagged && doc.favorite)],
     [{ q: 'Ａ班 検索語', tag: 'Tag', filter: 'unread' },
       live.filter((doc) => doc.projectId === 'prj_01' && doc.match && doc.tagged && doc.unread)],
     [{ filter: 'trash' }, docs.filter((doc) => doc.trash)],
@@ -105,6 +111,12 @@ test('console pages cover 1,000 tied documents exactly once and fetch at most 51
       assert.equal(page.total, start ? undefined : expected.length);
       assert.deepEqual(page.days, start || trash ? undefined : { '2026-05-10': expected.length });
       assert.deepEqual(page.counts, start || params.q ? undefined : { all: 1000, unread: 715, favorite: 200, trash: 101 });
+      // The tabs count the project or tag; "next unread" also needs the pages that are not loaded yet.
+      assert.equal(page.unread, start || trash ? undefined : expected.filter((doc) => doc.unread).length);
+      const scope = live.filter((doc) => (!params.projectId || doc.projectId === params.projectId) && (!params.tag || doc.tagged));
+      assert.deepEqual(page.scopeCounts, start || params.q || (!params.projectId && !params.tag) ? undefined : {
+        all: scope.length, unread: scope.filter((doc) => doc.unread).length, favorite: scope.filter((doc) => doc.favorite).length,
+      });
       if (start) assert.ok(db.calls <= (params.q ? 2 : 1));
       cursor = page.nextCursor;
 
@@ -136,6 +148,18 @@ test('JST day counts span pages and a return target outside the page does not ch
   assert.deepEqual(page.documents.map((doc) => doc.id), [newest.id]);
   assert.equal(page.returnDocument?.id, older.id);
   assert.equal(page.total, 3);
+});
+
+test('a return target in the trash is found from the trash only', async (t) => {
+  const { env, list, create } = fixture(t);
+  const [live, removed] = [await create('一覧の資料'), await create('捨てた資料')];
+  await trashDocument(env.DB, env.VIEWER_ORIGIN, removed.id);
+  const returned = async (filter: string, returnId: string) => (
+    (await (await list({ filter, limit: '1', returnId })).json() as Page).returnDocument
+  );
+  assert.equal(await returned('all', removed.id), undefined);
+  assert.ok((await returned('trash', removed.id))?.deletedAt);
+  assert.equal((await returned('trash', live.id))?.deletedAt, null);
 });
 
 test('the unread page and count compare instants even when a read timestamp has a UTC offset', async (t) => {
@@ -270,4 +294,33 @@ test('small project previews share a page without splitting the next five-row pr
   const second = await (await list({ group: 'projects', cursor: first.nextCursor })).json() as Page;
   assert.equal(second.nextCursor, null);
   assert.deepEqual(second.documents.map((doc) => doc.projectName), [...Array(5).fill('計画48'), '計画49']);
+});
+
+test('project groups carry their unread count and the filter menu lists projects and shared tags', async (t) => {
+  const { env, list } = fixture(t);
+  const add = (project: string, title: string, tags: string[]) => createDocument(env.DB, env.DOCUMENTS_BUCKET, env.VIEWER_ORIGIN, {
+    title, project, tags, html: '<p>本文</p>',
+  });
+  await add('甲', '一', ['共通', '一度だけ']);
+  const read = await add('甲', '二', ['共通']);
+  await add('乙', '三', ['共通', '組']);
+  const removed = await add('乙', '四', ['組', '組２']);
+  await markDocumentReadByViewer(env.DB, read.id, read.updatedAt);
+  await trashDocument(env.DB, env.VIEWER_ORIGIN, removed.id);
+
+  const grouped = await (await list({ group: 'projects' })).json() as Page;
+  assert.equal(grouped.unread, 2);
+  const names = new Map(grouped.documents.map((doc) => [doc.projectId, doc.projectName]));
+  assert.deepEqual(grouped.groups?.map((group) => [names.get(group.projectId), group.count, group.unread]).sort(),
+    [['乙', 1, 1], ['甲', 2, 1]]);
+
+  const scopes = (headers: Record<string, string>) => adminWorker.fetch(new Request(`${env.ADMIN_ORIGIN}/api/owner/scopes`, {
+    headers: { cookie: `${LOCAL_OWNER_COOKIE}=${env.LOCAL_DEV_OWNER_TOKEN}`, 'sec-fetch-site': 'same-origin', ...headers },
+  }), env);
+  assert.equal((await scopes({})).status, 403);
+  const { projects, tags } = await (await scopes({ [OWNER_API_HEADER]: OWNER_API_HEADER_VALUE })).json() as {
+    projects: { name: string; documentCount: number }[]; tags: { name: string; documentCount: number }[];
+  };
+  assert.deepEqual(projects.map((p) => [p.name, p.documentCount]), [['乙', 1], ['甲', 2]]);
+  assert.deepEqual(tags, [{ name: '共通', documentCount: 3 }], 'a tag used once, or only in the trash, is no useful filter');
 });

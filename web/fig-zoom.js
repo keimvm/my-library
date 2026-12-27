@@ -6,6 +6,11 @@
  * Modifications for My Library (2026):
  * - Dark overlay when the page itself uses a dark color scheme.
  * - Place the title and close button below the figure, clear of the viewer controls.
+ * - Close the figure when the document goes out of sight in the console, and use the browser's history even
+ *   when the document has a variable of that name.
+ * - Finish the figure's own history step before following a fragment or replacing the document.
+ * - Follow fragments as ordinary links in the current layout, even if a later history entry blocks Back.
+ * - Close on the empty background as well as the button, Escape and Back.
  */
 // 大きな図を、クリックでブラウザの窓いっぱいに広げる。
 // 表・列・線の多い全体図は、本文の幅では文字が小さすぎる。本文の幅を超えて広げると
@@ -19,6 +24,7 @@
 // 親の窓いっぱいへ広げる。別オリジンなら iframe の中だけを覆う。
 // bundle.ts が data-zoom のあるページにだけ中身をインラインで埋め込む。
 (() => {
+  const { history } = window;
   const targets = document.querySelectorAll('[data-zoom]');
   if (!targets.length) return;
 
@@ -50,7 +56,30 @@ html.mbz-open,html.mbz-open body{overflow:hidden}`;
   style.textContent = css;
   document.head.appendChild(style);
 
-  let open = null;   // { over, frame, frameStyle, parentOverflow }
+  let open = null;
+  let closing = null;
+  let fragment = null;
+
+  // Use the document's ordinary link handling: beside the list the jump can be undone, while a
+  // document covering it replaces the fragment so Back still belongs to the list.
+  const followFragment = (href) => {
+    const link = document.createElement('a');
+    link.hidden = true;
+    link.setAttribute('href', href);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
+  const finishClose = () => {
+    window.clearTimeout(closing);
+    closing = null;
+    if (!fragment) return;
+    const href = fragment;
+    fragment = null;
+    // The browser restores the old scroll position after popstate returns.
+    window.setTimeout(() => followFragment(href), 0);
+  };
 
   // 暗い配色のページなら重ね画面も暗くする。図は暗い地に合わせて明るい線で描かれているので、
   // 明るい地へ出すと見えなくなる。端末の設定ではなく、実際の本文の文字色で決める
@@ -62,7 +91,7 @@ html.mbz-open,html.mbz-open body{overflow:hidden}`;
 
   const close = (fromHistory) => {
     if (!open) return;
-    const { over, frame, frameStyle, parentOverflow, focus } = open;
+    const { over, frame, frameStyle, parentOverflow, focus, added } = open;
     open = null;
     over.remove();
     document.documentElement.classList.remove('mbz-open');
@@ -71,12 +100,17 @@ html.mbz-open,html.mbz-open body{overflow:hidden}`;
       if (!frameStyle) frame.removeAttribute('style');
       try { frame.ownerDocument.documentElement.style.overflow = parentOverflow; } catch (e) { /* 親に触れなければそのまま */ }
     }
-    if (!fromHistory && history.state && history.state.mbz) history.back();
     if (focus) focus.focus({ preventScroll: true });
+    // replaceState can change the data on our entry. The viewer guard still limits Back to this one push.
+    if (!fromHistory && added) {
+      // If the document pushed another entry, the guard refuses Back and no popstate will follow.
+      closing = window.setTimeout(finishClose, 400);
+      history.back();
+    }
   };
 
   const show = (fig) => {
-    if (open) return;
+    if (open || closing) return;
     const svg = fig.querySelector('svg, img');   // 図の本体。SVG か画像
     if (!svg) return;
     const over = document.createElement('div');
@@ -98,6 +132,18 @@ html.mbz-open,html.mbz-open body{overflow:hidden}`;
     bar.append(t, btn);
     const body = document.createElement('div');
     body.className = 'mbz-body';
+    body.addEventListener('click', (event) => {
+      if (event.target === body) return close(false);
+      if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest('a');
+      const href = link?.getAttribute('href') ?? link?.getAttribute('xlink:href');
+      if (!href?.startsWith('#')) return;
+      // A fragment navigation inside the copy would replace the figure's entry and fire its popstate.
+      event.preventDefault();
+      close(false);
+      if (closing) fragment = href;
+      else followFragment(href);
+    });
     const copy = svg.cloneNode(true);
     copy.removeAttribute('style');            // 本文側で付いた幅の上限を外す
     copy.removeAttribute('width');
@@ -127,7 +173,10 @@ html.mbz-open,html.mbz-open body{overflow:hidden}`;
     document.body.appendChild(over);
     btn.focus({ preventScroll: true });
     // スマホの「戻る」で閉じられるように、履歴を1つ積む
-    try { history.pushState({ mbz: 1 }, ''); } catch (e) { /* file:// などで積めなくても動く */ }
+    try {
+      history.pushState({ mbz: 1 }, '');
+      open.added = true;
+    } catch (e) { /* A figure also works without history, e.g. on file://. */ }
   };
 
   for (const fig of targets) {
@@ -151,5 +200,13 @@ html.mbz-open,html.mbz-open body{overflow:hidden}`;
     });
   }
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(false); });
-  window.addEventListener('popstate', () => close(true));
+  window.addEventListener('popstate', () => {
+    close(true);
+    finishClose();
+  });
+  window.addEventListener('my-library:away', (event) => {
+    close(false);
+    // The shell must keep this frame alive until its history traversal has finished.
+    if (closing) event.preventDefault();
+  });
 })();

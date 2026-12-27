@@ -233,6 +233,8 @@ export function documentRequiresScriptConsent(rawHtml: string): boolean {
  * - HTML-writing APIs that bypass that observation (declarative shadow roots via *HTMLUnsafe,
  *   document.write/open) are disabled, and declarative `shadowrootmode` attributes are stripped
  *   server-side by `prepareDocumentForViewer`.
+ * - Stepping through the browser history does nothing. Safari would move the page around the
+ *   document, even though the sandbox forbids navigating it. Only the enlarged figure can step back.
  */
 const VIEWER_SCRIPT_GUARD = `(function () {
   var defineProp = Object.defineProperty;
@@ -322,6 +324,91 @@ const VIEWER_SCRIPT_GUARD = `(function () {
   }
   lock(Document, 'parseHTMLUnsafe', undefined);
   ['write', 'writeln', 'open'].forEach(function (name) { lock(Document.prototype, name, undefined); });
+  // The enlarged figure (web/fig-zoom.js) removes the entry it has just added. Nothing else steps through the
+  // history, so a document can never go back further than to where it was.
+  var figureAdded = false;
+  var push = History.prototype.pushState;
+  var back = History.prototype.back;
+  History.prototype.pushState = function (state) {
+    apply(push, this, arguments);
+    figureAdded = Boolean(state && state.mbz);
+  };
+  // Registered first and for the capture phase, so that no listener of the document can stop it.
+  addEventListener('popstate', function () { figureAdded = false; }, true);
+  ['back', 'forward', 'go'].forEach(function (name) {
+    lock(History.prototype, name, function () {
+      if (name !== 'back' || !figureAdded) return;
+      figureAdded = false;
+      apply(back, this, []);
+    });
+  });
+})();`;
+
+/**
+ * For the reading pane, where a document shares the page with the library:
+ * - A script does not take the keyboard away from a search. After a press in the document it can move the
+ *   focus as usual. The console takes back what gets past this, unless the document reports a press.
+ * - Shift+Tab goes back to the console when nothing in the document has the focus. The browser would jump
+ *   to its last link.
+ * - A document that covers the list on a phone is left with "back". A link to another part of the document
+ *   or an entry added by its script must not use that up, not even after the reader went on to the next
+ *   document. Only the enlarged figure closes with "back", and by itself once the document is out of sight.
+ *   Beside the list "back" keeps undoing the jump. Only the console knows which of the two it is, also after
+ *   the phone was turned. Until it has told, a document adds nothing. The answer tells the console that the
+ *   document is still there.
+ * A document can use names like `parent` or `performance` for its own data, so they are looked up only once.
+ */
+const EMBEDDED_SCRIPT = `(function () {
+  var shell = parent;
+  var clock = performance;
+  var AwayEvent = Event;
+  var pressedAt = -1e4;
+  [HTMLElement, SVGElement].forEach(function (type) {
+    var focus = type.prototype.focus;
+    type.prototype.focus = function () {
+      // A press has not brought the focus here yet when its first events run.
+      if (document.hasFocus() || clock.now() - pressedAt < 1000) Reflect.apply(focus, this, arguments);
+    };
+  });
+  var covers = true;
+  var push = History.prototype.pushState;
+  History.prototype.pushState = function (state) {
+    Reflect.apply(covers && !(state && state.mbz) ? this.replaceState : push, this, arguments);
+  };
+  addEventListener('message', function (event) {
+    if (event.source !== top) return;
+    event.stopImmediatePropagation();
+    if (event.data === 'away') {
+      // The figure cancels the event while its own Back is in flight. Only acknowledge the close,
+      // never ask the console to navigate on behalf of this sandbox.
+      var reply = function () { if (event.ports[0]) event.ports[0].postMessage('closed'); };
+      if (dispatchEvent(new AwayEvent('my-library:away', { cancelable: true }))) reply();
+      else addEventListener('popstate', reply, { capture: true, once: true });
+      return;
+    }
+    covers = event.data === 'covers';
+    shell.postMessage('here', '*');
+  });
+  addEventListener('pointerdown', function (event) {
+    if (!event.isTrusted) return;
+    pressedAt = clock.now();
+    shell.postMessage('pressed', '*');
+  }, true);
+  addEventListener('blur', function () { pressedAt = -1e4; });
+  addEventListener('keydown', function (event) {
+    var at = document.activeElement;
+    if (event.key !== 'Tab' || !event.shiftKey || event.defaultPrevented || (at && at !== document.body)) return;
+    event.preventDefault();
+    shell.postMessage('leave', '*');
+  });
+  addEventListener('click', function (event) {
+    if (!covers || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    var link = event.target.closest && event.target.closest('a[href^="#"]');
+    if (!link) return;
+    event.preventDefault();
+    location.replace(link.getAttribute('href'));
+  });
+  shell.postMessage('ready', '*');
 })();`;
 
 export interface MobileHelperScripts {
@@ -551,6 +638,7 @@ export function prepareDocumentForViewer(
   rawHtml: string,
   innerCsp: string,
   helpers: MobileHelperScripts,
+  { embedded = false } = {},
 ): string {
   let html = stripUnsafeTagsForViewer(rawHtml);
 
@@ -559,7 +647,7 @@ export function prepareDocumentForViewer(
     // Without an explicit about:srcdoc base, fragment links (#s1) inside an iframe srcdoc resolve
     // against the parent viewer URL instead of about:srcdoc and get blocked by frame-src 'none'.
     '<base href="about:srcdoc" target="_self">',
-    `<script>${VIEWER_SCRIPT_GUARD}</script>`,
+    `<script>${VIEWER_SCRIPT_GUARD}${embedded ? `\n${EMBEDDED_SCRIPT}` : ''}</script>`,
     '<meta http-equiv="x-dns-prefetch-control" content="off">',
     '<meta name="referrer" content="no-referrer">',
     '<meta name="robots" content="noindex, nofollow, noarchive">',

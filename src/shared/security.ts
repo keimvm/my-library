@@ -12,6 +12,8 @@ export const ADMIN_CSP = [
   "font-src 'self' data:",
   "connect-src 'self'",
   "manifest-src 'self'",
+  // The reading pane shows this origin's own /d/<id>?embed=1, which sandboxes the document again.
+  "frame-src 'self'",
   "form-action 'none'",
   "frame-ancestors 'none'",
   "base-uri 'none'",
@@ -62,6 +64,12 @@ export function buildViewerDocumentCsp(adminOrigin: string): string {
     `form-action 'self' ${normalizeOrigin(adminOrigin)}`,
   );
 }
+
+/**
+ * CSP for the shell shown inside the console's reading pane. Identical to VIEWER_SHELL_CSP except
+ * that this origin may frame it. It has no form, so `form-action 'none'` stays as well.
+ */
+export const EMBEDDED_SHELL_CSP = VIEWER_SHELL_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'");
 
 /**
  * Accept the viewer's "mark as read" form only from the viewer origin itself, so other sites

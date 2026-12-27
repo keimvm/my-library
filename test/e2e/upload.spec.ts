@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { test, desktop } from './fixtures.js';
-import { ADMIN_ORIGIN, documentRow, sampleDocumentHtml, writeDocument } from './helpers.js';
+import {
+  ADMIN_ORIGIN, chooseInRowMenu, documentRow, favoriteMark, readerFrame, sampleDocumentHtml, unreadMark, writeDocument,
+} from './helpers.js';
 
 test.describe('HTML upload and replacement', () => {
   test.use(desktop);
@@ -36,8 +38,7 @@ test.describe('HTML upload and replacement', () => {
       expect(doc.sizeBytes).toBe(original.length);
       expect(await download()).toEqual(original);
 
-      await documentRow(page, doc.id).locator('[data-action="menu"]').click();
-      await page.locator('#menu-replace').click();
+      await chooseInRowMenu(documentRow(page, doc.id), 'replace');
       await selectHtml(Buffer.concat([Buffer.from('\uFEFF<p>'), Buffer.from([0xff]), Buffer.from('</p>')]));
       await expect(page.locator('#upload-modal-error')).toContainText('UTF-8');
       await expect(submit).toBeDisabled();
@@ -119,12 +120,17 @@ test.describe('HTML upload and replacement', () => {
     await expect(page.locator('#upload-modal-backdrop')).toBeHidden();
     const row = page.locator('.row-wrap').filter({ hasText: project });
     await expect(row).toBeVisible();
-    await expect(row.locator('.proj-badge')).toHaveText(project);
+    await expect(row.locator('.proj')).toHaveText(project);
     await expect(row.locator('.t')).toHaveText(titleV1);
-    await row.locator('[data-action="expand"]').click();
-    await expect(row.locator('.doc-summary')).toHaveText('管理画面からのアップロード確認');
-    await expect(row.locator('.tag-btn', { hasText: '#直接登録' })).toBeVisible();
-    await expect(row.locator('.dot.on')).toBeVisible();
+    await expect(unreadMark(row)).toBeVisible();
+    // The new document opens beside the list, and its summary and tags can be searched.
+    await expect(readerFrame(page).locator('h1')).toHaveText(titleV1);
+    await page.locator('#q').fill('管理画面からのアップロード確認');
+    await expect(row.locator('.snippet')).toContainText('管理画面からのアップロード確認');
+    await page.locator('#q').fill('直接登録');
+    await expect(row.locator('.tag')).toHaveText('#直接登録');
+    await page.locator('#search-clear').click();
+    await expect(row.locator('.tag')).toHaveCount(0);
 
     const docId = await row.getAttribute('data-doc-id');
     assert.ok(docId, 'Uploaded document must have a data-doc-id');
@@ -132,19 +138,19 @@ test.describe('HTML upload and replacement', () => {
     assert.ok(viewerHref, 'Uploaded document must have a viewer URL');
 
     // Favorite, and mark read via Viewer before replacing.
-    await row.locator('button[data-action="favorite"]').click();
-    await expect(row.locator('button[data-action="favorite"]')).toHaveAttribute('aria-pressed', 'true');
+    await chooseInRowMenu(row, 'favorite');
+    await expect(favoriteMark(row)).toBeVisible();
 
     await page.goto(viewerHref);
     await expect(page.frameLocator('#document-sandbox').locator('h1')).toHaveText(titleV1);
     await page.getByRole('button', { name: '既読にして戻る' }).click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);
-    await expect(documentRow(page, docId).locator('.dot.read').first()).toBeVisible();
+    await expect(documentRow(page, docId)).toBeVisible();
+    await expect(unreadMark(documentRow(page, docId))).toHaveCount(0);
 
     // Replace existing HTML via row menu -> URL and favorite stay intact and doc becomes unread again.
     await expect(row).toHaveAttribute('data-doc-id', docId);
-    await row.locator('button[data-action="menu"]').click();
-    await page.locator('#menu-replace').click();
+    await chooseInRowMenu(row, 'replace');
     await expect(page.locator('#upload-modal-title')).toHaveText('HTMLファイルを差し替え');
     await expect(page.locator('#upload-title-input')).toHaveValue(titleV1);
 
@@ -160,9 +166,10 @@ test.describe('HTML upload and replacement', () => {
     const replacedRow = documentRow(page, docId);
     await expect(replacedRow).toBeVisible();
     await expect(replacedRow.locator('.t')).toHaveText(titleV2);
-    await expect(replacedRow.locator('.dot.on')).toBeVisible();
-    await expect(replacedRow.locator('button[data-action="favorite"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(unreadMark(replacedRow)).toBeVisible();
+    await expect(favoriteMark(replacedRow)).toBeVisible();
     expect(await replacedRow.locator('a.row').getAttribute('href')).toBe(viewerHref);
+    await expect(readerFrame(page).locator('h1')).toHaveText(titleV2);
 
     await page.goto(viewerHref);
     const frame = page.frameLocator('#document-sandbox');
@@ -254,37 +261,37 @@ test.describe('HTML upload and replacement', () => {
     const stateDone = (key: string) => page.waitForResponse((res) => res.url().endsWith(`/${uploadedId}/state`)
       && key in (res.request().postDataJSON() ?? {}));
     const bothDone = Promise.all([stateDone('isFavorite'), stateDone('isRead')]);
-    await uploadedRow.locator('button[data-action="favorite"]').click();
-    await uploadedRow.locator('button[data-action="menu"]').click();
-    await page.locator('#menu-read-toggle').click();
+    await chooseInRowMenu(uploadedRow, 'favorite');
+    await chooseInRowMenu(uploadedRow, 'read-toggle');
     // Give a read sent alongside the held favorite time to land first, as on a slow network.
     await page.waitForTimeout(300);
     favoriteHeld.resolve();
     await bothDone;
     // Let the last response's handler run before checking that nothing reverted the row.
     await page.waitForTimeout(300);
-    await expect(uploadedRow.locator('.dot.read')).toBeVisible();
-    await expect(uploadedRow.locator('button[data-action="favorite"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(unreadMark(uploadedRow)).toHaveCount(0);
+    await expect(favoriteMark(uploadedRow)).toBeVisible();
 
     // When the list fails to load after a search closes, the search results aren't shown as the full list.
-    await page.locator('#search-toggle').click();
     await page.locator('#q').fill(keyword);
     await expect(uploadedRow).toHaveCount(0);
     await expect(searchedRow).toBeVisible();
     let failList = true;
-    await page.route(`${ADMIN_ORIGIN}/api/owner/documents?view=console&filter=all`, (route) => (failList
+    const isPlainList = (url: URL) => url.pathname === '/api/owner/documents'
+      && url.searchParams.get('filter') === 'all' && !url.searchParams.has('q');
+    await page.route(isPlainList, (route) => (failList
       ? route.fulfill({ status: 503, json: { error: '一覧の通信エラー' } })
       : route.continue()));
-    await page.locator('#search-toggle').click();
+    await page.locator('#search-clear').click();
     await expect(page.locator('#tiles')).toContainText('一覧の通信エラー');
     await expect(searchedRow).toHaveCount(0);
-    await expect(page.locator('#chips .chip')).toHaveCount(0);
-    await page.locator('#brand').click();
+    await expect(page.locator('#chips .n:visible')).toHaveCount(0);
+    await page.locator('[data-filter="all"]').click();
     await expect(searchedRow).toHaveCount(0);
     failList = false;
     await page.getByRole('button', { name: '再読み込み' }).click();
     await expect(uploadedRow).toBeVisible();
     await expect(searchedRow).toBeVisible();
-    await expect(page.locator('#chips .chip')).toHaveCount(4);
+    await expect(page.locator('#chips .n:visible')).toHaveCount(2);
   });
 });
