@@ -419,8 +419,17 @@ function renderEmbeddedShell(options: {
     function openDocument() {
       const { content } = document.querySelector('template');
       const frame = document.importNode(content.firstElementChild);
-      placeDocument(frame, () => document.body.append(frame));
-      return new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+      return new Promise((resolve) => {
+        // Consent can replace the first frame before it finishes. Wait for the live srcdoc, not about:blank.
+        function loaded(event) {
+          const current = document.getElementById('document-sandbox');
+          if (event.target !== current || !current.hasAttribute('srcdoc')) return;
+          document.removeEventListener('load', loaded, true);
+          resolve();
+        }
+        document.addEventListener('load', loaded, true);
+        placeDocument(frame, () => document.body.append(frame));
+      });
     }
   </script>
 </body>

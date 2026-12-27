@@ -11,6 +11,7 @@
  * - Leaving the plain list for a search, project, tag or the trash remembers the place to return to.
  * - Preserve the requested pages, visible rows and keyboard focus through concurrent updates.
  * - Carry the chosen row across interrupted reloads, nested searches and failed background refreshes.
+ * - Give an enlarged figure time to finish closing before detaching its document.
  * - Load filtered pages from D1 and restore the view after a reload or a visit to a document's own page.
  * - Split page loading, rows, dates, search, menus, uploads, moves, trash and swipes by responsibility.
  * - Mark only the version on screen as read, and send each document's state changes in order.
@@ -934,8 +935,14 @@
   const updatedAtOnScreen = (doc) => (isInFront(doc) && seen.get(doc.id)) || doc.updatedAt;
 
   function dropFrame(id) {
-    frames.get(id)?.element.remove();
+    const entry = frames.get(id);
+    if (!entry) return;
     frames.delete(id);
+    const closed = closeFigure(entry);
+    if (!closed) return entry.element.remove();
+    entry.element.inert = true;
+    entry.element.classList.remove('on');
+    return closed.then(() => entry.element.remove());
   }
 
   /** While nobody is reading the version from before. */
@@ -1154,7 +1161,23 @@
 
   /** An enlarged figure left open in a document out of sight would use up the next step back. */
   function closeFigure(entry) {
-    if (entry.element.classList.contains('on')) tell(entry, 'away');
+    if (entry.closing) return entry.closing;
+    const sandbox = sandboxOf(entry);
+    if (!entry.element.classList.contains('on') || !sandbox?.sandbox.contains('allow-scripts')) return;
+    // The reply belongs only to this request. A silent document must not prevent its own replacement.
+    entry.closing = new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      const timer = setTimeout(done, 500);
+      function done() {
+        clearTimeout(timer);
+        port1.close();
+        entry.closing = null;
+        resolve();
+      }
+      port1.onmessage = done;
+      sandbox.contentWindow.postMessage('away', '*', [port2]);
+    });
+    return entry.closing;
   }
 
   function showOnly(entry) {
@@ -1236,9 +1259,10 @@
     renderBar();
   }
 
-  function showLatest(doc) {
-    dropFrame(doc.id);
-    openDoc(findDoc(doc.id) ?? doc);
+  async function showLatest(doc) {
+    const stillHere = watchReader();
+    await dropFrame(doc.id);
+    if (stillHere()) openDoc(findDoc(doc.id) ?? doc);
   }
 
   /** Never swap a document under the reader. Offer the new version instead. */
@@ -1977,10 +2001,10 @@
     const neighbors = [all[index < 0 ? former : former + 1], all[former - 1]];
     return {
       async done() {
+        await dropFrame(doc.id);
         // The reader can have opened or left it while the request ran.
         wasOpen = current?.id === doc.id;
         forgetUnsaved(...kindsOf(doc.id));
-        dropFrame(doc.id);
         trail = trail.filter((item) => item.id !== doc.id);
         for (const target of Object.values(places)) {
           if (!target) continue;
@@ -2029,7 +2053,7 @@
     }
     picked = true;
     changeDestination(null);
-    dropFrame(doc.id);
+    await dropFrame(doc.id);
     // The reader made this version.
     noteSeen(doc.id, doc.updatedAt);
     await loadDocuments();

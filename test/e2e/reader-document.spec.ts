@@ -2,7 +2,8 @@ import { expect, type Page } from '@playwright/test';
 import { desktop, mobile, test } from './fixtures.js';
 import { ADMIN_ORIGIN, chooseScope, documentRow, openTrash, readerFrame, unreadMark } from './helpers.js';
 import {
-  afterDoublePressGuard, gate, onScreen, openRow, openTitle, publishProject, stepBack,
+  afterDoublePressGuard, chooseInBarMenu, gate, newerButton, onScreen, openRow, openTitle, publishProject, readButton,
+  revise, stepBack, stored, toast, whileAway,
 } from './reader-helpers.js';
 
 const withBody = (body: string) => (title: string) => `<!doctype html><title>${title}</title>
@@ -10,6 +11,32 @@ const withBody = (body: string) => (title: string) => `<!doctype html><title>${t
 const figure = withBody('<figure data-zoom><svg viewBox="0 0 48 8" width="300" height="60"><rect width="40" height="8"/></svg></figure>');
 
 test.describe('What a document does in the reading pane', () => {
+  test('consent before the first frame loads lets the replacement finish opening', async ({ ownerPage: page, isMobile }) => {
+    const { project, docs: [doc] } = await publishProject('早い同意', ['大きい表'], withBody(`
+      <table>${'<tr><td>項目</td></tr>'.repeat(500)}</table><p id="status">停止中</p>
+      <script>function request() { return fetch('/'); }
+      document.getElementById('status').textContent = '動作中';</script>`));
+    // Press at insertion, before the first frame can load. This also works on a fast machine with a small table.
+    await page.addInitScript(() => {
+      if (location.search !== '?embed=1') return;
+      const observer = new MutationObserver(() => {
+        const button = document.querySelector<HTMLButtonElement>('#enable-scripts');
+        if (!button || !document.querySelector('#document-sandbox[srcdoc]')) return;
+        observer.disconnect();
+        button.click();
+      });
+      observer.observe(document, { childList: true, subtree: true });
+    });
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    if (isMobile) await openRow(page, doc.document_id);
+    await expect(readerFrame(page).locator('#status')).toHaveText('動作中');
+    await onScreen(page, doc.title);
+    await afterDoublePressGuard(page);
+    await readButton(page).click();
+    await expect.poll(async () => (await stored(page, doc.document_id)).isRead).toBe(true);
+  });
+
   for (const [what, href] of [['a relative link', 'other.html'], ['an empty link', '']]) {
     test(`${what} does not leave a blank page without a word`, async ({ ownerPage: page, isMobile }) => {
       const { project, docs: [doc] } = await publishProject('相対リンク', ['リンクのある資料'], withBody(`<a href="${href}">別のページ</a>`));
@@ -228,6 +255,105 @@ test.describe('On an iPhone', () => {
     await onScreen(page, doc.title);
     return readerFrame(page);
   }
+
+  async function enlarge(page: Page) {
+    const frame = readerFrame(page);
+    await frame.locator('.mbz-hint').click();
+    await expect(frame.locator('.mbz-over')).toBeVisible();
+    return frame;
+  }
+
+  async function backToList(page: Page) {
+    await expect(page.locator('body')).toHaveClass(isReading);
+    await stepBack(page);
+    await expect(page.locator('body')).not.toHaveClass(isReading);
+    await expect(page).toHaveURL(`${ADMIN_ORIGIN}/`);
+  }
+
+  test('a fragment link in an enlarged SVG goes to the heading without an extra back step', async ({ ownerPage: page }) => {
+    const frame = await openOnly(page, withBody(`<figure data-zoom>
+      <svg viewBox="0 0 160 48"><a href="#end"><text x="10" y="24">目次へ</text></a></svg>
+      </figure><div style="height:2400px"></div><h2 id="end">目次</h2>`));
+    await enlarge(page);
+    await frame.locator('.mbz-over a').click();
+    await expect(frame.locator('.mbz-over')).toHaveCount(0);
+    await expect(frame.locator('#end')).toBeInViewport();
+    await backToList(page);
+  });
+
+  test('replacing the history state of an enlarged figure does not use up the next back step', async ({ ownerPage: page }) => {
+    const frame = await openOnly(page, (title) => `${figure(title)}<script>
+      document.addEventListener('click', (event) => {
+        if (event.target.closest('.mbz-hint')) history.replaceState({ page: 2 }, '');
+      });</script>`);
+    await enlarge(page);
+    expect(await frame.locator('html').evaluate(() => history.state)).toEqual({ page: 2 });
+    await frame.locator('.mbz-close').click();
+    await expect(frame.locator('.mbz-over')).toHaveCount(0);
+    await expect.poll(() => frame.locator('html').evaluate(() => history.state)).toBeNull();
+    await backToList(page);
+  });
+
+  for (const way of ['button', 'background', 'Escape', 'Back']) {
+    test(`closing an enlarged figure with ${way} leaves just one step to the list`, async ({ ownerPage: page }) => {
+      const frame = await openOnly(page, figure);
+      await enlarge(page);
+      if (way === 'button') await frame.locator('.mbz-close').click();
+      else if (way === 'background') await frame.locator('.mbz-body').click({ position: { x: 6, y: 8 } });
+      else if (way === 'Escape') await page.keyboard.press('Escape');
+      else await stepBack(page);
+      await expect(frame.locator('.mbz-over')).toHaveCount(0);
+      await expect.poll(() => frame.locator('html').evaluate(() => history.state)).toBeNull();
+      await backToList(page);
+    });
+  }
+
+  test('showing the latest version with an enlarged figure leaves just one step to the list', async ({ ownerPage: page }) => {
+    const { docs: [doc] } = await publishProject('拡大中の更新', ['更新前の図'], figure);
+    await page.goto(ADMIN_ORIGIN);
+    await openRow(page, doc.document_id);
+    await onScreen(page, doc.title);
+    await enlarge(page);
+    await whileAway(page, () => revise(doc.document_id, '更新後の図'));
+    await newerButton(page).click();
+    await onScreen(page, '更新後の図');
+    await backToList(page);
+  });
+
+  test('trashing a document with an enlarged figure retires both history entries', async ({ ownerPage: page }) => {
+    await page.goto(`${ADMIN_ORIGIN}/favicon.ico`);
+    const frame = await openOnly(page, figure);
+    await enlarge(page);
+    // The figure must go back in its own sandbox before the console removes the frame.
+    const closed = page.waitForEvent('console', (message) => message.text() === 'figure popped');
+    await frame.locator('html').evaluate(() => {
+      window.addEventListener('popstate', () => console.log('figure popped'), { once: true });
+    });
+    await chooseInBarMenu(page, 'delete');
+    await expect(toast(page)).toContainText('ゴミ箱に移動しました');
+    await closed;
+    await expect(page.locator('body')).not.toHaveClass(isReading);
+    await expect.poll(() => page.evaluate(() => Boolean(history.state?.reading))).toBe(false);
+    await stepBack(page);
+    await expect(page).toHaveURL(`${ADMIN_ORIGIN}/favicon.ico`);
+  });
+
+  test('a document that never answers the close message can still be replaced', async ({ ownerPage: page }) => {
+    const { docs: [doc] } = await publishProject('応答のない資料', ['以前の版']);
+    await page.addInitScript(() => {
+      if (location.href !== 'about:srcdoc') return;
+      window.addEventListener('message', (event) => {
+        if (event.data === 'away') event.stopImmediatePropagation();
+      }, true);
+    });
+    await page.goto(ADMIN_ORIGIN);
+    await openRow(page, doc.document_id);
+    await onScreen(page, doc.title);
+    await whileAway(page, () => revise(doc.document_id, '次の版'));
+    await newerButton(page).click();
+    await onScreen(page, '次の版');
+    await backToList(page);
+  });
 
   test('going back closes an enlarged figure first, and one that was closed does not count', async ({ ownerPage: page }) => {
     const frame = await openOnly(page, figure);

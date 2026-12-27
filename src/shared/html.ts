@@ -361,7 +361,7 @@ const VIEWER_SCRIPT_GUARD = `(function () {
 const EMBEDDED_SCRIPT = `(function () {
   var shell = parent;
   var clock = performance;
-  var away = new Event('my-library:away');
+  var AwayEvent = Event;
   var pressedAt = -1e4;
   [HTMLElement, SVGElement].forEach(function (type) {
     var focus = type.prototype.focus;
@@ -378,8 +378,14 @@ const EMBEDDED_SCRIPT = `(function () {
   addEventListener('message', function (event) {
     if (event.source !== top) return;
     event.stopImmediatePropagation();
-    // The enlarged figure (web/fig-zoom.js) listens to this.
-    if (event.data === 'away') return dispatchEvent(away);
+    if (event.data === 'away') {
+      // The figure cancels the event while its own Back is in flight. Only acknowledge the close,
+      // never ask the console to navigate on behalf of this sandbox.
+      var reply = function () { if (event.ports[0]) event.ports[0].postMessage('closed'); };
+      if (dispatchEvent(new AwayEvent('my-library:away', { cancelable: true }))) reply();
+      else addEventListener('popstate', reply, { capture: true, once: true });
+      return;
+    }
     covers = event.data === 'covers';
     shell.postMessage('here', '*');
   });
