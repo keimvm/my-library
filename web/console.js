@@ -8,6 +8,7 @@
  *   into frames that start when the reader opens them and stay alive while moving between them.
  * - Read one unread document after the other from the bar or the keyboard, with undo for each step.
  * - Run undo requests in order per document, keeping the last saved state even after its row disappears.
+ * - Register consecutive marks for pagehide and keep removals behind outstanding undo requests.
  * - Leaving the plain list for a search, project, tag or the trash remembers the place to return to.
  * - Preserve the requested pages, visible rows and keyboard focus through concurrent updates.
  * - Carry the chosen row across interrupted reloads, nested searches and failed background refreshes.
@@ -102,7 +103,7 @@
   let currentIndex = 0; // the place of its row
   let around = []; // the documents in the list when its row was last there
   let picked = false; // the reader chose the open document, so returning to a list keeps it
-  let chosenBeside = null; // an explicit selection since the list and reader came side by side
+  let chosenBeside = null; // the last explicit choice beside the list, even across a temporary search preview
   let sought = null; // the open document's id, while its row has yet to be reached
   let reading = false; // on a phone the document covers the list
   let wide = false;
@@ -156,38 +157,47 @@
   function perform(action, isRetry = false) {
     hideToast();
     if (!action.step) action.onClick(isRetry);
-    else if (canUndo(action)) {
+    else if (canUndo(action) || (isRetry && action.retryable)) {
       // Reserve the step at the keypress, even when another undo is still waiting for the server.
+      action.retryable = false;
       forgetUndo(action);
       const queue = undoQueues.get(action.id) ?? [];
-      queue.push({ action, isRetry });
-      if (queue.length === 1) runUndos(action.id, queue);
+      const previous = queue.at(-1);
+      const step = { action };
+      queue.push(step);
+      undoQueues.set(action.id, queue);
+      step.saved = runUndo(queue, step, previous, isRetry);
     }
     // A notice about unsaved changes that lay under this one gets its turn, unless another follows.
     if (toastEl.hidden && unsaved.size) showUnsaved();
   }
   const undo = () => undos.length && perform(undos.at(-1));
 
-  /** Other documents remain responsive. Changes to this one must wait until it is out of the trash. */
-  async function runUndos(id, queue) {
-    undoQueues.set(id, queue);
+  const isMark = (action) => action.kind === 'favorite' || action.kind === 'read';
+  /** A failed restore blocks every step behind it. Other failures can be retried independently. */
+  async function runUndo(queue, step, previous, isRetry) {
+    const { action } = step;
+    const stillHere = watchReader();
     try {
-      while (queue.length) {
-        const { action, isRetry } = queue[0];
-        const result = await action.onClick(isRetry);
-        queue.shift();
-        if (result !== false) continue;
-        if (action.kind === 'trash') {
-          // Nothing behind a failed restore can be saved. Keep all the steps in their original order.
+      // patchDocState already sends consecutive marks in order. Register both at the keypress so the
+      // list reflects them at once and the last change of each kind survives pagehide.
+      if (previous && !(isMark(action) && previous.savingMark)) {
+        if (await previous.saved === 'still-trashed') {
           returnUndo(action);
-          for (const waiting of queue) returnUndo(waiting.action);
-          break;
+          return 'still-trashed';
         }
-        // A second undo of the same kind already has a different destination. Never offer the interim one.
-        if (!queue.some((waiting) => waiting.action.kind === action.kind)) returnUndo(action);
       }
+      step.savingMark = isMark(action);
+      if (await action.onClick(isRetry || !stillHere()) !== false) return true;
+      // A second undo of the same kind has a different destination. Never offer the interim one.
+      if (action.kind !== 'trash' && queue.some((other) => other !== step && other.action.kind === action.kind)) return true;
+      // A notice can still offer this retry after twenty newer actions have pushed it out of the history.
+      action.retryable = true;
+      returnUndo(action);
+      return action.kind === 'trash' ? 'still-trashed' : false;
     } finally {
-      undoQueues.delete(id);
+      queue.splice(queue.indexOf(step), 1);
+      if (!queue.length) undoQueues.delete(action.id);
     }
   }
 
@@ -379,7 +389,7 @@
 
   /** A new list cancels the pending return to the reader, including its step in the phone's history. */
   function changeDestination(target) {
-    if (arrival?.isRestoring && !reading && history.state?.reading) history.back();
+    if (arrival?.isRestoring && !reading && history.state?.reading) leaveReading();
     arrival = target;
   }
 
@@ -496,12 +506,22 @@
   /** Waits for what is being saved about a document. When that fails, `outcome` tells what did not follow. */
   async function stateSaved(doc, outcome) {
     const results = new Map();
+    // A mark queued behind a move has yet to reach stateQueues. Take a snapshot now: waiting for an
+    // undo of the removal itself would leave each request waiting for the other.
+    const pending = [...undoQueues.get(doc.id) ?? []];
     // The reader knew of what had failed before.
     const known = [...stateQueues.get(doc.id)?.values() ?? []].filter((change) => change.isDone);
     // Another change can be made in the meantime. What counts is the last one of each kind.
-    while (stateQueues.has(doc.id)) {
-      for (const [kind, change] of [...stateQueues.get(doc.id)]) {
+    while (stateQueues.has(doc.id) || pending.length) {
+      for (const [kind, change] of [...stateQueues.get(doc.id) ?? []]) {
         if (!known.includes(change)) results.set(kind, await change.saved);
+      }
+      const step = pending.shift();
+      if (step) {
+        const result = await step.saved;
+        if (result === 'still-trashed') return false;
+        if (isMark(step.action)) results.set(`${step.action.kind} ${doc.id}`, result);
+        else if (!result) return false;
       }
     }
     if (![...results.values()].includes(false)) return true;
@@ -1262,7 +1282,8 @@
   }
 
   async function showLatest(doc) {
-    const stillHere = watchReader();
+    // A turn can change the layout while the old frame is closing without moving on to another document.
+    const stillHere = isInFront(doc) ? () => isInFront(doc) : watchReader();
     await dropFrame(doc.id);
     if (stillHere()) openDoc(findDoc(doc.id) ?? doc);
   }
@@ -1328,7 +1349,6 @@
    * back: returning to an earlier document. stay: leave the list where it is. fast: a key is held down.
    */
   function openDoc(doc, { press = false, quiet = false, back = false, stay = false, fast = false } = {}) {
-    if (doc.id !== chosenBeside) chosenBeside = null;
     if (doc.id !== current?.id) {
       if (reading && !back && current) trail.push(current);
       openedAt = performance.now();
@@ -1422,6 +1442,9 @@
   }
 
   window.addEventListener('popstate', (event) => {
+    // After a reload with a frame's own history, WebKit can report the list in the event but leave
+    // the reader in history.state. Stop here, before leaveReading steps out of the library.
+    if (!event.state?.reading && history.state?.reading) history.replaceState(event.state, '');
     // As with the Escape key, a dialog may refuse, e.g. while it is uploading.
     for (const dialog of document.querySelectorAll('dialog[open]')) {
       if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
@@ -1451,7 +1474,7 @@
       else if (!waitingForList && !listError && !inTrash()) openFirst();
     } else {
       // Finish any history step inside the figure before putting the reader above the list.
-      const selected = chosenBeside && frames.get(chosenBeside);
+      const selected = chosenBeside === current?.id && frames.get(chosenBeside);
       if (selected) await closeFigure(selected);
       if (!small.matches) return;
       withoutSliding(() => {
@@ -1564,7 +1587,7 @@
     let recorded = doc;
     const action = createUndo(doc, 'read', (retry, isRetry) => {
       const undone = patchDocState(doc, { isRead: false }, retry);
-      if (!isRetry && current?.id !== doc.id) openDoc(findDoc(doc.id) ?? recorded, { quiet: !reading, back: true });
+      if (!isRetry && current?.id !== doc.id) selectDoc(findDoc(doc.id) ?? recorded, { quiet: !reading, back: true });
       return undone;
     });
     const announceRead = () => {
@@ -2023,6 +2046,7 @@
         await dropFrame(doc.id);
         // The reader can have opened or left it while the request ran.
         wasOpen = current?.id === doc.id;
+        if (chosenBeside === doc.id) chosenBeside = null;
         forgetUnsaved(...kindsOf(doc.id));
         trail = trail.filter((item) => item.id !== doc.id);
         for (const target of Object.values(places)) {
@@ -2387,7 +2411,7 @@
     };
     const { before, after } = afterCurrent();
     writeStorage('sessionStorage', VIEW_KEY, JSON.stringify({
-      ...strip(place()), expanded: [...expandedProjects], reading, wide, seen: [...seen].slice(-SEEN_LIMIT),
+      ...strip(place()), expanded: [...expandedProjects], reading, wide, chosenBeside, seen: [...seen].slice(-SEEN_LIMIT),
       // The open row can be gone on return, e.g. once its document was read on its own page.
       next: after[0]?.dataset.docId, previous: before.at(-1)?.dataset.docId,
       places: Object.fromEntries(Object.entries(places).map(([name, from]) => [name, strip(from)])),
@@ -2422,6 +2446,7 @@
       for (const id of saved.expanded) expandedProjects.add(id);
       for (const [id, updatedAt] of saved.seen ?? []) noteSeen(id, updatedAt);
       picked = saved.picked;
+      if (!visited && !small.matches) chosenBeside = saved.chosenBeside ?? null;
       searchInput.value = view.query;
       setWide(saved.wide);
     }
@@ -2444,7 +2469,7 @@
           around = [];
         }
         if (!doc) {
-          if (saved?.reading && history.state?.reading) history.back();
+          if (saved && history.state?.reading) leaveReading();
           openFirst();
         } else if (!small.matches) {
           openDoc(doc, { stay: Boolean(saved) && !visited });
@@ -2452,7 +2477,8 @@
           // Back can arrive while the list is still on its way.
           current = doc;
           showRow(mark() ?? near);
-        } else if (saved.reading) {
+        } else if (history.state?.reading || saved.chosenBeside === id) {
+          // The page may have been discarded sideways and restarted upright. Reuse an existing step.
           withoutSliding(() => openDoc(doc));
         } else {
           current = doc;

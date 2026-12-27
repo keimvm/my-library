@@ -8,7 +8,7 @@
  * - Tell the reading pane when the open document goes to the trash, comes back or is deleted.
  * - Take a removal back from the moment it is chosen, and restore one document with a double press.
  * - Stop a removal when a change made just before it was not saved, and offer a failed restore again.
- * - Ignore duplicate removals and finish restoring before the next undo for the same document.
+ * - Ignore duplicate removals, finish restoring before the next undo, and distinguish retries from new steps.
  */
 function setupTrash({
   $, api, isRefused, loadDocuments, loadLatest, showToast, perform, noteUndo, canUndo, forgetUndo,
@@ -51,7 +51,7 @@ function setupTrash({
       id: doc.id, kind: 'trash', label: '元に戻す',
       onClick: async () => {
         const trashed = await moving;
-        if (trashed) return restoreDoc(trashed, removal.undone, () => perform(action));
+        if (trashed) return restoreDoc(trashed, removal.undone, () => perform(action, true));
       },
     });
     const trashed = await moving;

@@ -190,6 +190,117 @@ test.describe('On a Mac', () => {
     await expect.poll(async () => (await stored(page, id)).isFavorite).toBe(false);
   });
 
+  test('both pending undo marks are shown immediately and sent when the page goes away', async ({ ownerPage: page }) => {
+    const { docs: [doc] } = await publishProject('終了時の取り消し', ['閉じる前の資料']);
+    const id = doc.document_id;
+    await page.goto(ADMIN_ORIGIN);
+    await onScreen(page, doc.title);
+    await page.keyboard.press('s');
+    await chooseInBarMenu(page, 'read-toggle');
+    await expect.poll(() => stored(page, id)).toMatchObject({ isRead: true, isFavorite: true });
+    const [started, release] = [gate(), gate()];
+    await page.route(patchState, async (route) => {
+      started.open();
+      await release.passed;
+      await route.abort();
+    }, { times: 1 });
+    await undoKey(page);
+    await started.passed;
+    await undoKey(page);
+    try {
+      await expect(page.locator('#reader-star')).toHaveAttribute('aria-pressed', 'false');
+      await expect(unreadMark(documentRow(page, id))).toHaveCount(1);
+      await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+      await expect.poll(() => stored(page, id)).toMatchObject({ isRead: false, isFavorite: false });
+    } finally {
+      release.open();
+    }
+  });
+
+  test('trash waits for an undo queued behind a move without waiting for its own undo', async ({ ownerPage: page }) => {
+    const { project, docs: [doc] } = await publishProject('移動を戻してから削除', ['片付ける資料']);
+    const id = doc.document_id;
+    await page.goto(ADMIN_ORIGIN);
+    await onScreen(page, doc.title);
+    await page.keyboard.press('s');
+    await expect.poll(async () => (await stored(page, id)).isFavorite).toBe(true);
+    await moveFromBar(page, `移動先-${project}`);
+    const [started, release] = [gate(), gate()];
+    const path = `${ADMIN_ORIGIN}/api/owner/documents/${id}/`;
+    const sent: string[] = [];
+    await page.route(`${path}*`, async (route) => {
+      const kind = route.request().url().slice(path.length);
+      sent.push(kind);
+      if (kind === 'move') {
+        started.open();
+        await release.passed;
+      }
+      await route.continue();
+    });
+    await undoKey(page);
+    await started.passed;
+    await undoKey(page);
+    await chooseInBarMenu(page, 'delete');
+    await undoKey(page);
+    release.open();
+    await expect.poll(() => sent).toContain('restore');
+    await expect.poll(() => stored(page, id)).toMatchObject({ deletedAt: null, projectName: project, isFavorite: false });
+    expect(sent).toEqual(['move', 'state', 'trash', 'restore']);
+  });
+
+  test('a queued undo of reading does not pull the reader back after moving on', async ({ ownerPage: page }) => {
+    const { project, docs: [doc, next] } = await publishProject('先に進む', ['次に読みたい資料', '読み終えた資料']);
+    await page.goto(ADMIN_ORIGIN);
+    await onScreen(page, doc.title);
+    await afterDoublePressGuard(page);
+    await page.keyboard.press('m');
+    await onScreen(page, next.title);
+    await expect.poll(() => isRead(page, doc.document_id)).toBe(true);
+    await page.keyboard.press('k');
+    await onScreen(page, doc.title);
+    await moveFromBar(page, `移動先-${project}`);
+    const [started, release] = [gate(), gate()];
+    await page.route(`${ADMIN_ORIGIN}/api/owner/documents/${doc.document_id}/move`, async (route) => {
+      started.open();
+      await release.passed;
+      await route.continue();
+    });
+    await undoKey(page);
+    await started.passed;
+    await undoKey(page);
+    await page.keyboard.press('j');
+    await onScreen(page, next.title);
+    release.open();
+    await expect.poll(() => isRead(page, doc.document_id)).toBe(false);
+    await expect(openTitle(page)).toHaveText(next.title);
+    await expect(documentRow(page, next.document_id)).toHaveClass(/now/);
+  });
+
+  test('an offered retry still works after twenty newer changes have filled the undo history', async ({ ownerPage: page }) => {
+    const { docs: [doc, next] } = await publishProject('取り消しの上限', ['新しい操作', '再試行する資料']);
+    const id = doc.document_id;
+    await page.goto(ADMIN_ORIGIN);
+    await onScreen(page, doc.title);
+    await page.keyboard.press('s');
+    await expect.poll(async () => (await stored(page, id)).isFavorite).toBe(true);
+    const [started, refuse] = [gate(), gate()];
+    await page.route(`${ADMIN_ORIGIN}/api/owner/documents/${id}/state`, async (route) => {
+      started.open();
+      await refuse.passed;
+      await route.fulfill({ status: 503, json: { error: '混み合っています' } });
+    }, { times: 1 });
+    await undoKey(page);
+    await started.passed;
+    await page.keyboard.press('j');
+    await onScreen(page, next.title);
+    for (let i = 0; i < 20; i++) await page.keyboard.press('s');
+    refuse.open();
+    await toast(page).getByRole('button', { name: '再試行' }).click();
+    await expect.poll(async () => (await stored(page, id)).isFavorite).toBe(false);
+    await undoKey(page);
+    await expect.poll(async () => (await stored(page, next.document_id)).isFavorite).toBe(true);
+  });
+
   test('choosing trash again while moving sends only one request and keeps the undo notice', async ({ ownerPage: page }) => {
     const { docs: [doc] } = await publishProject('重複する削除', ['捨てる資料']);
     await page.goto(ADMIN_ORIGIN);

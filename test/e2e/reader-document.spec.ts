@@ -9,6 +9,9 @@ import {
 const withBody = (body: string) => (title: string) => `<!doctype html><title>${title}</title>
   <meta name="viewport" content="width=device-width"><h1>${title}</h1>${body}`;
 const figure = withBody('<figure data-zoom><svg viewBox="0 0 48 8" width="300" height="60"><rect width="40" height="8"/></svg></figure>');
+const linkedFigure = withBody(`<figure data-zoom>
+  <svg viewBox="0 0 160 48"><a href="#end"><text x="10" y="24">目次へ</text></a></svg>
+  </figure><div style="height:2400px"></div><h2 id="end">目次</h2>`);
 
 test.describe('What a document does in the reading pane', () => {
   test('consent before the first frame loads lets the replacement finish opening', async ({ ownerPage: page, isMobile }) => {
@@ -106,6 +109,26 @@ test.describe('What a document does in the reading pane', () => {
 test.describe('On a Mac', () => {
   test.use(desktop);
 
+  for (const added of [false, true]) {
+    test(`Back undoes a jump from an enlarged SVG beside the list${added ? ' after the document pushed its own entry' : ''}`, async ({ ownerPage: page }) => {
+      const { project, docs: [doc] } = await publishProject('一覧横の拡大図', ['図から移る資料'], linkedFigure);
+      await page.goto(ADMIN_ORIGIN);
+      await chooseScope(page, project);
+      await onScreen(page, doc.title);
+      const frame = readerFrame(page);
+      await frame.locator('.mbz-hint').click();
+      await expect(frame.locator('.mbz-over')).toBeVisible();
+      if (added) await frame.locator('html').evaluate(() => history.pushState({ page: 2 }, ''));
+      await frame.locator('.mbz-over a').click();
+      await expect(frame.locator('.mbz-over')).toHaveCount(0);
+      await expect(frame.locator('#end')).toBeInViewport();
+      await stepBack(page);
+      await expect(frame.locator('h1')).toBeInViewport();
+      await expect(page).toHaveURL(`${ADMIN_ORIGIN}/`);
+      expect(await frame.locator('html').evaluate(() => history.state)).toEqual(added ? { page: 2 } : null);
+    });
+  }
+
   test('Shift+Tab leaves a document in its place', async ({ ownerPage: page }) => {
     const { project } = await publishProject('戻るキー', ['後の資料', '目次のある資料'], withBody(`<a href="#end">末尾へ</a>
       <div style="height:4000px"></div><h2 id="end">末尾</h2><a href="#">先頭へ</a>`));
@@ -148,8 +171,15 @@ test.describe('On a Mac', () => {
     test.skip(browserName === 'webkit', 'Safari runs the document on the thread of this page, which then waits with it');
     const { project, docs: [doc] } = await publishProject('遅く現れる', ['待たせる資料'], (title) => `<!doctype html><title>${title}</title>
       <script>const start = performance.now(); while (performance.now() - start < 2500);</script><h1>${title}</h1>`);
+    // The newest document can start automatically while the project menu is still opening.
+    const start = gate();
+    await page.route(`${ADMIN_ORIGIN}/d/${doc.document_id}?embed=1`, async (route) => {
+      await start.passed;
+      await route.continue();
+    });
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    start.open();
     // The empty frame does not hold up the pane.
     await expect(page.locator('#stage iframe.on')).toHaveCount(1);
     await expect(page.locator('#reader-read')).toHaveAttribute('aria-busy', 'true');
@@ -271,9 +301,7 @@ test.describe('On an iPhone', () => {
   }
 
   test('a fragment link in an enlarged SVG goes to the heading without an extra back step', async ({ ownerPage: page }) => {
-    const frame = await openOnly(page, withBody(`<figure data-zoom>
-      <svg viewBox="0 0 160 48"><a href="#end"><text x="10" y="24">目次へ</text></a></svg>
-      </figure><div style="height:2400px"></div><h2 id="end">目次</h2>`));
+    const frame = await openOnly(page, linkedFigure);
     await enlarge(page);
     await frame.locator('.mbz-over a').click();
     await expect(frame.locator('.mbz-over')).toHaveCount(0);
@@ -352,6 +380,30 @@ test.describe('On an iPhone', () => {
     await whileAway(page, () => revise(doc.document_id, '次の版'));
     await newerButton(page).click();
     await onScreen(page, '次の版');
+    await backToList(page);
+  });
+
+  test('turning upright while the old frame closes still shows the requested latest version', async ({ ownerPage: page }) => {
+    const { project, docs: [doc] } = await publishProject('更新と回転', ['回転する前の版']);
+    const upright = page.viewportSize()!;
+    await page.clock.install();
+    await page.setViewportSize({ width: upright.height, height: upright.width });
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    await openRow(page, doc.document_id);
+    await onScreen(page, doc.title);
+    await readerFrame(page).locator('html').evaluate(() => {
+      window.addEventListener('my-library:away', (event) => event.preventDefault(), { once: true });
+    });
+    await whileAway(page, () => revise(doc.document_id, '縦に戻した後の版'));
+    await expect(newerButton(page)).toBeVisible();
+    // Hold the close timeout until after the turn, regardless of the speed of the machine.
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    await newerButton(page).click();
+    await page.setViewportSize(upright);
+    await expect(page.locator('body')).toHaveClass(isReading);
+    await page.clock.resume();
+    await onScreen(page, '縦に戻した後の版');
     await backToList(page);
   });
 

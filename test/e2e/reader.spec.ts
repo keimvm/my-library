@@ -1263,6 +1263,64 @@ test.describe('On an iPhone', () => {
     await expect(page.locator('body')).not.toHaveClass(/reading/);
   });
 
+  for (const interruption of ['reload', 'search', 'read and undo']) {
+    test(`a sideways choice survives a ${interruption} before the phone turns upright`, async ({ ownerPage: page }) => {
+      const { project, docs } = await publishProject('横向きの続き', ['縦でも読む資料', '検索で出る資料']);
+      const upright = page.viewportSize()!;
+      await page.setViewportSize({ width: upright.height, height: upright.width });
+      await page.goto(ADMIN_ORIGIN);
+      await chooseScope(page, project);
+      await openRow(page, docs[1].document_id);
+      await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
+      if (interruption === 'reload') await page.reload();
+      else if (interruption === 'read and undo') {
+        await afterDoublePressGuard(page);
+        await readButton(page).click();
+        await expect(openTitle(page)).toHaveText(docs[0].title);
+        await toast(page).getByRole('button', { name: '元に戻す' }).click();
+      } else {
+        await page.locator('#q').fill(docs[0].title);
+        await expect(readerFrame(page).locator('h1')).toHaveText(docs[0].title);
+        await page.locator('#search-clear').click();
+      }
+      await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
+      await page.setViewportSize(upright);
+      await expect(page.locator('body')).toHaveClass(/reading/);
+      await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
+      await stepBack(page);
+      await expect(documentRow(page, docs[1].document_id).locator('a.row')).toBeFocused();
+    });
+  }
+
+  for (const first of ['upright', 'sideways']) {
+    test(`a document opened ${first} and left sideways resumes upright with a single step back`, async ({ ownerPage: page }) => {
+      const { project, docs } = await publishProject('画面を復元', ['読んでいた資料', '最初の資料']);
+      const upright = page.viewportSize()!;
+      const sideways = { width: upright.height, height: upright.width };
+      if (first === 'sideways') await page.setViewportSize(sideways);
+      await page.goto(ADMIN_ORIGIN);
+      await chooseScope(page, project);
+      await openRow(page, docs[1].document_id);
+      await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
+      await page.setViewportSize(sideways);
+      await expect(page.locator('body')).not.toHaveClass(/reading/);
+      // Simulate a page discarded sideways and restarted after the phone has turned.
+      const ready = gate();
+      await page.route(`${ADMIN_ORIGIN}/console.js`, async (route) => {
+        await ready.passed;
+        await route.continue();
+      }, { times: 1 });
+      await page.reload({ waitUntil: 'commit' });
+      await page.setViewportSize(upright);
+      ready.open();
+      await expect(page.locator('body')).toHaveClass(/reading/);
+      await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
+      await stepBack(page);
+      await expect(documentRow(page, docs[1].document_id).locator('a.row')).toBeFocused();
+      expect(await page.evaluate(() => Boolean(history.state?.reading))).toBe(false);
+    });
+  }
+
   test('the document covers the list, and going back returns to its row', async ({ ownerPage: page }) => {
     const { project, docs } = await publishProject('戻る', ['後の一件', '先の一件']);
     await page.goto(ADMIN_ORIGIN);

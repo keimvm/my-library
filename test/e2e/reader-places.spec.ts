@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { desktop, mobile, test } from './fixtures.js';
 import {
-  ADMIN_ORIGIN, chooseInRowMenu, chooseScope, documentRow, leaveReader, openTrash, sampleDocumentHtml, scrollListToEnd, writeDocument,
+  ADMIN_ORIGIN, chooseInRowMenu, chooseScope, documentRow, leaveReader, openTrash, readerFrame, sampleDocumentHtml, scrollListToEnd, writeDocument,
 } from './helpers.js';
 import {
   addPdf, afterDoublePressGuard, chooseInBarMenu, gate, onScreen, openRow, openTitle, ownerHeaders, publishProject, readButton,
@@ -445,6 +445,38 @@ test.describe('On an iPhone', () => {
     await page.goBack();
     await expect(page).toHaveURL(`${ADMIN_ORIGIN}/favicon.ico`);
   });
+
+  for (const extra of ['figure', 'contents link']) {
+    test(`leaving during a reload retires the reading step underneath a ${extra}`, async ({ ownerPage: page }) => {
+      const { docs: [doc] } = await publishProject('履歴のある資料', ['読み直す資料'], (title) =>
+        `<!doctype html><title>${title}</title><h1>${title}</h1>` + (extra === 'figure'
+          ? '<figure data-zoom><svg viewBox="0 0 100 12"><rect width="90" height="10"/></svg></figure>'
+          : '<script>function connect(){ return fetch("/"); }</script><a href="#end">末尾へ</a><div style="height:2000px"></div><h2 id="end">末尾</h2>'));
+      await page.goto(`${ADMIN_ORIGIN}/favicon.ico`);
+      await page.goto(ADMIN_ORIGIN);
+      await openRow(page, doc.document_id);
+      await onScreen(page, doc.title);
+      await expect(page.locator('#reader-bar')).toBeInViewport({ ratio: 1 });
+      const frame = readerFrame(page);
+      if (extra === 'figure') {
+        await frame.locator('.mbz-hint').click();
+        await expect(frame.locator('.mbz-over')).toBeVisible();
+      } else {
+        await frame.locator('a').click();
+        await expect(frame.locator('#end')).toBeInViewport();
+      }
+      const list = await holdList(page);
+      await page.reload();
+      await list.requested;
+      await page.locator('[data-filter="unread"]').click();
+      list.release();
+      await listed(page);
+      await expect.poll(() => page.evaluate(() => Boolean(history.state?.reading))).toBe(false);
+      await expect(page).toHaveURL(`${ADMIN_ORIGIN}/`);
+      await page.goBack();
+      await expect(page).toHaveURL(`${ADMIN_ORIGIN}/favicon.ico`);
+    });
+  }
 
   test('going back during phone restoration cancels the return to the reader', async ({ ownerPage: page }) => {
     const { docs } = await publishMany(page, '復元中に戻る', 3);

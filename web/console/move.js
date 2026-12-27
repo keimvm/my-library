@@ -6,7 +6,7 @@
  * Modifications for My Library (2026):
  * - Keep project moves and their asynchronous responses bound to a single dialog opening.
  * - Offer to undo a move, and to try again when that fails.
- * - Let the document's undo queue decide whether a failed move still needs a retry.
+ * - Identify retries explicitly so the document's undo queue can discard superseded destinations.
  */
 function setupProjectMoves({ $, api, isRefused, replaceDocInState, showToast, perform, noteUndo, getProjects }) {
   const moveBackdrop = $('move-modal-backdrop');
@@ -48,7 +48,7 @@ function setupProjectMoves({ $, api, isRefused, replaceDocInState, showToast, pe
     } catch (error) {
       const message = `「${title}」を「${projectName}」に戻せませんでした（${error instanceof Error ? error.message : '不明なエラー'}）`;
       if (isRefused(error)) return showToast(message);
-      showToast(message, { label: '再試行', onClick: () => perform(action) });
+      showToast(message, { label: '再試行', onClick: () => perform(action, true) });
       return false;
     }
   }
