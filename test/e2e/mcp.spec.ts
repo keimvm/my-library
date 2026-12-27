@@ -7,7 +7,11 @@ import {
   TEST_SERVICE_ID,
   TEST_SERVICE_SECRET,
   VIEWER_ORIGIN,
+  chooseInRowMenu,
+  chooseScope,
   documentRow,
+  favoriteMark,
+  unreadMark,
   mcpPost,
   sampleDocumentHtml,
   writeDocument,
@@ -173,26 +177,24 @@ test.describe('Remote MCP and shared library', () => {
       await desktopPage.goto(`${ADMIN_ORIGIN}/`);
       const row = documentRow(desktopPage, docId);
       await expect(row).toBeVisible();
-      await expect(row.locator('.proj-badge')).toHaveText(project);
-      await expect(row.locator('.dot.on')).toBeVisible();
+      await expect(row.locator('.proj')).toHaveText(project);
+      await expect(unreadMark(row)).toBeVisible();
+      await expect(row.locator('.meta time')).toHaveAttribute('title', /登録元: chatgpt/);
 
-      await row.locator('[data-action="expand"]').click();
-      await expect(row.locator('.doc-summary')).toHaveText('Cloudflare Access Managed OAuthとWorkers MCPの設計概要');
-      await expect(row.locator('.row-foot time')).toHaveAttribute('title', /登録元: chatgpt/);
-      await expect(row.locator('.tag-btn')).toHaveText(['#MCP', '#Cloudflare', '#日本語タグ']);
-      await row.locator('.tag-btn', { hasText: '#日本語タグ' }).click();
-      await expect(desktopPage.locator('#filter-note')).toContainText('タグ「日本語タグ」を表示中');
-      await expect(desktopPage.locator('.row-wrap')).not.toHaveCount(0);
-      for (const tagRow of await desktopPage.locator('.row-wrap').all()) {
-        const expand = tagRow.locator('[data-action="expand"]');
-        if (await expand.getAttribute('aria-expanded') === 'false') await expand.click();
-        await expect(tagRow.locator('.tag-btn', { hasText: '#日本語タグ' })).toBeVisible();
-      }
-      await desktopPage.locator('#filter-note .focus-back').click();
-      await expect(desktopPage.locator('#filter-note')).toBeHidden();
+      // Inside its project a row shows the tags instead of the project name.
+      await chooseScope(desktopPage, project);
+      await expect(row.locator('.proj')).toHaveText('#MCP #Cloudflare #日本語タグ #設計 #認証');
+      await desktopPage.locator('#scope-clear').click();
+      await expect(row.locator('.proj')).toHaveText(project);
+      await desktopPage.locator('#q').fill('日本語タグ');
+      await expect(row.locator('.tag')).toHaveText('#日本語タグ');
+      await desktopPage.locator('#q').fill('Managed OAuthとWorkers MCPの設計概要');
+      await expect(row.locator('.snippet')).toContainText('Cloudflare Access Managed OAuthとWorkers MCPの設計概要');
+      await desktopPage.locator('#search-clear').click();
+      await expect(row.locator('.snippet')).toHaveCount(0);
 
-      await row.locator('button[data-action="favorite"]').click();
-      await expect(row.locator('button[data-action="favorite"]')).toHaveAttribute('aria-pressed', 'true');
+      await chooseInRowMenu(row, 'favorite');
+      await expect(favoriteMark(row)).toBeVisible();
 
       await mobilePage.goto(docUrl);
       const mobileFrame = mobilePage.frameLocator('#document-sandbox');

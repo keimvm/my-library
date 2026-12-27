@@ -4,7 +4,9 @@
  * Licensed under the Apache License, Version 2.0.
  *
  * Modifications for My Library (2026):
- * - Handle search controls and highlight normalized matches at grapheme boundaries.
+ * - Highlight normalized matches at grapheme boundaries.
+ * - Start excerpts near the first match.
+ * - Break titles between phrases in browsers that cannot do it themselves.
  */
 const tagKey = (tag) => tag.normalize('NFKC').toLowerCase();
 const graphemes = new Intl.Segmenter('ja');
@@ -43,36 +45,45 @@ function createHighlighter(searchQuery) {
   };
 }
 
-function setupSearch({ searchInput, searchToggle, searchClear, scheduleSearch }) {
-  function setSearching(open) {
-    searchToggle.setAttribute('aria-expanded', String(open));
-    searchToggle.setAttribute('aria-label', open ? '検索を閉じる' : '資料を検索');
+// The excerpt has the match in its middle, but a row shows only two lines. Start just before the match.
+function shortenLead(snippet) {
+  const lead = snippet.firstChild;
+  if (lead?.nodeType !== Node.TEXT_NODE || !lead.nextSibling) return;
+  let from = lead.data.length;
+  let room = 24;
+  for (const { index, segment } of [...graphemes.segment(lead.data)].reverse()) {
+    room -= /^[ -~]$/.test(segment) ? 1 : 2;
+    if (room < 0) break;
+    from = index;
   }
+  if (!from) return;
+  let near = lead.data.slice(from);
+  if (/\w$/.test(lead.data.slice(0, from))) near = near.replace(/^\w+/, '');
+  lead.data = `…${near.slice(near.lastIndexOf('。') + 1).trimStart()}`;
+}
 
-  function closeSearch() {
-    if (searchInput.value !== '') {
-      searchInput.value = '';
-      scheduleSearch('');
+// Safari has no `word-break: auto-phrase`. Mark the places where a title may turn instead.
+const phraseSegmenter = CSS.supports('word-break', 'auto-phrase') ? null : new Intl.Segmenter('ja', { granularity: 'word' });
+if (phraseSegmenter) document.documentElement.classList.add('phrase');
+
+function setPhrases(element) {
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  while (walker.nextNode()) texts.push(walker.currentNode);
+  for (const node of texts) {
+    // Keep a number or Latin word on the line of the Japanese that follows it.
+    node.data = node.data.replace(/([A-Za-z0-9]) (?=[ぁ-んァ-ヶ一-龠])/g, '$1\u00a0');
+    if (!phraseSegmenter) continue;
+    const parts = [];
+    let from = 0;
+    for (const { segment, index } of phraseSegmenter.segment(node.data)) {
+      const before = node.data.slice(0, index);
+      const opens = /^[（「『]/.test(segment);
+      const starts = /^[一-龠々ァ-ヶ]/.test(segment) && !/[一-龠々ァ-ヶー0-9（「『・\u00a0]$/.test(before);
+      if (!index || !(opens || starts)) continue;
+      parts.push(node.data.slice(from, index), document.createElement('wbr'));
+      from = index;
     }
-    setSearching(false);
-    searchInput.blur();
+    if (parts.length) node.replaceWith(...parts, node.data.slice(from));
   }
-
-  searchToggle.addEventListener('mousedown', (event) => event.preventDefault());
-  searchToggle.addEventListener('click', () => {
-    if (searchToggle.getAttribute('aria-expanded') === 'true') closeSearch();
-    else searchInput.focus();
-  });
-  searchClear.addEventListener('click', () => {
-    searchInput.value = '';
-    scheduleSearch('');
-    searchInput.focus();
-  });
-  searchInput.addEventListener('input', (event) => scheduleSearch(event.target.value));
-  searchInput.addEventListener('focus', () => setSearching(true));
-  searchInput.addEventListener('blur', (event) => {
-    if (event.relatedTarget !== searchToggle && !searchInput.value) setSearching(false);
-  });
-
-  return { closeSearch, setSearching };
 }

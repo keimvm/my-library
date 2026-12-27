@@ -4,7 +4,8 @@
  * Licensed under the Apache License, Version 2.0.
  *
  * Modifications for My Library (2026):
- * - Adapt the upstream web/page-list.js date helpers to the timeline and project cards in JST.
+ * - Adapt the upstream web/page-list.js date helpers to the timeline and project sections in JST.
+ * - Show the time only for today and yesterday, and drop the daily headings.
  */
 function createJstDates() {
   // ── JST dates: one implementation so date groups never shift between devices ──
@@ -19,10 +20,6 @@ function createJstDates() {
   });
   const JST_HOUR_MINUTE = new Intl.DateTimeFormat('ja-JP', {
     timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
-  const JST_WEEKDAY = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', weekday: 'short' });
-  const JST_DAY_LABEL = new Intl.DateTimeFormat('ja-JP', {
-    timeZone: 'Asia/Tokyo', year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short',
   });
 
   const jstDate = (value) => {
@@ -61,21 +58,17 @@ function createJstDates() {
     return JST_DATE_TIME.format(date);
   }
 
-  /** Project cards have no date heading, so spell out today and dates in previous years. */
-  function shortTime(iso, today, { projectFocus, byProject }) {
+  /** Project sections have no date heading, so spell out today and dates in previous years. */
+  function shortTime(iso, today, byProject) {
     const date = jstDate(iso);
     if (!date || !today) return '';
     const daysAgo = dayNumber(today) - dayNumber(date);
-    if (projectFocus) return JST_HOUR_MINUTE.format(new Date(iso));
-    if (daysAgo >= 7) return date.year === today.year
+    if (daysAgo > 1) return date.year === today.year
       ? `${date.month}/${date.day}` : `${date.year}/${date.month}/${date.day}`;
-    const at = new Date(iso);
-    const hm = JST_HOUR_MINUTE.format(at);
-    if (daysAgo <= 0) return byProject ? `今日 ${hm}` : hm;
-    if (daysAgo === 1) return byProject ? `昨日 ${hm}` : hm;
-    return `${JST_WEEKDAY.format(at)}曜 ${hm}`;
+    const hm = JST_HOUR_MINUTE.format(new Date(iso));
+    if (!byProject) return hm;
+    return daysAgo === 1 ? `昨日 ${hm}` : `今日 ${hm}`;
   }
 
-  const dayLabel = (iso) => JST_DAY_LABEL.format(new Date(iso));
-  return { jstDate, dayNumber, dateGroup, dayLabel, fmtDateTime, shortTime };
+  return { jstDate, dayNumber, dateGroup, fmtDateTime, shortTime };
 }

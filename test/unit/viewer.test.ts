@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import adminWorker from '../../src/workers/admin/index.js';
 import viewerWorker from '../../src/workers/viewer/index.js';
 import { LOCAL_OWNER_COOKIE } from '../../src/shared/auth.js';
 import { createDocument, updateDocument } from '../../src/shared/db.js';
@@ -133,4 +134,24 @@ test('replacing a PDF during a range read recalculates the suffix and invalidate
   assert.equal(stale.status, 200);
   assert.notEqual(stale.headers.get('ETag'), etag);
   assert.deepEqual(Buffer.from(await stale.arrayBuffer()), updated);
+});
+
+test('the embedded shell names the version and paper on screen and leaves the controls to the console', async t => {
+  const { env } = createLocalWorker(t);
+  const doc = await createDocument(env.DB, env.DOCUMENTS_BUCKET, env.VIEWER_ORIGIN, {
+    project: 'P', title: '<b>"T"</b>', html: '<style>body{background:#fff9ec}</style><p>本文</p>',
+  });
+  const headers = { cookie: `${LOCAL_OWNER_COOKIE}=${env.LOCAL_DEV_OWNER_TOKEN}` };
+  const open = (pathName: string) => adminWorker.fetch(new Request(`${env.ADMIN_ORIGIN}${pathName}`, { headers }), env);
+  const embedded = await (await open(`/d/${doc.id}?embed=1`)).text();
+  assert.ok(embedded.includes(`<html lang="ja" data-updated-at="${doc.updatedAt}" data-paper="#fff9ec">`));
+  assert.ok(embedded.includes('<title>&lt;b&gt;"T"&lt;/b&gt;｜My Library</title>'));
+  assert.doesNotMatch(embedded, /viewer-controls|read-form|id="ask-ai"|id="theme-toggle"/);
+  assert.match(await (await open(`/d/${doc.id}`)).text(), /class="viewer-controls"/);
+
+  // A PDF has no shell. It opens in the browser's own viewer and is never framed.
+  const pdf = await createDocument(env.DB, env.DOCUMENTS_BUCKET, env.VIEWER_ORIGIN, { project: 'P', title: 'T', pdf: samplePdf() });
+  const framed = await open(`/d/${pdf.id}?embed=1`);
+  assert.equal(framed.headers.get('X-Frame-Options'), 'DENY');
+  assert.equal(framed.headers.get('Content-Type'), 'application/pdf');
 });

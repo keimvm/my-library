@@ -34,7 +34,7 @@ import type {
 import type { BaseWorkerEnv } from '../../shared/worker-env.js';
 import { forceColorScheme, readThemePreference, themeCookieHeader } from '../../shared/theme.js';
 import { ADMIN_ASSETS } from '../../generated/admin-assets.js';
-import { listOwnerDocuments } from './listing.js';
+import { listOwnerDocuments, listOwnerScopes } from './listing.js';
 import { handleDocumentRequest } from '../viewer/index.js';
 
 const MAX_CONTROL_JSON_BODY_BYTES = 64 * 1024;
@@ -203,6 +203,9 @@ async function handleOwnerApiRoute(request: Request, env: BaseWorkerEnv, url: UR
 
   if (pathname === '/api/owner/documents' && method === 'GET') {
     return listOwnerDocuments(request, env, url);
+  }
+  if (pathname === '/api/owner/scopes' && method === 'GET') {
+    return listOwnerScopes(env);
   }
 
   if (create) {

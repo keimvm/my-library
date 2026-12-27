@@ -17,6 +17,7 @@ import {
 import {
   baseSecurityHeaders,
   buildViewerDocumentCsp,
+  EMBEDDED_SHELL_CSP,
   jsonResponse,
   NON_DOCUMENT_CSP,
   verifyViewerFormRequest,
@@ -25,6 +26,7 @@ import {
   withTransportSecurity,
 } from '../../shared/security.js';
 import {
+  documentPaperColor,
   forceColorScheme,
   forceDocumentColorScheme,
   readThemePreference,
@@ -156,6 +158,44 @@ function renderAskControl(options: {
   </button>`;
 }
 
+function renderConsentButton(label = ''): string {
+  return `<button type="button" id="enable-scripts" aria-label="この資料を信頼して操作を有効にする" title="この資料は通信・動的実行・埋め込みフレームなどに関わる処理を含むため、スクリプトを止めています。信頼できる場合のみ有効にしてください">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 5 13.5h6L10.5 21 19 10.5h-6L13 3z"/></svg>${label}
+    </button>`;
+}
+
+/** The one frame that runs a stored document. Every shell uses it, so the sandbox cannot differ. */
+function renderDocumentFrame(options: { title: string; srcdocHtml: string; requireScriptConsent: boolean }): string {
+  return `<iframe
+    id="document-sandbox"
+    class="viewer-frame"
+    title="${escapeHtmlAttr(options.title)}"
+    sandbox="${options.requireScriptConsent ? '' : 'allow-scripts'}"
+    referrerpolicy="no-referrer"
+    srcdoc="${escapeHtmlAttr(options.srcdocHtml)}"
+  ></iframe>`;
+}
+
+// Chrome can start a sandboxed document before it knows the size of its frame, and a chart that
+// measures itself while loading then gets a width of zero. Lay the frame out first, then fill it.
+const PLACE_DOCUMENT_SCRIPT = `function placeDocument(frame, insert) {
+      const html = frame.getAttribute('srcdoc');
+      frame.removeAttribute('srcdoc');
+      insert(frame);
+      frame.getBoundingClientRect();
+      frame.setAttribute('srcdoc', html);
+    }`;
+
+// Only documents that need consent start with scripts disabled; the button is single-use.
+const CONSENT_SCRIPT = `${PLACE_DOCUMENT_SCRIPT}
+    document.getElementById('enable-scripts')?.addEventListener('click', function () {
+      const current = document.getElementById('document-sandbox');
+      const interactive = current.cloneNode(false);
+      interactive.setAttribute('sandbox', 'allow-scripts');
+      placeDocument(interactive, (frame) => current.replaceWith(frame));
+      this.remove();
+    });`;
+
 function renderViewerShell(options: {
   title: string;
   adminUrl: string;
@@ -167,7 +207,6 @@ function renderViewerShell(options: {
 }): string {
   const safeTitle = escapeHtmlText(options.title);
   const safeAdminHref = escapeHtmlAttr(options.adminUrl);
-  const safeSrcdoc = escapeHtmlAttr(options.srcdocHtml);
   const { theme } = options;
   const paper = theme === 'dark' ? '#141413' : '#faf9f5';
 
@@ -312,36 +351,15 @@ ${APP_ICON_LINKS}
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-8 9 8M5.5 9v11h5v-6h3v6h5V9"/></svg>
     </a>
     <button type="button" id="theme-toggle" class="theme-btn" aria-label="表示モードを切り替える" title="表示モードを切り替える"></button>
-    ${options.requireScriptConsent
-      ? `<button type="button" id="enable-scripts" aria-label="この資料を信頼して操作を有効にする" title="この資料は通信・動的実行・埋め込みフレームなどに関わる処理を含むため、スクリプトを止めています。信頼できる場合のみ有効にしてください">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 5 13.5h6L10.5 21 19 10.5h-6L13 3z"/></svg>
-    </button>`
-      : ''}
+    ${options.requireScriptConsent ? renderConsentButton() : ''}
     ${options.askControlHtml}
     ${options.readControlHtml}
   </header>
-  <iframe
-    id="document-sandbox"
-    class="viewer-frame"
-    title="${escapeHtmlAttr(options.title)}"
-    sandbox="${options.requireScriptConsent ? '' : 'allow-scripts'}"
-    referrerpolicy="no-referrer"
-    srcdoc="${safeSrcdoc}"
-  ></iframe>
+  ${renderDocumentFrame(options)}
   ${options.askControlHtml ? `<script>${forceColorScheme(VIEWER_ASK_AI_SCRIPT, theme)}</script>` : ''}
   <script>${VIEWER_THEME_TOGGLE_SCRIPT}</script>
   <script>
-    // Only documents that need consent start with scripts disabled; the button is single-use.
-    const enableScripts = document.getElementById('enable-scripts');
-    if (enableScripts) {
-      enableScripts.addEventListener('click', function () {
-        const current = document.getElementById('document-sandbox');
-        const interactive = current.cloneNode(false);
-        interactive.setAttribute('sandbox', 'allow-scripts');
-        current.replaceWith(interactive);
-        this.remove();
-      });
-    }
+    ${CONSENT_SCRIPT}
     const askButton = document.getElementById('ask-ai');
     askButton?.addEventListener('click', () => window.MyLibraryAskAI.choose(askButton.dataset));
     const readForm = document.querySelector('.read-form');
@@ -349,6 +367,60 @@ ${APP_ICON_LINKS}
       readForm.addEventListener('submit', function () {
         readForm.querySelector('button').disabled = true;
       });
+    }
+  </script>
+</body>
+</html>`;
+}
+
+/**
+ * The same sandboxed document without the floating controls, for the console's reading pane. The
+ * console has its own bar, so only the consent button stays. The attributes on <html> tell the
+ * console which version is on screen and which paper color to continue around it.
+ */
+function renderEmbeddedShell(options: {
+  title: string;
+  srcdocHtml: string;
+  updatedAt: string;
+  paper: string;
+  requireScriptConsent: boolean;
+  theme: ThemePreference;
+}): string {
+  const { paper, theme } = options;
+  return `<!doctype html>
+<html lang="ja" data-updated-at="${escapeHtmlAttr(options.updatedAt)}" data-paper="${escapeHtmlAttr(paper)}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="${theme}">
+<title>${escapeHtmlText(options.title)}｜My Library</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: ${escapeHtmlText(paper)}; }
+  #document-sandbox { display: block; width: 100%; height: 100%; border: 0; }
+  #enable-scripts {
+    position: fixed; z-index: 1; top: 12px; right: 12px;
+    display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 16px 0 12px;
+    border: 0; border-radius: 11px; background: #1b1b19; color: #fff; box-shadow: 0 2px 12px #0000003d;
+    font: 700 13px/1.4 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    cursor: pointer;
+  }
+  #enable-scripts:focus-visible { outline: 2px solid #fff; outline-offset: -5px; }
+  #enable-scripts svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+  ${options.requireScriptConsent ? renderConsentButton('<span>操作を有効にする</span>') : ''}
+  <template>${renderDocumentFrame(options)}</template>
+  <script>
+    ${CONSENT_SCRIPT}
+    // The console calls this when the reader opens the document. One that was only fetched ahead runs nothing.
+    function openDocument() {
+      const { content } = document.querySelector('template');
+      const frame = document.importNode(content.firstElementChild);
+      placeDocument(frame, () => document.body.append(frame));
+      return new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
     }
   </script>
 </body>
@@ -364,21 +436,21 @@ function renderNotFoundPage(adminUrl: string, theme: ThemePreference): Response 
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow, noarchive">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f1f5fb" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#111b2c" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#eaeae8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#232322" media="(prefers-color-scheme: dark)">
 <title>資料が見つかりません｜My Library</title>
 ${APP_ICON_LINKS}
 <style>
-  html, body { margin: 0; min-height: 100%; background: #f1f5fb; color: #152c49; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; display: grid; place-items: center; }
-  main { margin: 1rem; text-align: center; padding: 2rem 1.5rem; background: #fff; border-radius: 1.25rem; box-shadow: 0 5px 16px #17385d08; max-width: 26rem; }
+  html, body { margin: 0; min-height: 100%; background: #eaeae8; color: #1b1b19; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; display: grid; place-items: center; }
+  main { margin: 1rem; text-align: center; padding: 2rem 1.5rem; background: #fff; border-radius: 1.25rem; box-shadow: 0 5px 16px #00000008; max-width: 26rem; }
   h1 { margin: 0 0 .75rem; font-size: 1.15rem; }
-  p { margin: 0 0 1.25rem; color: #526682; font-size: .9rem; line-height: 1.7; }
-  a { display: inline-flex; align-items: center; padding: .75rem 1.1rem; border-radius: 999px; background: #1465d7; color: #fff; text-decoration: none; font-weight: 650; font-size: .85rem; }
+  p { margin: 0 0 1.25rem; color: #5e5e5a; font-size: .9rem; line-height: 1.7; }
+  a { display: inline-flex; align-items: center; padding: .75rem 1.1rem; border-radius: 999px; background: #1b1b19; color: #fff; text-decoration: none; font-weight: 650; font-size: .85rem; }
   @media (prefers-color-scheme: dark) {
-    html, body { background: #111b2c; color: #eff6ff; }
-    main { background: #1d2a40; }
-    p { color: #b7c8da; }
-    a { background: #1763bd; }
+    html, body { background: #232322; color: #ededea; }
+    main { background: #30302e; }
+    p { color: #a5a5a0; }
+    a { background: #ededea; color: #1b1b19; }
   }
 </style>
 </head>
@@ -453,6 +525,8 @@ export async function handleDocumentRequest(
   const action = match[2]?.toLowerCase();
   const homeUrl = adminHomeUrl(env);
   const { theme, fromQuery } = readThemePreference(request);
+  // Only the console may frame a document, and only on its own origin. The viewer ignores the parameter.
+  const embedded = !action && shellOrigin === env.ADMIN_ORIGIN && url.searchParams.get('embed') === '1';
 
   if (action === 'read') {
     return request.method === 'POST'
@@ -469,9 +543,10 @@ export async function handleDocumentRequest(
 
   const viewerHeaders = (row: DocumentRow) => {
     if (isDownload || row.format === 'pdf') return originalHeaders(row, isDownload);
-    const headers = baseSecurityHeaders(buildViewerDocumentCsp(env.ADMIN_ORIGIN), {
+    const headers = baseSecurityHeaders(embedded ? EMBEDDED_SHELL_CSP : buildViewerDocumentCsp(env.ADMIN_ORIGIN), {
       'X-DNS-Prefetch-Control': 'off',
       'Content-Type': 'text/html; charset=utf-8',
+      ...(embedded && { 'X-Frame-Options': 'SAMEORIGIN' }),
     });
     if (fromQuery) headers.append('Set-Cookie', themeCookieHeader(theme, url));
     return headers;
@@ -502,18 +577,24 @@ export async function handleDocumentRequest(
   // frames, obfuscation); CSP and the sandbox isolate it either way.
   // Opening a document no longer marks it read; only the read button at the top right does.
   const rawHtml = await object.text();
-  const preparedDocHtml = prepareDocumentForViewer(
-    forceDocumentColorScheme(rawHtml, theme),
-    VIEWER_INNER_META_CSP,
-    VIEWER_HELPERS,
-  );
-  const adminUrl = `${homeUrl}#from=${encodeURIComponent(doc.id)}`;
-  const shellHtml = renderViewerShell({
+  const themedHtml = forceDocumentColorScheme(rawHtml, theme);
+  const preparedDocHtml = prepareDocumentForViewer(themedHtml, VIEWER_INNER_META_CSP, VIEWER_HELPERS, { embedded });
+  const documentOptions = {
     title: doc.title,
-    adminUrl,
     srcdocHtml: preparedDocHtml,
     requireScriptConsent: documentRequiresScriptConsent(rawHtml),
     theme,
+  };
+  if (embedded) {
+    const embeddedHtml = renderEmbeddedShell({
+      ...documentOptions, updatedAt: doc.updated_at, paper: documentPaperColor(themedHtml, theme),
+    });
+    return new Response(embeddedHtml, { status: 200, headers: viewerHeaders(doc) });
+  }
+  const adminUrl = `${homeUrl}#from=${encodeURIComponent(doc.id)}`;
+  const shellHtml = renderViewerShell({
+    ...documentOptions,
+    adminUrl,
     askControlHtml: doc.deleted_at
       ? ''
       : renderAskControl({

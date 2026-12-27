@@ -1,6 +1,8 @@
 import { expect } from '@playwright/test';
 import { test } from './fixtures.js';
-import { ADMIN_ORIGIN, documentRow, writeDocument } from './helpers.js';
+import {
+  ADMIN_ORIGIN, documentRow, pressMenuItem, writeDocument,
+} from './helpers.js';
 
 test.describe('AI service selection', () => {
   test('selects an AI service to ask about a document from the viewer and the console row menu', async ({ newOwnerContext }) => {
@@ -50,8 +52,8 @@ test.describe('AI service selection', () => {
         if (origin === 'viewer') {
           await page.getByRole('button', { name: 'この資料についてAIに質問する' }).click();
         } else {
-          await rowMenu.click();
-          await page.getByRole('menuitem', { name: 'AIに質問する…' }).click();
+          await rowMenu.press('Enter');
+          await pressMenuItem(page.getByRole('menuitem', { name: 'AIに質問する…' }));
         }
         await expect(dialog).toBeVisible();
         const [chatPage] = await Promise.all([

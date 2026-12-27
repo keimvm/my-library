@@ -2,7 +2,10 @@ import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
 import type { DocumentSummary } from '../../src/shared/types.js';
 import { test, desktop, mobile } from './fixtures.js';
-import { ADMIN_ORIGIN, VIEWER_ORIGIN, documentRow, sampleDocumentHtml, writeDocument } from './helpers.js';
+import {
+  ADMIN_ORIGIN, VIEWER_ORIGIN, chooseInRowMenu, documentRow, favoriteMark, openTrash, pressMenuItem, readerFrame,
+  sampleDocumentHtml, unreadMark, writeDocument,
+} from './helpers.js';
 
 test.describe('Document lifecycle and downloads', () => {
   test('permanent deletion succeeds when D1 also removes search chunks and tags', async ({ ownerPage: page }) => {
@@ -32,24 +35,22 @@ test.describe('Document lifecycle and downloads', () => {
     const row = documentRow(page, doc.document_id);
     const otherRow = documentRow(other, doc.document_id);
     await page.goto(ADMIN_ORIGIN);
-    await row.locator('[data-action=menu]').click();
-    await page.locator('#menu-delete').click();
+    await chooseInRowMenu(row, 'delete');
     await expect(row).toHaveCount(0);
-    await page.locator('[data-filter=trash]').click();
+    await openTrash(page);
     await expect(row.locator('.t')).toHaveText('初版');
-    const undo = page.locator('#toast .toast-action');
+    const undo = page.locator('#toast button');
     await undo.focus();
 
     await other.goto(ADMIN_ORIGIN);
-    await other.locator('[data-filter=trash]').click();
+    await openTrash(other);
     await otherRow.locator('[data-action=restore]').click();
     await expect(otherRow).toHaveCount(0);
     await writeDocument('update_document', { document_id: doc.document_id, title: '改訂版', html: '<p>改訂版</p>' });
     await other.reload();
-    await other.locator('[data-filter=all]').click();
+    await other.locator('#trash-close').click();
     await expect(otherRow.locator('.t')).toHaveText('改訂版');
-    await otherRow.locator('[data-action=menu]').click();
-    await other.locator('#menu-delete').click();
+    await chooseInRowMenu(otherRow, 'delete');
     await expect(otherRow).toHaveCount(0);
 
     for (const button of [undo, row.locator('[data-action=restore]')]) {
@@ -60,10 +61,9 @@ test.describe('Document lifecycle and downloads', () => {
     }
     await page.locator('#toast').getByRole('button', { name: '再読み込み' }).click();
     await expect(row.locator('.t')).toHaveText('改訂版');
-    await row.locator('[data-action=menu]').click();
-    await page.locator('#menu-restore').click();
+    await chooseInRowMenu(row, 'restore');
     await expect(row).toHaveCount(0);
-    await page.locator('[data-filter=all]').click();
+    await page.locator('#trash-close').click();
     await expect(row.locator('.t')).toHaveText('改訂版');
   });
 
@@ -96,10 +96,10 @@ test.describe('Document lifecycle and downloads', () => {
 
     await page.goto(`${ADMIN_ORIGIN}/`);
     const row = documentRow(page, doc.document_id);
-    await row.getByRole('button', { name: `${title}の操作メニュー` }).click();
+    await row.getByRole('button', { name: `${title}の操作メニュー` }).press('Enter');
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByRole('menuitem', { name: 'HTMLをダウンロード' }).click(),
+      pressMenuItem(page.getByRole('menuitem', { name: 'HTMLをダウンロード' })),
     ]);
     expect(download.url()).toBe(`${ADMIN_ORIGIN}${documentPath}/download`);
     // Linux WebKit replaces spaces in the server-provided name when saving the file.
@@ -109,7 +109,7 @@ test.describe('Document lifecycle and downloads', () => {
     await expect(page).toHaveURL(`${ADMIN_ORIGIN}/`);
     await expect(page.getByRole('menu', { name: '資料の操作' })).toBeHidden();
     await page.reload();
-    await expect(row.getByRole('img', { name: '未読' })).toBeVisible();
+    await expect(unreadMark(row)).toBeVisible();
   });
 
   test('full lifecycle across two synced device contexts (Mac + iPhone)', async ({ newOwnerContext }) => {
@@ -147,8 +147,8 @@ test.describe('Document lifecycle and downloads', () => {
       const manifest = await manifestRes.json();
       expect(manifest.name).toBe('My Library');
       expect(manifest.display).toBe('standalone');
-      expect(manifest.theme_color).toBe('#f1f5fb');
-      expect(manifest.background_color).toBe('#f1f5fb');
+      expect(manifest.theme_color).toBe('#eaeae8');
+      expect(manifest.background_color).toBe('#eaeae8');
 
       await macPage.goto(`${ADMIN_ORIGIN}/`);
       await iphonePage.goto(`${ADMIN_ORIGIN}/`);
@@ -161,13 +161,13 @@ test.describe('Document lifecycle and downloads', () => {
       expect(mobileOverflow).toBeLessThanOrEqual(1);
 
       await expect(macRow).toBeVisible();
-      await expect(macRow.locator('.dot.on')).toBeVisible();
+      await expect(unreadMark(macRow)).toBeVisible();
 
       await expect(iphoneRow).toBeVisible();
-      await expect(iphoneRow.locator('.dot.on')).toBeVisible();
+      await expect(unreadMark(iphoneRow)).toBeVisible();
 
       for (const row of [macRow, iphoneRow]) {
-        await expect(row.getByRole('button', { name: projectA, exact: true })).toBeVisible();
+        await expect(row.locator('.proj')).toHaveText(projectA);
         const title = row.locator('.t');
         await expect(title).toHaveText(titleV1);
         const clipped = await title.evaluate((el) => el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight);
@@ -178,13 +178,11 @@ test.describe('Document lifecycle and downloads', () => {
     await test.step('Sync a favorite from Mac to iPhone', async () => {
       await expect(macRow.locator('button[data-action="pin"]')).toHaveCount(0);
       await expect(macPage.locator('.chip[data-filter="pinned"]')).toHaveCount(0);
-      await macRow.locator('button[data-action="favorite"]').click();
-      await expect(macRow.locator('button[data-action="favorite"]')).toHaveAttribute('aria-pressed', 'true');
+      await chooseInRowMenu(macRow, 'favorite');
+      await expect(favoriteMark(macRow)).toBeVisible();
 
       await iphonePage.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-      await expect(
-        iphoneDocument.locator('button[data-action="favorite"]'),
-      ).toHaveAttribute('aria-pressed', 'true');
+      await expect(favoriteMark(iphoneDocument)).toBeVisible();
     });
 
     await test.step('Keep the document unread until the iPhone reader marks it read', async () => {
@@ -194,43 +192,39 @@ test.describe('Document lifecycle and downloads', () => {
       await expect(iphonePage.locator('a.home-btn')).toHaveAttribute('href', `${ADMIN_ORIGIN}/#from=${reg1.document_id}`);
 
       await macPage.reload();
-      await expect(macDocument.locator('.dot.on').first()).toBeVisible();
+      await expect(unreadMark(macDocument)).toBeVisible();
 
       const readButton = iphonePage.getByRole('button', { name: '既読にして戻る' });
       await expect(readButton).toBeInViewport();
       await readButton.click();
       await iphonePage.waitForURL(`${ADMIN_ORIGIN}/`);
-      await expect(
-        iphoneDocument.locator('.dot.read').first(),
-      ).toHaveAttribute('aria-label', '既読');
+      await expect(iphoneDocument).toBeVisible();
+      await expect(unreadMark(iphoneDocument)).toHaveCount(0);
 
       await macPage.reload();
-      await expect(macDocument.locator('.dot.on')).toHaveCount(0);
-      await expect(macDocument.locator('.dot.read').first()).toBeVisible();
+      await expect(macDocument).toBeVisible();
+      await expect(unreadMark(macDocument)).toHaveCount(0);
 
       await iphonePage.goto(reg1.url);
       await expect(iphonePage.getByRole('img', { name: '既読済み' })).toBeVisible();
       await expect(iphonePage.getByRole('button', { name: '既読にして戻る' })).toHaveCount(0);
       await iphonePage.getByRole('link', { name: '既読・戻る' }).click();
       await iphonePage.waitForURL(`${ADMIN_ORIGIN}/`);
-      await expect(iphoneDocument.locator('.dot.read')).toBeVisible();
+      await expect(iphoneDocument).toBeVisible();
+      await expect(unreadMark(iphoneDocument)).toHaveCount(0);
     });
 
     await test.step('Search by body on Mac and by title on iPhone', async () => {
-      await macPage.locator('#search-toggle').click();
       await macPage.locator('#q').fill(bodyOnlyKeyword);
       await expect(macDocument).toHaveCount(1);
       await expect(macDocument.locator('.snippet')).toContainText(bodyOnlyKeyword);
       await expect(documentRow(macPage, reg2.document_id)).toHaveCount(0);
       await macPage.locator('#search-clear').click();
-      await macPage.locator('#search-toggle').click();
 
       await iphonePage.goto(`${ADMIN_ORIGIN}/`);
-      await iphonePage.locator('#search-toggle').click();
       await iphonePage.locator('#q').fill(titleV1);
       await expect(iphoneDocument).toHaveCount(1);
       await iphonePage.locator('#search-clear').click();
-      await iphonePage.locator('#search-toggle').click();
     });
 
     await test.step('Replace the HTML at the same URL and reset the read state', async () => {
@@ -242,50 +236,51 @@ test.describe('Document lifecycle and downloads', () => {
 
       await macPage.reload();
       await expect(macDocument).toContainText(titleV2);
-      await expect(macDocument.locator('.dot.on')).toBeVisible();
+      await expect(unreadMark(macDocument)).toBeVisible();
       await macDocument.locator('a.row').click();
-      await macPage.waitForURL(reg1.url);
+      await expect(readerFrame(macPage).locator('h1')).toHaveText(titleV2);
+      await expect(macPage).toHaveURL(`${ADMIN_ORIGIN}/`);
+      await macPage.goto(reg1.url);
       await expect(macPage.frameLocator('#document-sandbox').locator('h1')).toHaveText(titleV2);
       await expect(macPage.frameLocator('#document-sandbox').locator('.lead')).toContainText('改訂版V2');
     });
 
     await test.step('Move to a different project without changing the URL', async () => {
       await macPage.goto(`${ADMIN_ORIGIN}/`);
-      await expect(macDocument.locator('.proj-badge')).toHaveText(projectA);
-      await macDocument.locator('button[data-action="menu"]').click();
-      await macPage.locator('#menu-move').click();
+      await expect(macDocument.locator('.proj')).toHaveText(projectA);
+      await chooseInRowMenu(macDocument, 'move');
       await macPage.locator('#move-project-new').fill(projectB);
       await macPage.locator('#move-submit').click();
 
-      await expect(macDocument.locator('.proj-badge')).toHaveText(projectB);
-      await expect(macDocument.getByRole('button', { name: projectA, exact: true })).toHaveCount(0);
+      await expect(macDocument.locator('.proj')).toHaveText(projectB);
+      await expect(macDocument.getByText(projectA)).toHaveCount(0);
       const movedViewRes = await macCtx.request.get(reg1.url);
       expect(movedViewRes.status()).toBe(200);
     });
 
     await test.step('Undo a move to trash, then verify the trashed preview', async () => {
       const rowB = macDocument.filter({ hasText: projectB });
-      await rowB.locator('button[data-action="menu"]').click();
+      await rowB.locator('button[data-action="menu"]').press('Enter');
       await expect(macPage.locator('#menu-delete')).toHaveText('ゴミ箱に移動');
-      await macPage.locator('#menu-delete').click();
+      await pressMenuItem(macPage.locator('#menu-delete'));
       await expect(macPage.locator(`#tiles .row-wrap[data-doc-id="${reg1.document_id}"]`)).toHaveCount(0);
       await expect(macPage.locator('#toast')).toContainText('ゴミ箱に移動しました');
-      await macPage.locator('#toast .toast-action').click();
+      await macPage.locator('#toast button').click();
       await expect(rowB).toBeVisible();
 
-      await rowB.locator('button[data-action="menu"]').click();
-      await macPage.locator('#menu-delete').click();
+      await chooseInRowMenu(rowB, 'delete');
       await expect(macPage.locator(`#tiles .row-wrap[data-doc-id="${reg1.document_id}"]`)).toHaveCount(0);
-      await macPage.locator('.chip[data-filter="trash"]').click();
+      await openTrash(macPage);
       await expect(trashRow).toBeVisible();
       await expect(macPage.locator('.trash-note')).toContainText('削除から30日後');
       await expect(trashRow.locator('.purge-in')).toHaveText(/あと(30|29)日で完全削除/);
       await expect(trashRow.locator('button[data-action="restore"]')).toBeVisible();
 
-      await macPage.locator('#search-toggle').click();
       await macPage.locator('#q').fill(titleV2);
       await expect(macPage.locator('.empty')).toBeVisible();
+      await expect(macDocument).toHaveCount(0);
       await macPage.locator('#q').press('Escape');
+      await expect(macPage.locator('.empty')).toHaveCount(0);
 
       const trashedRes = await macCtx.request.get(reg1.url);
       expect(trashedRes.status()).toBe(200);
@@ -298,8 +293,7 @@ test.describe('Document lifecycle and downloads', () => {
     });
 
     await test.step('Reject an old confirmation after another device restores and trashes the same version', async () => {
-      await trashRow.locator('button[data-action="menu"]').click();
-      await macPage.locator('#menu-purge').click();
+      await chooseInRowMenu(trashRow, 'purge');
       await macPage.locator('#delete-confirm-input').fill(titleV2);
 
       const path = `${ADMIN_ORIGIN}/api/owner/documents/${reg1.document_id}`;
@@ -324,10 +318,11 @@ test.describe('Document lifecycle and downloads', () => {
     });
 
     await test.step('Require the current title before permanent deletion', async () => {
-      await trashRow.locator('button[data-action="menu"]').click();
+      await trashRow.locator('button[data-action="menu"]').press('Enter');
+      await expect(macPage.locator('#menu-restore')).toBeVisible();
       await expect(macPage.locator('#menu-delete')).toBeHidden();
       await expect(macPage.locator('#menu-download')).toBeHidden();
-      await macPage.locator('#menu-purge').click();
+      await pressMenuItem(macPage.locator('#menu-purge'));
       await expect(macPage.locator('#delete-target-title')).toHaveText(titleV2);
       await expect(macPage.locator('#delete-submit')).toBeDisabled();
       await macPage.locator('#delete-confirm-input').fill('誤ったタイトル');
@@ -341,7 +336,8 @@ test.describe('Document lifecycle and downloads', () => {
       expect(deletedRes.status()).toBe(404);
       expect(await deletedRes.text()).not.toContain('改訂版V2');
 
-      await macPage.locator('.chip[data-filter="all"]').click();
+      await macPage.locator('#trash-close').click();
+      await expect(macPage.locator('.chip[data-filter="all"]')).toHaveAttribute('aria-pressed', 'true');
     });
   });
 });

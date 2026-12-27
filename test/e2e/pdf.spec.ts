@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
 import { test } from './fixtures.js';
-import { ADMIN_ORIGIN, VIEWER_ORIGIN, documentRow, mcpPost } from './helpers.js';
+import {
+  ADMIN_ORIGIN, VIEWER_ORIGIN, chooseInRowMenu, documentRow, favoriteMark, leaveReader, mcpPost, openTrash, pressMenuItem, unreadMark,
+} from './helpers.js';
 import { toolCall } from '../mcp.js';
 import { samplePdf } from '../pdf.js';
 
-test('upload, manage, replace and download a private PDF without exposing it as HTML', async ({ ownerPage: page, request, browserName }) => {
+test('upload, manage, replace and download a private PDF without exposing it as HTML', async ({ ownerPage: page, request, browserName, isMobile }) => {
   const endpoint = `${ADMIN_ORIGIN}/api/owner/documents`;
   const title = `報告書-${crypto.randomUUID()}`;
   const pdf = samplePdf();
@@ -39,7 +41,7 @@ test('upload, manage, replace and download a private PDF without exposing it as 
   const { document: { id, viewerUrl } } = await response.json();
   const row = documentRow(page, id);
   const menu = row.locator('[data-action=menu]');
-  await expect(row.locator('.format-badge')).toHaveText('PDF');
+  await expect(row.locator('.sheet b')).toHaveText('PDF');
   await expect(row.locator('a.row')).toHaveAttribute('href', viewerUrl);
   for (const origin of [ADMIN_ORIGIN, VIEWER_ORIGIN]) {
     for (const suffix of ['', '/download']) {
@@ -87,47 +89,50 @@ test('upload, manage, replace and download a private PDF without exposing it as 
   await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true }));
   await page.reload();
   await expect(row.locator('a.row')).toHaveAttribute('href', viewerUrl);
-  await expect(row.locator('.dot.on')).toBeVisible();
-  await row.locator('[data-action=favorite]').click();
-  await menu.click();
+  // On a phone the new document covers the list, also after a reload.
+  if (isMobile) await leaveReader(page);
+  await expect(unreadMark(row)).toBeVisible();
+  await chooseInRowMenu(row, 'favorite');
+  await menu.press('Enter');
+  await expect(page.locator('#menu-read-toggle')).toBeVisible();
   await expect(page.locator('#menu-ask-ai')).toBeHidden();
-  await page.locator('#menu-read-toggle').click();
-  await expect(row.locator('.dot.read')).toBeVisible();
-  await menu.click();
-  await page.locator('#menu-move').click();
+  await pressMenuItem(page.locator('#menu-read-toggle'));
+  await expect(unreadMark(row)).toHaveCount(0);
+  await chooseInRowMenu(row, 'move');
   await page.locator('#move-project-new').fill('保管先');
   await page.locator('#move-submit').click();
-  await expect(row.locator('.proj-badge')).toHaveText('保管先');
+  await expect(row.locator('.proj')).toHaveText('保管先');
 
-  await menu.click();
-  await page.getByRole('menuitem', { name: 'PDFを差し替え…' }).click();
+  await menu.press('Enter');
+  await pressMenuItem(page.getByRole('menuitem', { name: 'PDFを差し替え…' }));
   await input.setInputFiles({ name: 'wrong.html', mimeType: 'text/html', buffer: Buffer.from('<p>Wrong</p>') });
   await expect(submit).toBeDisabled();
   const replacement = samplePdf(2);
   await input.setInputFiles({ name: 'new.pdf', mimeType: 'application/pdf', buffer: replacement });
   await submit.click();
-  await expect(row.locator('.dot.on')).toBeVisible();
-  await expect(row.locator('[data-action=favorite]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#upload-modal-backdrop')).toBeHidden();
+  if (isMobile) await leaveReader(page);
+  await expect(unreadMark(row)).toBeVisible();
+  await expect(favoriteMark(row)).toBeVisible();
   await expect(row.locator('a.row')).toHaveAttribute('href', viewerUrl);
   expect(await (await page.request.get(viewerUrl)).body()).toEqual(replacement);
-  await menu.click();
+  await menu.press('Enter');
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('menuitem', { name: 'PDFをダウンロード' }).click(),
+    pressMenuItem(page.getByRole('menuitem', { name: 'PDFをダウンロード' })),
   ]);
   expect(download.suggestedFilename()).toBe(title + '.pdf');
   expect(readFileSync(await download.path())).toEqual(replacement);
-  await menu.click();
-  await page.locator('#menu-delete').click();
+  await chooseInRowMenu(row, 'delete');
   await expect(row).toHaveCount(0);
-  await page.locator('.chip[data-filter=trash]').click();
-  await expect(row.locator('.format-badge')).toHaveText('PDF');
+  await openTrash(page);
+  await expect(row.locator('.sheet b')).toHaveText('PDF');
   expect((await page.request.get(viewerUrl + '/download')).status()).toBe(404);
   expect((await page.request.get(viewerUrl + '/download', { headers: { Range: 'bytes=0-9' } })).status()).toBe(404);
   expect(await (await page.request.get(viewerUrl)).body()).toEqual(replacement);
   await row.locator('[data-action=restore]').click();
   await expect(row).toHaveCount(0);
-  await page.locator('.chip[data-filter=all]').click();
+  await page.locator('#trash-close').click();
   await expect(row.locator('a.row')).toHaveAttribute('href', viewerUrl);
   expect(await (await page.request.get(viewerUrl + '/download')).body()).toEqual(replacement);
 });

@@ -175,6 +175,34 @@ test('prepareDocumentForViewer installs the script guard before any document scr
   assert.ok(guard < prepared.indexOf('window.first = 1'));
 });
 
+test('a document cannot step through the browser history', () => {
+  const prepared = prepareDocumentForViewer('<title>t</title><script>history.back()</script>', VIEWER_INNER_META_CSP, NO_VIEWER_HELPERS);
+  const guard = prepared.indexOf("['back', 'forward', 'go'].forEach(function (name) {\n    lock(History.prototype, name");
+  assert.ok(guard > 0);
+  assert.ok(guard < prepared.indexOf('history.back()'));
+  // The one exception is the entry that the enlarged figure has just added. A document can write the same state
+  // into an entry that was there before, so the state alone is no proof.
+  assert.equal(prepared.match(/apply\(back, this/g)?.length, 1);
+  assert.ok(prepared.includes(`      if (name !== 'back' || !figureAdded) return;
+      figureAdded = false;
+      apply(back, this, []);`));
+  assert.equal(prepared.match(/figureAdded = (?!false)/g)?.length, 1);
+  assert.ok(prepared.includes("addEventListener('popstate', function () { figureAdded = false; }, true);"));
+});
+
+test('only the reading pane keeps the focus and links within a document from disturbing the library', () => {
+  const html = '<title>t</title><a href="#end">x</a><script>window.first = 1;</script>';
+  const [page, pane] = [false, true].map((embedded) => (
+    prepareDocumentForViewer(html, VIEWER_INNER_META_CSP, NO_VIEWER_HELPERS, { embedded })
+  ));
+  for (const part of ['location.replace(', 'document.hasFocus()', "shell.postMessage('pressed'"]) {
+    assert.ok(!page.includes(part));
+    assert.ok(pane.includes(part));
+  }
+  assert.ok(pane.indexOf("'RTCPeerConnection'") < pane.indexOf('location.replace('));
+  assert.ok(pane.indexOf('location.replace(') < pane.indexOf('window.first = 1'));
+});
+
 test('prepareDocumentForViewer installs the script guard before scripts placed ahead of <head>', () => {
   const raw = '\uFEFF <!-- note --> <!DOCTYPE html><script>var early = this["R" + "TCPeerConnection"];</script>'
     + '<html lang="ja"><head><title>x</title></head><body></body></html>';

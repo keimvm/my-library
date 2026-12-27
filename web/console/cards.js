@@ -7,17 +7,20 @@
  * - Append fixed-size document pages to date sections, project previews and the trash.
  * - Keep existing rows connected while loading, and discard responses for closed views.
  * - Preserve the visible document and keyboard focus across fresh snapshots and retries.
+ * - Draw compact rows whose whole surface opens the document in the reading pane.
+ * - Load further rows on request, so "next unread" and the period menu can go past the loaded pages.
  */
-function renderAtCurrentRow(tilesEl, rowFor, render) {
+function renderAtCurrentRow({ tilesEl, scroller, rowFor, render }) {
   // Capture at render time so scrolling and keyboard input during the fetch still count.
   const active = document.activeElement;
   const focused = active?.closest('.row-wrap');
-  const project = active?.closest('.theme[data-project-id]');
+  const section = active?.closest('.theme');
+  const view = scroller.getBoundingClientRect();
   const visible = [];
   for (const row of tilesEl.querySelectorAll('.row-wrap')) {
     const { top, bottom } = row.getBoundingClientRect();
-    if (top >= innerHeight) break;
-    if (bottom > 0) visible.push({ id: row.dataset.docId, top });
+    if (top >= view.bottom) break;
+    if (bottom > view.top) visible.push({ id: row.dataset.docId, top });
   }
   render();
   // If the first visible document disappeared, keep the next surviving one in its old spot.
@@ -25,44 +28,194 @@ function renderAtCurrentRow(tilesEl, rowFor, render) {
   for (const { id, top } of visible) {
     anchor = rowFor(id);
     if (!anchor) continue;
-    window.scrollBy({ top: anchor.getBoundingClientRect().top - top, behavior: 'instant' });
+    scroller.scrollTop += anchor.getBoundingClientRect().top - top;
     break;
   }
   if (focused) {
     const row = rowFor(focused.dataset.docId);
-    const action = active.dataset.action;
-    const index = [...focused.querySelectorAll('a, button')].indexOf(active);
-    const control = action
-      ? row?.querySelector(`[data-action="${CSS.escape(action)}"]`)
-      : row?.querySelectorAll('a, button')[index];
-    (control ?? row?.querySelector('a.row') ?? anchor?.querySelector('a.row'))?.focus({ preventScroll: true });
-  } else if (project) {
-    const card = tilesEl.querySelector(`[data-project-id="${CSS.escape(project.dataset.projectId)}"]`);
-    card?.querySelector(active.matches('.more') ? '.more' : '.tname-btn')?.focus({ preventScroll: true });
+    const control = active.dataset.action && row?.querySelector(`[data-action="${CSS.escape(active.dataset.action)}"]`);
+    (control || row?.querySelector('a.row') || anchor?.querySelector('a.row'))?.focus({ preventScroll: true });
+  } else if (section && tilesEl.contains(section) === false) {
+    const { projectId, label } = section.dataset;
+    const same = [...tilesEl.querySelectorAll('.theme')]
+      .find((el) => projectId ? el.dataset.projectId === projectId : el.dataset.label === label);
+    same?.querySelector(active.matches('.more') ? '.more' : ':is(.dhead, .th) button')?.focus({ preventScroll: true });
   }
 }
 
+/** Titles keep two lines. One that would lose its end is set solid first, then gets a third line. */
+function fitTitles(rows) {
+  let titles = rows.map((row) => row.querySelector('.t'));
+  for (const title of titles) title.classList.remove('long', 'longer');
+  for (const name of ['long', 'longer']) {
+    titles = titles.filter((title) => title.scrollHeight > title.clientHeight + 2);
+    for (const title of titles) title.classList.add(name);
+  }
+}
+
+function createRows({
+  highlight, tags, dates, today, byProject, query, focusTag, projectFocus, documentHref, restoreDoc, isUnread, isFavorite, trashed,
+}) {
+  const span = (className, text = '') => {
+    const element = document.createElement('span');
+    element.className = className;
+    element.textContent = text;
+    return element;
+  };
+
+  function purgeLabel(doc) {
+    const days = Math.ceil((Date.parse(doc.purgeAt) - Date.now()) / 86_400_000);
+    return days >= 1 ? `あと${days}日で完全削除` : 'まもなく完全削除';
+  }
+
+  function createMeta(doc) {
+    const meta = span('meta');
+    const time = document.createElement('time');
+    meta.append(time);
+    if (trashed) {
+      time.className = 'purge-in';
+      time.dateTime = doc.purgeAt;
+      time.textContent = purgeLabel(doc);
+      time.title = `削除 ${dates.fmtDateTime(doc.deletedAt)}\n完全削除予定 ${dates.fmtDateTime(doc.purgeAt)}`;
+      return meta;
+    }
+    time.dateTime = doc.updatedAt;
+    time.textContent = dates.shortTime(doc.updatedAt, today, byProject);
+    time.title = `更新 ${dates.fmtDateTime(doc.updatedAt)}${doc.source ? `\n登録元: ${doc.source}` : ''}`;
+    const project = span('proj');
+    meta.append(project);
+    // Inside one project its name says nothing new. Its tags do.
+    if (!query && (projectFocus || byProject)) {
+      project.textContent = tags(doc).map((tag) => `#${tag}`).join(' ');
+    } else {
+      highlight(project, doc.projectName);
+    }
+    const words = query ? tagKey(query).split(/\s+/).filter(Boolean) : [];
+    const found = tags(doc).find((tag) => (focusTag && tagKey(tag) === tagKey(focusTag))
+      || words.some((word) => tagKey(tag).includes(word)));
+    if (found && project.textContent && !project.textContent.includes(`#${found}`)) {
+      const tag = span('tag');
+      highlight(tag, `#${found}`);
+      meta.append(tag);
+    }
+    return meta;
+  }
+
+  function createRow(doc) {
+    const wrap = document.createElement('div');
+    wrap.className = 'row-wrap';
+    wrap.dataset.docId = doc.id;
+    const anchor = document.createElement('a');
+    anchor.className = 'row';
+    anchor.href = documentHref(doc);
+    anchor.rel = 'noopener noreferrer';
+    if (doc.format === 'html') anchor.dataset.themeLink = '';
+    anchor.draggable = false;
+    anchor.tabIndex = -1;
+    const text = span('txt');
+    const title = span('t');
+    highlight(title, doc.title);
+    setPhrases(title);
+    text.append(title);
+    if (query && doc.snippet) {
+      const snippet = span('snippet');
+      highlight(snippet, doc.snippet);
+      shortenLead(snippet);
+      text.append(snippet);
+    }
+    text.append(createMeta(doc));
+    anchor.append(text);
+    if (doc.format === 'pdf') {
+      const sheet = span('sheet');
+      const paper = document.createElement('i');
+      const label = document.createElement('b');
+      label.textContent = 'PDF';
+      paper.append(label);
+      sheet.append(paper);
+      anchor.append(sheet);
+    }
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'row-more';
+    more.dataset.action = 'menu';
+    more.tabIndex = -1;
+    more.setAttribute('aria-label', `${doc.title}の操作メニュー`);
+    more.setAttribute('aria-haspopup', 'dialog');
+    more.setAttribute('aria-expanded', 'false');
+    more.append(createIcon('dots'));
+    if (trashed) {
+      wrap.classList.add('trashed');
+      const restore = document.createElement('button');
+      restore.type = 'button';
+      restore.className = 'restore';
+      restore.dataset.action = 'restore';
+      restore.textContent = '元に戻す';
+      restore.setAttribute('aria-label', `${doc.title}を元に戻す`);
+      restore.addEventListener('click', () => restoreDoc(doc));
+      wrap.append(anchor, more, restore);
+      return wrap;
+    }
+    const swipe = document.createElement('button');
+    swipe.type = 'button';
+    swipe.className = 'swipe-read';
+    swipe.dataset.action = 'swipe-read';
+    swipe.tabIndex = -1;
+    wrap.append(swipe, anchor, more);
+    updateRow(wrap, doc);
+    return wrap;
+  }
+
+  /** Unread and favorite marks change in place, without touching the other rows. */
+  function updateRow(wrap, doc) {
+    const swipe = wrap.querySelector('.swipe-read');
+    if (!swipe) return;
+    const unread = isUnread(doc);
+    wrap.classList.toggle('is-unread', unread);
+    swipe.textContent = unread ? '既読にする' : '未読に戻す';
+    wrap.querySelector('.dot')?.remove();
+    if (unread) {
+      const dot = span('dot');
+      dot.setAttribute('role', 'img');
+      dot.setAttribute('aria-label', '未読');
+      wrap.querySelector('.t').before(dot);
+    }
+    const meta = wrap.querySelector('.meta');
+    meta.querySelector('.star')?.remove();
+    if (isFavorite(doc)) {
+      const star = createIcon('star', 'star on');
+      star.removeAttribute('aria-hidden');
+      star.setAttribute('role', 'img');
+      star.setAttribute('aria-label', 'お気に入り');
+      meta.append(star);
+    }
+  }
+
+  return { createRow, updateRow };
+}
+
 function renderCards({
-  list, pages, tilesEl, signal, inTrash, projectFocus, expandedProjects, search,
-  trashRetentionDays, loadDocuments, showToast, createDocumentRow, createProjectButton, dateLabel,
+  list, pages, tilesEl, scroller, signal, expandedProjects, trashRetentionDays,
+  loadDocuments, showToast, createRow, dateLabel, openHeadings, onRows,
 }) {
   const actions = new WeakMap();
+  const toggles = new Map();
   const observer = new IntersectionObserver((entries) => {
     for (const entry of entries) {
       if (entry.isIntersecting) actions.get(entry.target)?.();
     }
-  }, { rootMargin: '0px 0px 800px' });
+  }, { root: scroller, rootMargin: '0px 0px 800px' });
   signal.addEventListener('abort', () => observer.disconnect(), { once: true });
 
   function addContinuation(parent, target, append, before = null) {
     if (!target.nextCursor) return;
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'btn timeline-more';
+    button.className = 'timeline-more';
     button.textContent = '続きを表示';
     let staleCursor = false;
+    let loading = null;
     async function loadMore() {
-      if (signal.aborted || !button.isConnected || button.disabled) return;
+      if (signal.aborted || !button.isConnected) return false;
       observer.unobserve(button);
       const previous = document.activeElement === button ? parent.querySelectorAll('.row-wrap') : null;
       // Disabling the button can blur it. Leave any new focus chosen while loading alone.
@@ -84,7 +237,7 @@ function renderCards({
         try {
           data = await pages.next(list, target, signal);
         } catch (error) {
-          if (signal.aborted || !button.isConnected) return;
+          if (signal.aborted || !button.isConnected) return false;
           if (error.status === 409) staleCursor = true;
           else showToast(error.message);
         }
@@ -96,23 +249,30 @@ function renderCards({
         else depth.projects[target.projectId] = target.pages + 1;
         if (await loadDocuments({ depth, continuation: true })) {
           focusNextRow();
-          return;
+          return true;
         }
       }
-      if (signal.aborted || !button.isConnected) return;
+      if (signal.aborted || !button.isConnected) return false;
       if (!data) {
         button.disabled = false;
         button.textContent = '続きを再読み込み';
         if (needsFocus()) button.focus({ preventScroll: true });
-        return;
+        return false;
       }
       const page = pages.append(list, target, data);
       button.remove();
       append(page);
+      onRows();
       focusNextRow();
+      return true;
     }
-    actions.set(button, loadMore);
-    button.addEventListener('click', loadMore);
+    // Scrolling, a click and "next unread" can ask for the same page. They share one request.
+    const load = () => {
+      loading ??= loadMore().finally(() => { loading = null; });
+      return loading;
+    };
+    actions.set(button, load);
+    button.addEventListener('click', load);
     parent.insertBefore(button, before);
     observer.observe(button);
   }
@@ -124,49 +284,61 @@ function renderCards({
     return card;
   }
 
+  function createHeading(card, className, label, count) {
+    const head = document.createElement('h2');
+    head.className = className;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.setAttribute('aria-expanded', 'false');
+    const name = document.createElement('span');
+    name.textContent = label;
+    const total = document.createElement('span');
+    total.className = className === 'th' ? 'tcount' : 'sr-only';
+    total.textContent = `${count}件`;
+    button.append(name, total, createIcon('down'));
+    button.addEventListener('click', () => openHeadings(button, label));
+    head.append(button);
+    card.dataset.label = label;
+    card.append(head);
+  }
+
   function appendProjectCard(group) {
     const card = createCard();
     card.dataset.projectId = group.projectId;
     card.dataset.projectName = group.projectName;
-    const head = document.createElement('div');
-    head.className = 'th';
-    const count = document.createElement('span');
-    count.className = 'tcount';
-    count.textContent = `${group.count}件`;
-    head.append(createProjectButton(group), count);
-    card.append(head);
-    for (const doc of group.documents.slice(0, group.preview)) card.append(createDocumentRow(doc));
+    createHeading(card, 'th', group.projectName, group.count);
+    for (const doc of group.documents.slice(0, group.preview)) card.append(createRow(doc));
     if (group.count <= group.preview) return;
 
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.className = 'more';
-    if (!search) card.append(toggle);
+    card.append(toggle);
 
     function appendExtra({ documents }) {
-      for (const doc of documents) card.insertBefore(createDocumentRow(doc), search ? null : toggle);
-      addContinuation(card, group, appendExtra, search ? null : toggle);
+      for (const doc of documents) card.insertBefore(createRow(doc), toggle);
+      addContinuation(card, group, appendExtra, toggle);
     }
     function setExpanded(expanded) {
       group.expanded = expanded;
       if (expanded) {
+        expandedProjects.add(group.projectId);
         appendExtra({ documents: group.documents.slice(group.preview) });
       } else {
+        expandedProjects.delete(group.projectId);
         for (const extra of [...card.children].slice(1 + group.preview, -1)) {
           observer.unobserve(extra);
           extra.remove();
         }
       }
-      toggle.textContent = expanded ? '折りたたむ ‹' : `他 ${group.count - group.preview} 件を表示 ›`;
+      toggle.textContent = expanded ? '折りたたむ' : `他 ${group.count - group.preview} 件を表示`;
       toggle.setAttribute('aria-expanded', String(expanded));
+      onRows();
     }
-    setExpanded(search || expandedProjects.has(group.projectId));
-    toggle.addEventListener('click', () => {
-      const expanded = expandedProjects.has(group.projectId);
-      if (expanded) expandedProjects.delete(group.projectId);
-      else expandedProjects.add(group.projectId);
-      setExpanded(!expanded);
-    });
+    toggles.set(group, () => setExpanded(true));
+    setExpanded(expandedProjects.has(group.projectId));
+    toggle.addEventListener('click', () => setExpanded(!group.expanded));
   }
 
   function renderProjects({ groups }) {
@@ -175,31 +347,23 @@ function renderCards({
   }
 
   function renderTimeline() {
-    const counts = new Map();
-    for (const [day, count] of Object.entries(list.days)) {
-      const label = dateLabel(day + 'T00:00:00+09:00');
-      counts.set(label, (counts.get(label) ?? 0) + count);
-    }
-    let lastLabel;
     let card;
     function appendRows({ documents }) {
       for (const doc of documents) {
         const label = dateLabel(doc.updatedAt);
-        if (label !== lastLabel) {
-          lastLabel = label;
+        if (label !== card?.dataset.label) {
           card = createCard();
           card.classList.add('dgroup');
-          const head = document.createElement('h2');
-          head.className = 'dhead';
-          const count = document.createElement('span');
-          count.className = 'sr-only';
-          count.textContent = `${counts.get(label)}件`;
-          head.append(label, count);
-          card.append(head);
+          createHeading(card, 'dhead', label, list.periods.get(label));
         }
-        card.append(createDocumentRow(doc, { showProjectBadge: !projectFocus }));
+        card.append(createRow(doc));
       }
       addContinuation(tilesEl, list, appendRows);
+    }
+    list.periods = new Map();
+    for (const [day, count] of Object.entries(list.days).sort(([a], [b]) => b.localeCompare(a))) {
+      const label = dateLabel(day + 'T00:00:00+09:00');
+      list.periods.set(label, (list.periods.get(label) ?? 0) + count);
     }
     appendRows(list);
   }
@@ -207,18 +371,51 @@ function renderCards({
   function renderTrash() {
     const note = document.createElement('p');
     note.className = 'trash-note';
-    note.textContent = `削除から${trashRetentionDays}日後に自動で完全に削除されます。タップで中身をプレビューできます。`;
+    note.textContent = `削除から${trashRetentionDays}日後に自動で完全に削除されます。押すと中身をプレビューできます。`;
     tilesEl.append(note);
     const card = createCard();
     card.id = 'trash-section';
     function appendRows({ documents }) {
-      for (const doc of documents) card.append(createDocumentRow(doc, { trashed: true }));
+      for (const doc of documents) card.append(createRow(doc));
       addContinuation(tilesEl, list, appendRows);
     }
     appendRows(list);
   }
 
-  if (inTrash) renderTrash();
+  if (list.inTrash) renderTrash();
   else if (list.groups.length) renderProjects(list);
   else renderTimeline();
+
+  const loadBelow = (parent) => {
+    const button = parent.querySelector(':scope > .timeline-more');
+    return button ? actions.get(button)() : null;
+  };
+  return {
+    // Each resolves to true with new rows, to false after a failure and to null when there is nothing more.
+    /** Loads the next page of the whole list. */
+    more: () => loadBelow(tilesEl),
+    /** Brings in more rows of one project: the project itself, then its folded rows, then further pages. */
+    async moreOf(projectId) {
+      const group = list.groups.find((item) => item.projectId === projectId);
+      if (!group) return loadBelow(tilesEl);
+      if (!group.expanded && toggles.has(group)) {
+        toggles.get(group)();
+        return true;
+      }
+      return loadBelow(tilesEl.querySelector(`[data-project-id="${CSS.escape(projectId)}"]`));
+    },
+    /** Brings in rows below `id` that may hold an unread document: first folded ones, then further pages. */
+    async moreUnread(id, isUnread) {
+      const hidden = (group) => group.unread
+        - group.documents.slice(0, group.expanded ? undefined : group.preview).filter(isUnread).length;
+      const from = list.groups.findIndex((group) => group.documents.some((doc) => doc.id === id));
+      const group = list.groups.slice(Math.max(0, from)).find((item) => hidden(item) > 0);
+      if (!group) return loadBelow(tilesEl);
+      if (!group.expanded) {
+        toggles.get(group)();
+        return true;
+      }
+      return loadBelow(tilesEl.querySelector(`[data-project-id="${CSS.escape(group.projectId)}"]`));
+    },
+  };
 }

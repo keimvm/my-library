@@ -1,17 +1,23 @@
 /* Derived from HTML共有くん's light theme (Apache License 2.0).
    Copyright 2026 Minoru Onda
-   Modified for My Library (2026): blue reading list on white cards. */
+   Modified for My Library (2026): neutral list beside the paper of the open document. */
 :root {
-  --t-base: #f1f5fb;
+  --t-base: #eaeae8;
   --panel: #fff;
-  --ink: #152c49;
-  --sub: #526682;
-  --line: #e4ebf4;
-  --soft: #edf3fc;
-  --accent: #105fc9;
-  --primary: #1465d7;
-  --accent-soft: #e1eeff;
-  --gold: #966006;
+  --ink: #1b1b19;
+  --sub: #5e5e5a;
+  --line: #d9d9d6;
+  --soft: #f0f0ee;
+  --well: #dededb;
+  --hover: #e1e1de;
+  --accent: #1b1b19;
+  --accent-soft: #1b1b191f;
+  --primary: #1b1b19;
+  --on-primary: #fff;
+  --dot: #e4572e;
+  --mark: #ffe08a;
+  --mark-ink: #1b1b19;
   --danger: #af2c25;
   --danger-soft: #fef3f2;
+  --shadow: 0 0 0 1px #0000000f, 0 12px 32px #00000026, 0 2px 6px #00000014;
 }

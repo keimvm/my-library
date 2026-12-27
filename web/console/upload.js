@@ -5,8 +5,9 @@
  *
  * Modifications for My Library (2026):
  * - Separate HTML and PDF uploads, retain UTF-8 BOMs and isolate file reads and retries by dialog.
+ * - Open the document that was just added or replaced.
  */
-function setupUploads({ $, api, loadDocuments, showToast, anyModalOpen, getProjects, getProjectId }) {
+function setupUploads({ $, api, loadDocuments, showSaved, showToast, anyModalOpen, getProjects, getProjectId }) {
   const { uploadLimitMb, pdfLimitMb } = document.documentElement.dataset;
   const UPLOAD_FORMATS = {
     html: { accept: '.html,.htm,text/html', limit: uploadLimitMb * 1024 * 1024, label: `${uploadLimitMb}MB` },
@@ -339,7 +340,7 @@ function setupUploads({ $, api, loadDocuments, showToast, anyModalOpen, getProje
           }),
         });
         closeUploadModal();
-        await loadDocuments();
+        await showSaved(created, true);
         showToast(`「${created.title}」を登録しました`);
       } else if (uploadTargetDoc) {
         const nextTitle = uploadTitleInput.value.trim();
@@ -352,12 +353,14 @@ function setupUploads({ $, api, loadDocuments, showToast, anyModalOpen, getProje
           ...uploadRequest(uploadContent, metadata),
         });
         closeUploadModal();
-        await loadDocuments();
+        await showSaved(updated, false);
         showToast(`「${updated.title}」の${updated.format.toUpperCase()}を差し替えました（v${updated.version}）`);
       }
     } catch (error) {
       uploadError.textContent = error instanceof Error ? error.message : 'アップロードに失敗しました';
       setUploadSubmitting(false);
+      // The list did not know the latest version yet. Opened again, this dialog starts from there.
+      if (error.status === 409) loadDocuments({ revalidate: true });
     }
   });
 

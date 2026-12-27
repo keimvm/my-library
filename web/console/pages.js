@@ -5,18 +5,18 @@
  *
  * Modifications for My Library (2026):
  * - Fetch the console list by scope and cursor. Restore only the pages the reader had opened.
+ * - Combine the unread and favorite tabs with a search, project or tag.
  */
 function createDocumentPages(apiResponse) {
-  function parameters({ activeFilter, searchQuery, projectFocus, focusTag, byProject }) {
-    const params = new URLSearchParams({ view: 'console' });
-    const query = searchQuery.trim();
-    // A search, tag, or project overrides the saved unread/favorite/trash filter.
-    const filter = query || projectFocus || focusTag ? 'all' : activeFilter;
-    if (query) params.set('q', query);
-    params.set('filter', filter);
-    if (projectFocus) params.set('projectId', projectFocus.id);
-    if (focusTag) params.set('tag', focusTag);
-    if (byProject && !projectFocus && filter !== 'trash') params.set('group', 'projects');
+  function parameters({ filter, query, project, tag, byProject }) {
+    const params = new URLSearchParams({ view: 'console', filter });
+    // The trash is a place of its own. Everything else combines.
+    if (filter === 'trash') return params.toString();
+    const words = query.trim();
+    if (words) params.set('q', words);
+    if (project) params.set('projectId', project.id);
+    if (tag) params.set('tag', tag);
+    if (byProject && !project && !words) params.set('group', 'projects');
     return params.toString();
   }
 
@@ -26,6 +26,13 @@ function createDocumentPages(apiResponse) {
       projects: Object.fromEntries(list.groups.filter((group) => group.expanded && group.pages > 1)
         .map((group) => [group.projectId, group.pages])),
     };
+  }
+
+  /** As many pages as either of two depths asks for. */
+  function deeper(one, other) {
+    const projects = { ...one?.projects };
+    for (const [id, count] of Object.entries(other?.projects ?? {})) projects[id] = Math.max(count, projects[id] ?? 1);
+    return { pages: Math.max(one?.pages ?? 1, other?.pages ?? 1), projects };
   }
 
   async function requestPage(params, signal, etag) {
@@ -62,6 +69,7 @@ function createDocumentPages(apiResponse) {
     return requestPage(params, signal);
   }
 
+  /** `depth` is a function, because the reader can ask for more while this runs. */
   async function open(params, { signal, etag, depth, returnId }) {
     const first = new URLSearchParams(params);
     if (returnId) first.set('returnId', returnId);
@@ -69,19 +77,19 @@ function createDocumentPages(apiResponse) {
     if (!data) return null;
     const list = {
       params, returnId, etag: data.etag, inTrash: first.get('filter') === 'trash',
-      projects: data.projects, counts: data.counts, total: data.total,
-      days: data.days, returnDocument: data.returnDocument, documents: [], groups: [], pages: 0,
+      projects: data.projects, counts: data.counts, scopeCounts: data.scopeCounts, total: data.total,
+      unread: data.unread ?? 0, days: data.days, returnDocument: data.returnDocument, documents: [], groups: [], pages: 0,
     };
     append(list, list, data);
     // Never persist document contents or reuse a cursor from an older revision.
-    while (list.nextCursor && list.pages < depth?.pages) append(list, list, await next(list, list, signal));
+    while (list.nextCursor && list.pages < depth().pages) append(list, list, await next(list, list, signal));
     for (const group of list.groups) {
-      while (group.nextCursor && group.pages < depth?.projects?.[group.projectId]) {
+      while (group.nextCursor && group.pages < depth().projects[group.projectId]) {
         append(list, group, await next(list, group, signal));
       }
     }
     return list;
   }
 
-  return { parameters, depth, open, next, append };
+  return { parameters, depth, deeper, open, next, append };
 }

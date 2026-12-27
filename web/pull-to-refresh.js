@@ -4,7 +4,9 @@
  * Licensed under the Apache License, Version 2.0.
  *
  * Modifications for My Library (2026):
- * - Use the reading list palette and ignore gestures in dialogs.
+ * - Use the reading list palette and ignore gestures in dialogs, also in one that opens during the gesture.
+ * - Follow a gesture to its end when the list is drawn again under the finger, and forget one that broke off
+ *   or went on with a second finger.
  */
 (() => {
   'use strict';
@@ -120,17 +122,27 @@
     host.style.transform = `translate3d(-50%, ${distance - 56}px, 0)`;
   };
 
+  let touching = null;
   document.addEventListener('touchstart', (event) => {
+    touching?.abort();
+    if (refreshing) return;
+    reset();
     innerScrollers = findScrollers(event.target);
-    if (refreshing || event.touches.length !== 1 || scrollTop() > 0) return;
+    if (event.touches.length !== 1 || scrollTop() > 0) return;
     if (event.target.closest?.('dialog, input, textarea, select, [contenteditable="true"]')) return;
     const touch = event.touches[0];
     startX = touch.clientX;
     startY = touch.clientY;
     tracking = true;
+    // The touch stays with this element, even when the list is drawn again without it.
+    touching = new AbortController();
+    const { signal } = touching;
+    event.target.addEventListener('touchmove', move, { passive: false, signal });
+    event.target.addEventListener('touchend', finish, { passive: true, signal });
+    event.target.addEventListener('touchcancel', reset, { passive: true, signal });
   }, { passive: true });
 
-  document.addEventListener('touchmove', (event) => {
+  const move = (event) => {
     if (!tracking || refreshing || event.touches.length !== 1) return;
     const touch = event.touches[0];
     const deltaX = touch.clientX - startX;
@@ -139,13 +151,13 @@
       reset();
       return;
     }
-    if (deltaY <= 0 || scrollTop() > 0) {
+    if (deltaY <= 0 || scrollTop() > 0 || document.querySelector('dialog[open]')) {
       reset();
       return;
     }
     if (event.cancelable) event.preventDefault();
     update(deltaY);
-  }, { passive: false });
+  };
 
   const finish = () => {
     if (!tracking || refreshing) return;
@@ -163,6 +175,4 @@
     location.reload();
   };
 
-  document.addEventListener('touchend', finish, { passive: true });
-  document.addEventListener('touchcancel', reset, { passive: true });
 })();

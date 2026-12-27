@@ -13,6 +13,7 @@ import type { BaseWorkerEnv } from '../../shared/worker-env.js';
 
 const PAGE_SIZE = 50;
 const PROJECT_PREVIEW = 5;
+const SCOPE_TAGS = 12;
 const projectNames = new Intl.Collator('ja', { numeric: true });
 // Older read forms accepted timestamps with offsets. Match isRowRead's comparison of instants.
 const UNREAD = '(d.read_version_at IS NULL OR julianday(d.read_version_at) < julianday(d.updated_at))';
@@ -185,16 +186,24 @@ export async function listOwnerDocuments(request: Request, env: BaseWorkerEnv, u
 
   const statements = [listingRevision(db)];
   const add = (statement: D1PreparedStatement) => statements.push(statement) - 1;
+  // Inside a project or tag the tabs count that scope only. Read both in the same scan.
+  const scoped = !trash && Boolean(projectId || tag);
+  const inScope = documentSelection({ projectId, tags: tag ? [tag] : [] }, [], []);
+  const scopeCounts = scoped ? `,
+           count(*) FILTER (${inScope.whereSql}) AS scopeAll,
+           count(*) FILTER (${inScope.whereSql} AND ${UNREAD}) AS scopeUnread,
+           count(*) FILTER (${inScope.whereSql} AND d.is_favorite = 1) AS scopeFavorite` : '';
   const rowsIndex = grouped ? -1 : add(pageQuery(db, selection, limit + 1, cursor?.keys, trash));
   const countsIndex = !cursor && !tokens.length ? add(db.prepare(`
     SELECT count(*) FILTER (WHERE d.deleted_at IS NULL) AS "all",
            count(*) FILTER (WHERE d.deleted_at IS NULL AND ${UNREAD}) AS unread,
            count(*) FILTER (WHERE d.deleted_at IS NULL AND d.is_favorite = 1) AS favorite,
-           count(d.deleted_at) AS trash FROM documents d`)) : -1;
+           count(d.deleted_at) AS trash${scopeCounts} FROM documents d`)
+    .bind(...(scoped ? [inScope.params, inScope.params, inScope.params].flat() : []))) : -1;
   // Aggregate only dates or project IDs. No extra titles, bodies or snippets leave D1.
   const groupKey = grouped ? 'd.project_id' : "date(d.updated_at, '+9 hours')";
   const totalsIndex = grouped || (!cursor && !trash) ? add(db.prepare(`
-    SELECT ${groupKey} AS key, count(*) AS n FROM documents d
+    SELECT ${groupKey} AS key, count(*) AS n, count(*) FILTER (WHERE ${UNREAD}) AS unread FROM documents d
     ${selection.whereSql} GROUP BY ${groupKey}`).bind(...selection.params)) : -1;
   // The original owner API includes both lists without a filter. The console
   // requests one explicitly and never preloads another list's rows.
@@ -202,15 +211,16 @@ export async function listOwnerDocuments(request: Request, env: BaseWorkerEnv, u
     ? add(pageQuery(db, trashSelection, limit, [], true)) : -1;
   const returnIndex = !cursor && returnId ? add(db.prepare(`
     SELECT ${SUMMARY_COLUMNS} FROM documents d JOIN projects p ON p.id = d.project_id
-    WHERE d.id = ? AND d.deleted_at IS NULL`).bind(assertValidDocumentId(returnId))) : -1;
+    WHERE d.id = ?${trash ? '' : ' AND d.deleted_at IS NULL'}`).bind(assertValidDocumentId(returnId))) : -1;
 
   const results = await db.batch(statements);
   const revision = checkRevision(results[0], expected);
-  const counts = results[countsIndex]?.results[0] as Record<string, number> | undefined;
-  const totals = new Map((results[totalsIndex]?.results ?? []).map((row) => {
-    const { key, n } = row as { key: string; n: number };
-    return [key, n];
-  }));
+  const { scopeAll, scopeUnread, scopeFavorite, ...libraryCounts } =
+    (results[countsIndex]?.results[0] ?? {}) as Record<string, number>;
+  const counts = countsIndex < 0 ? undefined : libraryCounts;
+  const groupTotals = (results[totalsIndex]?.results ?? []) as { key: string; n: number; unread: number }[];
+  const totals = new Map(groupTotals.map(({ key, n }) => [key, n]));
+  const unreadByGroup = new Map(groupTotals.map(({ key, unread }) => [key, unread]));
   const total = trash ? counts?.trash : [...totals.values()].reduce((sum, n) => sum + n, 0);
   const returned = results[returnIndex]?.results[0] as SummaryRow | undefined;
   const rows = (results[rowsIndex]?.results ?? []) as SummaryRow[];
@@ -220,6 +230,7 @@ export async function listOwnerDocuments(request: Request, env: BaseWorkerEnv, u
       rows: rows.slice(0, limit), groups: undefined,
       nextCursor: rows.length > limit ? rowCursor(rows[limit - 1], revision, key) : null,
     };
+  const groups = page.groups?.map((group) => ({ ...group, unread: unreadByGroup.get(group.projectId) ?? 0 }));
   const documents = page.rows.map((row) => toDocumentSummary(row, env.VIEWER_ORIGIN, tokens));
   const extraTrash = (results[trashIndex]?.results ?? []) as SummaryRow[];
   return jsonResponse({
@@ -227,13 +238,34 @@ export async function listOwnerDocuments(request: Request, env: BaseWorkerEnv, u
     trash: trash ? documents : extraTrash.map((row) => toDocumentSummary(row, env.VIEWER_ORIGIN)),
     query,
     nextCursor: page.nextCursor,
-    groups: page.groups,
+    groups,
     ...(!cursor && {
       projects,
       total, counts,
+      ...(scoped && counts && { scopeCounts: { all: scopeAll, unread: scopeUnread, favorite: scopeFavorite } }),
+      // Unread documents in this very selection, including the pages not loaded yet.
+      ...(!trash && { unread: groupTotals.reduce((sum, group) => sum + group.unread, 0) }),
       ...(!grouped && !trash && { days: Object.fromEntries(totals) }),
       ...(returned && { returnDocument: toDocumentSummary(returned, env.VIEWER_ORIGIN) }),
     }),
     ...(!consoleView && { generatedAt: new Date().toISOString() }),
   }, 200, consoleView ? { ETag: `${prefix}${revision}"` } : {});
+}
+
+/** Every project with its document count, and the tags shared by several documents, for the filter menu. */
+export async function listOwnerScopes(env: BaseWorkerEnv): Promise<Response> {
+  const [projects, tags] = await env.DB.batch([
+    projectListQuery(env.DB, false),
+    env.DB.prepare(`
+      SELECT min(t.tag) AS name, count(*) AS documentCount
+      FROM document_tags t JOIN documents d ON d.id = t.document_id
+      WHERE d.deleted_at IS NULL
+      GROUP BY t.tag_lower HAVING count(*) > 1
+      ORDER BY documentCount DESC, t.tag_lower LIMIT ?`).bind(SCOPE_TAGS),
+  ]);
+  const summarize = (row: unknown) => {
+    const { id, name, documentCount } = row as { id?: string; name: string; documentCount: number };
+    return { id, name, documentCount };
+  };
+  return jsonResponse({ projects: projects.results.map(summarize), tags: tags.results.map(summarize) });
 }

@@ -6,6 +6,8 @@
  * Modifications for My Library (2026):
  * - Dark overlay when the page itself uses a dark color scheme.
  * - Place the title and close button below the figure, clear of the viewer controls.
+ * - Close the figure when the document goes out of sight in the console, and use the browser's history even
+ *   when the document has a variable of that name.
  */
 // 大きな図を、クリックでブラウザの窓いっぱいに広げる。
 // 表・列・線の多い全体図は、本文の幅では文字が小さすぎる。本文の幅を超えて広げると
@@ -19,6 +21,7 @@
 // 親の窓いっぱいへ広げる。別オリジンなら iframe の中だけを覆う。
 // bundle.ts が data-zoom のあるページにだけ中身をインラインで埋め込む。
 (() => {
+  const { history } = window;
   const targets = document.querySelectorAll('[data-zoom]');
   if (!targets.length) return;
 
@@ -152,4 +155,5 @@ html.mbz-open,html.mbz-open body{overflow:hidden}`;
   }
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(false); });
   window.addEventListener('popstate', () => close(true));
+  window.addEventListener('my-library:away', () => close(false));
 })();

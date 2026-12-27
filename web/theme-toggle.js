@@ -30,9 +30,13 @@
   if (button) {
     const { next, label } = MODES[current];
     const text = `表示: ${label}（クリックで${MODES[next].label}に切り替え）`;
-    button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${MODES[next].icon}</svg>`;
-    button.setAttribute('aria-label', text);
-    button.title = text;
+    if ('withText' in button.dataset) {
+      button.textContent = `${MODES[next].label}表示にする`;
+    } else {
+      button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${MODES[next].icon}</svg>`;
+      button.setAttribute('aria-label', text);
+      button.title = text;
+    }
     button.addEventListener('click', () => {
       const secure = location.protocol === 'https:' ? '; Secure' : '';
       document.cookie = `${COOKIE}=${next}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;

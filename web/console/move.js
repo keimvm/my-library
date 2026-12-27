@@ -5,8 +5,9 @@
  *
  * Modifications for My Library (2026):
  * - Keep project moves and their asynchronous responses bound to a single dialog opening.
+ * - Offer to undo a move, and to try again when that fails.
  */
-function setupProjectMoves({ $, api, loadDocuments, showToast, getProjects }) {
+function setupProjectMoves({ $, api, isRefused, replaceDocInState, showToast, perform, noteUndo, returnUndo, getProjects }) {
   const moveBackdrop = $('move-modal-backdrop');
   const moveSelect = $('move-project-select');
   const moveNewInput = $('move-project-new');
@@ -16,7 +17,7 @@ function setupProjectMoves({ $, api, loadDocuments, showToast, getProjects }) {
 
   function openMoveModal(doc) {
     // Each opening owns its response, even when reopening the same document.
-    moveSession = { id: doc.id, title: doc.title };
+    moveSession = { id: doc.id, title: doc.title, projectId: doc.projectId, projectName: doc.projectName };
     $('move-modal-desc').textContent = `「${doc.title}」の移動先プロジェクトを選びます。移動しても閲覧URLは変わりません。`;
     moveSelect.replaceChildren();
     for (const proj of getProjects()) {
@@ -31,6 +32,24 @@ function setupProjectMoves({ $, api, loadDocuments, showToast, getProjects }) {
     moveSubmit.disabled = false;
     moveBackdrop.showModal();
     moveSelect.focus();
+  }
+
+  const moveTo = (id, payload) => api(`/api/owner/documents/${encodeURIComponent(id)}/move`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+  async function moveBack({ id, title, projectId, projectName }, action) {
+    try {
+      const { document: updated } = await moveTo(id, { projectId });
+      await replaceDocInState(updated);
+      showToast(`「${projectName}」に戻しました`);
+    } catch (error) {
+      const message = `「${title}」を「${projectName}」に戻せませんでした（${error instanceof Error ? error.message : '不明なエラー'}）`;
+      if (isRefused(error)) return showToast(message);
+      returnUndo(action);
+      showToast(message, { label: '再試行', onClick: () => perform(action) });
+    }
   }
 
   function closeMoveModal() {
@@ -50,13 +69,12 @@ function setupProjectMoves({ $, api, loadDocuments, showToast, getProjects }) {
     moveSubmit.disabled = true;
     moveError.textContent = '';
     try {
-      const { document: updated } = await api(`/api/owner/documents/${encodeURIComponent(session.id)}/move`, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      const { document: updated } = await moveTo(session.id, payload);
       if (moveSession === session) closeMoveModal();
-      await loadDocuments();
-      showToast(`「${updated.projectName}」へ移動しました`);
+      const action = updated.projectId === session.projectId ? null
+        : noteUndo({ label: '元に戻す', onClick: () => moveBack(session, action) });
+      showToast(`「${updated.projectName}」へ移動しました`, action);
+      await replaceDocInState(updated);
     } catch (error) {
       const message = error instanceof Error ? error.message : '移動に失敗しました';
       if (moveSession === session) {

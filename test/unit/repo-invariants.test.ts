@@ -17,8 +17,10 @@ import { LOCAL_OWNER_COOKIE } from '../../src/shared/auth.js';
 import { createDocument, updateDocument } from '../../src/shared/db.js';
 import { documentRequiresScriptConsent, prepareDocumentForViewer } from '../../src/shared/html.js';
 import {
+  ADMIN_CSP,
   baseSecurityHeaders,
   buildViewerDocumentCsp,
+  EMBEDDED_SHELL_CSP,
   VIEWER_INNER_META_CSP,
   VIEWER_SHELL_CSP,
 } from '../../src/shared/security.js';
@@ -183,6 +185,7 @@ function assertIsolatingCsp(label: string, csp: string, formAction?: string) {
 test('INV-03 both CSP layers keep network, frames, workers, objects, and WebRTC blocked', () => {
   assertIsolatingCsp('VIEWER_SHELL_CSP', VIEWER_SHELL_CSP, "'none'");
   assertIsolatingCsp('buildViewerDocumentCsp', buildViewerDocumentCsp(ADMIN_ORIGIN), `'self' ${ADMIN_ORIGIN}`);
+  assertIsolatingCsp('EMBEDDED_SHELL_CSP', EMBEDDED_SHELL_CSP, "'none'");
   assertIsolatingCsp('VIEWER_INNER_META_CSP', VIEWER_INNER_META_CSP, "'none'");
   assert.equal(cspDirectives(VIEWER_INNER_META_CSP).get('img-src'), 'data: blob:', 'documents must not load HTTP(S) images');
 });
@@ -232,6 +235,51 @@ test('INV-03 /d/<id> on both origins serves the sandboxed shell with the expecte
       }
     }
   }
+});
+
+test('INV-03 only the console may frame a document, on its own origin, with the same sandbox and CSP', async () => {
+  const db = new SqliteD1();
+  const r2 = new MemoryR2();
+  const env = localEnv(db, r2);
+  const ordinary = await createDocument(env.DB, env.DOCUMENTS_BUCKET, VIEWER_ORIGIN, {
+    project: 'P', title: 'Calc', html: '<html><body><script>document.body.append(1+1)</script></body></html>',
+  });
+  const risky = await createDocument(env.DB, env.DOCUMENTS_BUCKET, VIEWER_ORIGIN, {
+    project: 'P', title: 'Net', html: '<html><body><script>fetch("https://example.com")</script></body></html>',
+  });
+  const admin = adminWorker as unknown as { fetch: (r: Request, e: BaseWorkerEnv) => Promise<Response> };
+  const framing = (res: Response) => [
+    cspDirectives(res.headers.get('content-security-policy') ?? '').get('frame-ancestors'),
+    res.headers.get('x-frame-options'),
+  ];
+
+  for (const [doc, expectedSandbox] of [[ordinary, 'allow-scripts'], [risky, '']] as const) {
+    const res = await admin.fetch(ownerGet(ADMIN_ORIGIN, `/d/${doc.id}?embed=1`), env);
+    assert.equal(res.status, 200);
+    assert.deepEqual(framing(res), ["'self'", 'SAMEORIGIN'], 'only the console origin may frame the embedded shell');
+    assertIsolatingCsp('embedded shell header', res.headers.get('content-security-policy') ?? '', "'none'");
+    const html = await res.text();
+    const iframes = [...html.matchAll(/<iframe\b[\s\S]*?>/gi)].map((m) => m[0]);
+    assert.equal(iframes.length, 1, 'the embedded shell has exactly one iframe');
+    assert.match(iframes[0], /\bid="document-sandbox"/);
+    assert.equal(iframes[0].match(/\bsandbox="([^"]*)"/)?.[1], expectedSandbox, `embedded ${doc.title}: sandbox`);
+    assert.match(iframes[0], /\breferrerpolicy="no-referrer"/);
+    assert.match(iframes[0], /\bsrcdoc="/);
+    for (const value of html.matchAll(/setAttribute\(\s*'sandbox'\s*,\s*'([^']*)'\s*\)/g)) {
+      assert.equal(value[1], 'allow-scripts');
+    }
+
+    // Direct links on either origin, and the viewer even when asked to embed, stay unframeable.
+    for (const [label, response] of [
+      ['admin direct', await admin.fetch(ownerGet(ADMIN_ORIGIN, `/d/${doc.id}`), env)],
+      ['viewer direct', await viewerWorker.fetch(ownerGet(VIEWER_ORIGIN, `/d/${doc.id}`), env)],
+      ['viewer embed', await viewerWorker.fetch(ownerGet(VIEWER_ORIGIN, `/d/${doc.id}?embed=1`), env)],
+    ] as const) {
+      assert.deepEqual(framing(response), ["'none'", 'DENY'], label);
+    }
+  }
+  assert.equal(cspDirectives(ADMIN_CSP).get('frame-src'), "'self'", 'the console frames nothing but its own origin');
+  assert.equal(cspDirectives(ADMIN_CSP).get('frame-ancestors'), "'none'");
 });
 
 test('INV-03 no code grants the document iframe same-origin, forms, navigation, or popups', () => {

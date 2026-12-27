@@ -6,7 +6,7 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 
 [使い方](#使い方) · [AI 連携](#ai-から登録する) · [手元で試す](#ローカルで試す) · [構成図](#システム構成) · [開発とテスト](#ローカル開発とテスト) · [運用](#設定と運用)
 
-![更新順の読書リストで、ハンドドリップの分量早見表の概要とタグを開いたところ](docs/images/overview.png)
+![左に更新順の一覧、右にハンドドリップの分量早見表を開いたホーム](docs/images/overview.png)
 
 ## 使い方
 
@@ -14,38 +14,53 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 
 サンプルだけ試すなら、リンク先から `coffee.html` をダウンロードしてブラウザーで開きます。書庫への登録も試す場合は、先に [ローカル環境を起動](#ローカルで試す) してください。
 
-1. **登録する**　ホーム右上の「＋」から `docs/examples/coffee.html` を選び、プロジェクト名に「おうちコーヒー」と入力して「登録する」を押します。
-2. **開いて使う**　「ハンドドリップの分量早見表」を開き、「2 杯」を選ぶと、豆が **30 g**、お湯が **480 ml** に変わります。読み終えたら右上のチェックを押すと、資料を既読にして一覧に戻ります。
-3. **更新する**　ホームで資料の「…」→「HTMLを差し替え…」を選ぶと、同じ URL のまま更新できます。前の版も残したい場合は、先に「HTMLをダウンロード」で保存します。
+1. **登録する**　検索欄の右の「＋」から `docs/examples/coffee.html` を選び、プロジェクト名に「おうちコーヒー」と入力して「登録する」を押します。
+2. **開いて使う**　Mac では一覧の右に、iPhone では一覧に重なって資料が開きます。「2 杯」を選ぶと、豆が **30 g**、お湯が **480 ml** に変わります。読み終えたら「既読にする」を押します。ほかに未読があるときは「既読にして次へ」に変わり、押すと次の未読が開きます。
+3. **更新する**　資料のバー（Mac は上、iPhone は下）の「…」→「HTMLを差し替え…」を選ぶと、同じ URL のまま更新できます。前の版も残したい場合は、先に「HTMLをダウンロード」で保存します。
 
 管理画面で登録・差し替えできる HTML は UTF-8 です。原本をダウンロードすると、先頭の BOM の有無や改行コードも含めて選択したファイルと一致します。UTF-8 として読み取れないファイルは送信前にお知らせします。
 
 <p align="center">
   <img src="docs/images/upload.png" width="296" alt="登録画面で coffee.html を選び、プロジェクト名と任意の概要・タグを入力したところ">
   <img src="docs/images/recipe.png" width="230" alt="閲覧画面で 2 杯を選ぶと、豆 30 g、お湯 480 ml と表示される">
-  <img src="docs/images/menu.png" width="230" alt="ダークモードのホームで、資料の差し替えやダウンロードを選べるメニューを開いたところ">
+  <img src="docs/images/menu.png" width="230" alt="iPhone のダーク表示で、資料の差し替えやダウンロードを選べるメニューを開いたところ">
 </p>
 
 ### PDF を保存して読む
 
-ホーム右上の「＋」で PDF を選び、プロジェクトとタイトルを確認して「登録する」を押します。Mac ではホームにファイルをドロップできます。PDF は 50 MiB までです。タイトルにはファイル名が入ります。概要やタグも追加すると後で検索できます。
+「＋」で PDF を選び、プロジェクトとタイトルを確認して「登録する」を押します。Mac では一覧にファイルをドロップできます（資料の上に直接落とすと登録できません）。PDF は 50 MiB までです。タイトルにはファイル名が入ります。概要やタグも追加すると後で検索できます。
 
-一覧の「PDF」付きの行を押すとブラウザーの PDF ビューアで開きます。ブラウザーの「戻る」、または iPhone のホーム画面から起動した場合は左上の「×」で一覧に戻ります。閲覧用ホストでログインを求められる場合があります。
+一覧の「PDF」付きの行を押し、「PDF を開く」を選ぶとブラウザーの PDF ビューアで開きます。Mac では新しいタブに開きます。iPhone ではブラウザーの「戻る」でこの表示に、もう一度「戻る」で一覧に戻ります。ホーム画面から起動した場合は、左上の「×」で閉じます。閲覧用ホストでログインを求められる場合があります。
 
-開くだけでは既読になりません。既読と未読は一覧で切り替えます。「…」から原本をダウンロードしたり、別の PDF に差し替えたりできます。差し替えると URL とお気に入りを保ったまま未読に戻ります。
+開くだけでは既読になりません。読み終えたら、一覧の横に戻って「既読にして次へ」を押します。「…」から原本をダウンロードしたり、別の PDF に差し替えたりできます。差し替えると URL とお気に入りを保ったまま未読に戻ります。
 
 PDF はタイトル・概要・タグ・プロジェクト名で検索できます。本文検索、AI への質問、MCP 操作は HTML のみです。
 
 ### HTML のタイトルを忘れても、本文から探せる
 
-ホームの検索欄に「**蒸らす**」と入力してみてください。本文の該当箇所が前後の文と一緒に表示されます。パソコンでは <kbd>/</kbd> で検索欄に移れます。「未読」から検索しても既読の資料が見つかります。検索語を消すと元の一覧に戻ります。
+検索欄に「**蒸らす**」と入力してみてください。本文の該当箇所が前後の文と一緒に表示されます。パソコンでは <kbd>/</kbd> で検索欄に移れます。「未読」から検索しても既読の資料が見つかります。検索語を消すと元の一覧に戻ります。
 
-![「蒸らす」で検索し、分量早見表の本文「30 秒蒸らす」が一覧に表示された結果](docs/images/find.png)
+![「蒸らす」で検索し、分量早見表の本文「30 秒蒸らす」が一覧に、資料がその右に表示された結果](docs/images/find.png)
 
-- **まとめて読みたいとき**は「プロジェクト別」に切り替えます。「更新順」では、資料の下のプロジェクト名を押すと、そのプロジェクトだけを日付別に読めます。
-- **概要とタグを見るとき**は、行の右端の矢印を押します。星を付けた資料は、別の端末でも「お気に入り」から開けます。
-- **あとで読みたいとき**は左上のホームボタンで一覧に戻ると未読のままです。ホームでは左の丸で既読と未読を切り替えます。行を右へ払って現れるボタンでも同じ操作ができます。間違えたら通知の「元に戻す」を押します。
-- **間違えて削除したとき**は「ゴミ箱」から元に戻せます。ゴミ箱に移してから 30 日が経過した資料は、日次処理で完全に削除されます。
+- **まとめて読みたいとき**は、「お気に入り」の隣のメニューからプロジェクトやタグを選びます。そのまま「既読にして次へ」を押していくと、そのプロジェクトの未読を読み切れます。一覧を「プロジェクト別」に並べることもできます。
+- **あとで読みたいとき**は、別の資料へ移れば未読（行の左の点）のままです。星を付けた資料は、別の端末でも「お気に入り」から開けます。
+- **資料を整理するとき**は、Mac では行を右クリック、iPhone では長押しします。iPhone では、行を右へ払って現れるボタンでも既読と未読を切り替えられます。
+- **間違えたとき**は、通知の「元に戻す」か <kbd>⌘</kbd><kbd>Z</kbd> で順に戻せます。
+- **間違えて削除したとき**は、左上のアイコンから「ゴミ箱」を開くと元に戻せます。ゴミ箱に移してから 30 日が経過した資料は、日次処理で完全に削除されます。
+
+Mac ではキーボードだけでも読み進められます。
+
+| キー | 動作 |
+| --- | --- |
+| <kbd>J</kbd> / <kbd>K</kbd>（<kbd>↓</kbd> / <kbd>↑</kbd>） | 次の資料 / 前の資料 |
+| <kbd>M</kbd> | 既読にして次の未読へ |
+| <kbd>S</kbd> | お気に入り |
+| <kbd>F</kbd> | 全画面と一覧の切り替え |
+| <kbd>Enter</kbd> | 資料の中へ移る（矢印やスペースで資料をスクロール。<kbd>Shift</kbd><kbd>Tab</kbd> で戻る） |
+| <kbd>/</kbd> | 検索 |
+| <kbd>Esc</kbd> | 一段戻る |
+
+資料の中を押した後は、一覧か資料のバーの上でポインターを動かすと、これらのキーがまた使えます。
 
 ## AI から登録する
 
@@ -136,7 +151,7 @@ JS
 ![ブラウザーは Admin と Viewer に、AI は MCP Server Portal を経て MCP Worker に接続。3 つの Worker は D1 と非公開の R2 を共有する](docs/images/architecture.svg)
 
 - **登録・検索**　Admin は HTML と PDF、MCP は HTML を受け取ります。原本は非公開の R2 に、形式・タイトル・検索用データは D1 に保存します。
-- **閲覧**　Viewer は資料 ID をもとに D1 から保存先を調べ、R2 の HTML を sandbox 付きの iframe に隔離して表示します。ホーム画面アプリでは Admin が同じ HTML 閲覧処理を使います。PDF は Viewer が認証後に原本を直接配信します。
+- **閲覧**　Viewer は資料 ID をもとに D1 から保存先を調べ、R2 の HTML を sandbox 付きの iframe に隔離して表示します。ホームで一覧の横に資料を出すときと、ホーム画面アプリでは、Admin が同じ HTML 閲覧処理を使います。PDF は Viewer が認証後に原本を直接配信します。
 - **更新**　新しい原本を R2 に保存し、D1 の参照先を切り替えます。資料 ID が変わらないので、以前の URL から最新版を開けます。
 
 <details>
@@ -150,7 +165,7 @@ Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクラ
 
 | コンポーネント | パス / リソース | 役割 |
 | --- | --- | --- |
-| **管理用 Worker** | `src/workers/admin/` (`my-library-admin`) | 管理画面、プロジェクト別一覧、全文・タグ検索、未読/お気に入り同期、プロジェクト移動、HTML と PDF の登録・差し替え・ダウンロード、HTML の「AIに質問する…」、ゴミ箱（移動・復元・タイトル確認つき完全削除）、日次 Cron Trigger による 30 日経過分の自動完全削除。iPhone のホーム画面から起動したときは、HTML を Viewer と同じ処理（`handleDocumentRequest`）で Admin オリジンの `/d/<id>` に表示（iOS は別オリジンを Safari View Controller で開くため） |
+| **管理用 Worker** | `src/workers/admin/` (`my-library-admin`) | 管理画面、プロジェクト別一覧、全文・タグ検索、未読/お気に入り同期、プロジェクト移動、HTML と PDF の登録・差し替え・ダウンロード、HTML の「AIに質問する…」、一覧の横での HTML の隔離表示（`/d/<id>?embed=1`。同じオリジンからの埋め込みだけを許可）、ゴミ箱（移動・復元・タイトル確認つき完全削除）、日次 Cron Trigger による 30 日経過分の自動完全削除。iPhone のホーム画面から起動したときは、HTML を Viewer と同じ処理（`handleDocumentRequest`）で Admin オリジンの `/d/<id>` に表示（iOS は別オリジンを Safari View Controller で開くため） |
 | **閲覧用 Worker** | `src/workers/viewer/` (`my-library-view`) | `/d/<id>` で PDF を直接配信し、HTML を隔離表示。HTML のスクリプトは自動で実行し、通信・WebRTC・動的実行・難読化・入れ子フレームを使う資料だけスクリプト無効で開いて右上の稲妻アイコン（質問アイコンの左隣）で有効化（その表示中のみ、押すとアイコンは消える）。既読ボタン左隣の質問アイコンで ChatGPT・Gemini・Claude から質問先を選択（ゴミ箱内の資料では非表示）。「既読にして戻る」（`POST /d/<id>/read`、同一オリジンのみ受付）で表示した版を既読にして一覧に戻る。開くだけでは未読のまま。ゴミ箱内の資料は既読ボタンの代わりに「ゴミ箱」表示を出して読み取り専用でプレビュー |
 | **MCP Worker** | `src/workers/mcp/` (`my-library-mcp`) | ステートレスなリモート MCP サーバー（`agents/mcp/server` の `createMcpHandler` + `@modelcontextprotocol/server` v2 + `zod` v4 + Streamable HTTP）。5 ツール＋設計ガイド 1 リソースを提供し、Rate Limiting と Access JWT 検証を強制 |
 | **D1** | `migrations/0001_initial.sql` 〜 `0012_document_pages.sql` | プロジェクト、資料メタデータ（`format` / `summary` / `tags_json` / `source`）、タグ索引（`document_tags`）、NFKC 正規化済み検索索引、状態同期、一覧の変更番号、ゴミ箱（`deleted_at`）、冪等性キー、R2 後片付けキュー |
@@ -390,7 +405,8 @@ Node.js 22.18 以降の 22 系、または 24.11 以上で、初回は `npm ci` 
 ### 管理画面の一覧と原本配信
 
 - `GET /api/owner/documents?view=console&filter=all` は更新日時、作成日時、資料 ID の降順に最大 50 件を返します。`limit` は 1〜50 件で、同じ条件に `cursor=<nextCursor>` を追加すると続きが届きます。`nextCursor` が `null` なら最後です。
-- `filter` は `all`・`unread`・`favorite`・`trash` から選びます。検索語 `q`、プロジェクト `projectId`、タグ `tag` はゴミ箱以外で使えます。検索時の管理画面は未読・お気に入りの選択を一時解除し、プロジェクト・タグの範囲を保ちます。ゴミ箱は削除日時の降順で、資料は `trash` に入ります。従来の `filter` 省略時は通常一覧の初回にゴミ箱の先頭分も返します。
+- `filter` は `all`・`unread`・`favorite`・`trash` から選びます。検索語 `q`、プロジェクト `projectId`、タグ `tag` はゴミ箱以外で使えます。検索を始めると管理画面は未読・お気に入りの選択を一時解除し、プロジェクト・タグの範囲を保ちます。ゴミ箱は削除日時の降順で、資料は `trash` に入ります。従来の `filter` 省略時は通常一覧の初回にゴミ箱の先頭分も返します。
+- `GET /api/owner/scopes` は、絞り込みのメニューに出すプロジェクトと、2 件以上の資料に付いたタグ（多い順に 12 個）を、資料の件数とともに返します。
 - 初回に全体の件数や日別の件数を取得します。`group=projects` ではプロジェクト名順に各 5 件までを表示し、カードを開くとそのプロジェクトの続きだけを取得します。閲覧後は開いていたページ数と行の位置を復元します。
 - 画面に戻ったときは `If-None-Match` で一覧を再確認します。一覧の条件と D1 の変更番号が同じなら、資料行を読み直さずに `304` を返します。途中で一覧が変わると古いカーソルには `409` を返し、管理画面は表示していた範囲を先頭から取り直します。
 - PDF の閲覧・ダウンロードでは、認証後に単一の `Range: bytes=…` を受け付けます。指定範囲だけを R2 から読み出し、`206` と `Content-Range`、`Content-Length` を返します。範囲外は `416` です。複数範囲の指定や `If-Range` と現在の ETag が一致しない場合は全体を返します。`HEAD` では本文を読み出しません。
@@ -406,7 +422,7 @@ Node.js 22.18 以降の 22 系、または 24.11 以上で、初回は `npm ci` 
 | 一覧のページ分けと再確認 | [管理 API のページ取得](src/workers/admin/listing.ts)、[D1 の変更番号](src/shared/listing-revision.ts)、[画面のページ取得](web/console/pages.js)、[カード表示](web/console/cards.js) | [同時刻の資料と絞り込み](test/unit/document-pages.test.ts)、[スクロールと復帰](test/e2e/pagination.spec.ts) |
 | 既読・移動・ゴミ箱・R2 の回収 | [書き込み処理](src/shared/db.ts)、[管理 API と日次処理](src/workers/admin/index.ts) | [管理 API](test/unit/admin-api.test.ts)、[ゴミ箱](test/unit/db-trash.test.ts)、[削除と復元の競合](test/unit/trash-purge.test.ts)、[別タブからの復元](test/e2e/app.spec.ts)、[保存失敗時の回収](test/unit/db-consistency.test.ts) |
 | バックアップと復旧 | [取得と照合](scripts/backup.mjs)、[検証と復元](scripts/restore.mjs)、[D1 取り込み用 SQL の生成](scripts/restore-sql.mjs) | [形式別の復元と異常時の中止](test/unit/backup.test.ts)、[長文を含むローカル D1 への復旧](test/e2e/restore.spec.ts) |
-| 管理画面・アップロード | [画面](web/index.html)、[画面の初期化](web/console.js)、[機能別の処理](web/console/)、[アセット生成](scripts/build-assets.mjs) | [一覧操作](test/e2e/console.spec.ts)、[読書リストと閲覧後の復帰](test/e2e/reading-list.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
+| 管理画面・アップロード | [画面](web/index.html)、[画面の初期化](web/console.js)、[機能別の処理](web/console/)、[配色](themes/site/)、[アセット生成](scripts/build-assets.mjs) | [一覧操作](test/e2e/console.spec.ts)、[一覧の横での閲覧・続けて読む操作・キーボード](test/e2e/reader.spec.ts)、[変更の保存と取り消し](test/e2e/reader-changes.spec.ts)、[一覧の位置](test/e2e/reader-places.spec.ts)、[資料の中の動き](test/e2e/reader-document.spec.ts)、[状態の保存と閲覧後の復帰](test/e2e/reading-list.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
 | PDF の登録・配信 | [バイナリ受信と形式検証](src/shared/pdf.ts)、[管理 API](src/workers/admin/index.ts)、[原本配信](src/workers/viewer/index.ts) | [失敗時の保護と検索](test/unit/pdf.test.ts)、[部分取得](test/unit/viewer.test.ts)、[登録・管理・50 MiB の転送](test/e2e/pdf.spec.ts) |
 | 閲覧・資料の隔離 | [Viewer](src/workers/viewer/index.ts)、[本文の加工](src/shared/html.ts)、[CSP](src/shared/security.ts) | [閲覧](test/e2e/viewer.spec.ts)、[隔離](test/e2e/isolation.spec.ts) |
 | 手元の HTML の登録 | [共通スキル](.agents/skills/my-library/SKILL.md)、[原本と認証](.agents/skills/my-library/scripts/publish.mjs)、[Portal 通信](.agents/skills/my-library/scripts/portal.mjs) | [原本の転送、再送、応答の検証](test/unit/my-library-skill.test.ts) |

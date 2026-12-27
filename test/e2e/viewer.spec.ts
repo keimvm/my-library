@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test';
 import { test } from './fixtures.js';
-import { ADMIN_ORIGIN, VIEWER_ORIGIN, documentRow, writeDocument } from './helpers.js';
+import { ADMIN_ORIGIN, VIEWER_ORIGIN, documentRow, readerFrame, unreadMark, writeDocument } from './helpers.js';
 
 test.describe('Viewer navigation, reading and home screen', () => {
   test('article table-of-contents links jump to target sections in interactive documents', async ({ ownerPage: page }) => {
@@ -115,7 +115,8 @@ test.describe('Viewer navigation, reading and home screen', () => {
 
     await readButton.click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);
-    await expect(documentRow(page, documentId).locator('.dot.read').first()).toBeVisible();
+    await expect(documentRow(page, documentId)).toBeVisible();
+    await expect(unreadMark(documentRow(page, documentId))).toHaveCount(0);
 
     await page.goto(doc.url);
     const done = page.getByRole('link', { name: '既読・戻る' });
@@ -184,13 +185,14 @@ test.describe('Viewer navigation, reading and home screen', () => {
     const row = page.locator('.row-wrap').filter({ hasText: title });
     await expect(row.locator('a.row')).toHaveAttribute('href', `/d/${documentId}`);
 
-    const [response] = await Promise.all([
-      page.waitForResponse((res) => res.url().split('?')[0] === shellUrl),
-      row.locator('a.row').click(),
-    ]);
-    // theme-toggle.js removes the carried ?theme= from the address once the shell has loaded.
+    await row.locator('a.row').click();
+    await expect(readerFrame(page).locator('#out')).toHaveText('isolated');
+    await expect(page).toHaveURL(`${ADMIN_ORIGIN}/`);
+
+    // On its own page the document stays on this origin too. theme-toggle.js removes the carried ?theme= from the address.
+    const response = await page.goto(`${shellUrl}?theme=light`);
     await page.waitForURL(shellUrl);
-    const csp = response.headers()['content-security-policy'];
+    const csp = response!.headers()['content-security-policy'];
     expect(csp).toContain("connect-src 'none'");
     expect(csp).toContain("frame-ancestors 'none'");
     const sandbox = page.locator('#document-sandbox');
@@ -207,7 +209,8 @@ test.describe('Viewer navigation, reading and home screen', () => {
 
     await page.getByRole('button', { name: '既読にして戻る' }).click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);
-    await expect(documentRow(page, documentId).locator('.dot.read').first()).toBeVisible();
+    await expect(documentRow(page, documentId)).toBeVisible();
+    await expect(unreadMark(documentRow(page, documentId))).toHaveCount(0);
   });
 
   test('viewer renders documents whose title contains legacy sentinel text and admin console enforces strict script-src', async ({ ownerPage: page }) => {

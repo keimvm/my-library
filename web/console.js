@@ -4,151 +4,109 @@
  * Licensed under the Apache License, Version 2.0.
  *
  * Modifications for My Library (2026):
+ * - Rebuilt the console as a list beside the open document. Documents load from the console origin
+ *   into frames that start when the reader opens them and stay alive while moving between them.
+ * - Read one unread document after the other from the bar or the keyboard, with undo for each step.
+ * - Leaving the plain list for a search, project, tag or the trash remembers the place to return to.
  * - Preserve the requested pages, visible rows and keyboard focus through concurrent updates.
- * - Load filtered pages from D1 and restore the reading position across page boundaries.
- * - Split page loading, cards, dates, search, menus, uploads, moves, trash and swipes by responsibility.
- * - Keep UTF-8 BOMs on upload and prevent delayed moves from changing a reopened dialog.
- * - Bind restore and undo to the exact version and trash generation shown to the owner.
- * - Return to the same reading list and row after viewing a document in this tab.
- * - Upload and replace PDFs as binary files, label PDF rows, and restrict AI questions to HTML.
- * - Use the same upload limits and trash retention period as the Workers.
- * - Render the home timeline in batches by document update date, with links to projects
- *   and a separate project view ordered by name.
- * - Added expandable reading list rows, highlighted search results and a keyboard-accessible
- *   action sheet. Support swipe-to-reveal, read undo, and optimistic favorite changes.
+ * - Load filtered pages from D1 and restore the view after a reload or a visit to a document's own page.
+ * - Split page loading, rows, dates, search, menus, uploads, moves, trash and swipes by responsibility.
+ * - Mark only the version on screen as read, and send each document's state changes in order.
  * - Extracted console application script from web/index.html into an external asset so ADMIN_CSP
  *   can drop \x27unsafe-inline\x27 from script-src.
- * - Inlined the JST date helpers of HTML共有くん's web/page-list.js (dateGroup / fmtDateTime /
- *   shortTime) and dropped the rest of that file, whose list rendering and styles this console
- *   does not use.
- * - Removed the toolbar refresh handler.
- * - Wired the row menu's HTML download to the selected document on the console origin.
- * - Reused one Intl.DateTimeFormat per format in the JST date helpers instead of creating them per call.
- * - Removed document pinning (pin button, pinned filter, and pinned section).
- * - Limited each row to three tags without a control to reveal the rest.
- * - Marked only the displayed version read, kept project focus during a search, ignored stale file
- *   reads in the upload modal, and kept permanent deletion consistent when its modal closes early.
- * - Updated row state and project previews in place to avoid rebuilding unrelated cards.
- * - Revalidated the open list on return and skipped trash data during search.
- * - Rejected non-UTF-8 uploads, made upload retries idempotent, sent each document's state changes
- *   in order, and replaced the list with a retry prompt when loading it fails.
- * - Locked the upload form during submission and bound permanent deletion to the confirmed trash entry.
+ * - Revalidate the open list on return, and replace the list with a retry prompt when loading it fails.
+ * - Upload and replace PDFs as binary files, and reject non-UTF-8 HTML.
  */
 (() => {
   const $ = (id) => document.getElementById(id);
 
-  const { jstDate, dayNumber, dateGroup, dayLabel, fmtDateTime, shortTime } = createJstDates();
+  const { jstDate, dayNumber, dateGroup, fmtDateTime, shortTime } = createJstDates();
 
-  const tilesEl = $('tiles');
+  const app = $('app');
+  const listEl = $('list');
+  const scroller = $('scroll');
   const chipsEl = $('chips');
-  const viewSwitch = $('view-switch');
-  const filterNoteEl = $('filter-note');
-  const searchToggle = $('search-toggle');
+  const tilesEl = $('tiles');
+  const pane = $('pane');
+  const bar = $('reader-bar');
+  const stage = $('stage');
   const searchInput = $('q');
   const toastEl = $('toast');
 
   const { trashRetentionDays } = document.documentElement.dataset;
   const OWNER_HEADER = { 'x-my-library-client': 'console' };
+  const small = matchMedia('(max-width: 759px)');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-  const projectIcons = [
-    ['#8063ce', 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'],
-    ['#1878bf', 'm8 8-5 4 5 4m8-8 5 4-5 4M14 4l-4 16'],
-    ['#128269', 'm3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15'],
-    ['#c15c37', 'm4 16 12-12 4 4-12 12-5 1zM13 7l4 4'],
-    ['#97631d', 'M2 5q5-2 10 1 5-3 10-1v14q-5-2-10 1-5 3-10-1zM12 6v14'],
-  ];
+  // The server rewrites this query to the display mode chosen here (src/shared/theme.ts).
+  const isDark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const isStandaloneApp = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 
   const FILTER_STORAGE_KEY = 'my-library:active-filter';
-  const FILTER_LABELS = {
-    all: 'すべて',
-    unread: '未読',
-    favorite: 'お気に入り',
-    trash: 'ゴミ箱',
-  };
-  const STAR_ICON = '<path d="m12 2.8 2.85 5.77 6.37.93-4.61 4.49 1.09 6.34-5.7-3-5.7 3 1.09-6.34L2.78 9.5l6.37-.93z"/>';
-  const FILTER_ICONS = {
-    all: '<path d="M4 4v16m5-16v16m4-15 4-1 4 15-4 1z"/>',
-    unread: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/>',
-    favorite: STAR_ICON,
-    trash: '<path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7"/>',
-  };
+  const LAST_OPEN_KEY = 'my-library:last-open';
+  const VIEW_KEY = 'my-library:view';
+  const STARTING_KEY = 'my-library:starting';
+  const FILTER_LABELS = { all: 'すべて', unread: '未読', favorite: 'お気に入り' };
 
   const EMPTY_MESSAGES = {
-    all: '資料はまだ登録されていません。右上の「＋」からHTMLまたはPDFを追加できます。',
+    all: '資料はまだ登録されていません。上の「＋」からHTMLまたはPDFを追加できます。',
     unread: '未読の資料はありません',
     favorite: 'お気に入りの資料はありません',
     trash: `ゴミ箱は空です。削除した資料はここに${trashRetentionDays}日間保管され、その後自動で完全に削除されます。`,
   };
 
-  function loadSavedFilter() {
+  /** Browsers can disable storage. The console then works without remembering anything. */
+  function readStorage(storage, key) {
     try {
-      const saved = window.localStorage.getItem(FILTER_STORAGE_KEY);
-      return saved && Object.hasOwn(FILTER_LABELS, saved) ? saved : 'all';
+      return window[storage].getItem(key);
     } catch {
-      return 'all';
+      return null;
     }
   }
 
-  function setActiveFilter(filter) {
-    activeFilter = Object.hasOwn(FILTER_LABELS, filter) ? filter : 'all';
+  function writeStorage(storage, key, value) {
     try {
-      window.localStorage.setItem(FILTER_STORAGE_KEY, activeFilter);
+      window[storage].setItem(key, value);
     } catch {
-      // Ignore storage failures (e.g. private browsing restrictions).
+      // Private browsing or a full storage.
     }
   }
+
+  const savedFilter = readStorage('localStorage', FILTER_STORAGE_KEY);
+  /** What the list shows. `filter` is a tab or the trash; a project or tag and the search combine with a tab. */
+  const view = {
+    filter: Object.hasOwn(FILTER_LABELS, savedFilter ?? '') ? savedFilter : 'all',
+    byProject: false, project: null, tag: null, query: '',
+  };
+  const inTrash = () => view.filter === 'trash';
+  const isPlain = () => !view.query && !view.project && !view.tag && view.filter === 'all';
 
   const pages = createDocumentPages(apiResponse);
-  let list = { documents: [], projects: [], groups: [], pages: 0 };
-  let activeFilter = loadSavedFilter(); // 'all' | 'unread' | 'favorite' | 'trash'
-  let byProject = false;
-  let projectFocus = null;
-  let cardController = null;
-  let focusTag = null;
-  let searchQuery = '';
-  let searchTimer = null;
-  let waitingForList = false;
-  let expandedDocId = null;
-  let highlight;
+  let list = { documents: [], projects: [], groups: [], pages: 0, unread: 0 };
   let pendingList = null;
   let listError = null; // message of the last failed list load; the in-memory list is then stale
+  let waitingForList = false;
+  let searchTimer = null;
+  let cards = null;
+  let cardController = null;
+  let rowTools = null;
   let renderedDay = null;
-  let toastTimer = null;
+  let tabCounts = null; // { scope, all, unread, favorite }
+  let trashCount = null;
   const expandedProjects = new Set();
 
-  function hideToast() {
-    clearTimeout(toastTimer);
-    toastEl.hidden = true;
-  }
+  let current = null; // the open document
+  let currentIndex = 0; // the place of its row
+  let around = []; // the documents in the list when its row was last there
+  let picked = false; // the reader chose the open document, so returning to a list keeps it
+  let sought = null; // the open document's id, while its row has yet to be reached
+  let reading = false; // on a phone the document covers the list
+  let wide = false;
+  /** What to do once the requested list is on screen: { returnId, depth, run }. */
+  let arrival = null;
+  // Places to return to: before a filter, before a search and before the trash.
+  const places = { filter: null, search: null, trash: null };
 
-  function showToast(message, action = null) {
-    const text = document.createElement('span');
-    text.textContent = message;
-    toastEl.replaceChildren(text);
-    if (action) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'toast-action';
-      btn.textContent = action.label;
-      btn.addEventListener('click', () => {
-        hideToast();
-        action.onClick();
-      });
-      toastEl.append(btn);
-    }
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'icon-btn';
-    close.setAttribute('aria-label', '通知を閉じる');
-    close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
-    close.addEventListener('click', hideToast);
-    toastEl.append(close);
-    toastEl.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      if (!toastEl.matches(':hover, :focus-within')) hideToast();
-    }, action ? 8000 : 3200);
-  }
+  // ── Requests and notices ──
 
   async function apiResponse(path, options = {}) {
     const headers = { ...OWNER_HEADER, ...(options.headers ?? {}) };
@@ -174,52 +132,154 @@
     return (await apiResponse(path, options)).json();
   }
 
+  /** The document is gone or no longer what it was, so the same request would be refused again. */
+  const isRefused = (error) => error.status === 404 || error.status === 409;
+
+  const UNDO_LIMIT = 20;
+  const undos = [];
+  let steps = 0;
+  let toastTimer = null;
+  let toastAction = null;
+
+  function hideToast() {
+    clearTimeout(toastTimer);
+    toastEl.hidden = true;
+  }
+
+  /** Does what a notice offers. `isRetry`: it has been tried before, so the reader can be elsewhere by now. */
+  function perform(action, isRetry = false) {
+    forgetUndo(action);
+    hideToast();
+    action.onClick(isRetry);
+    // A notice about unsaved changes that lay under this one gets its turn, unless another follows.
+    if (toastEl.hidden && unsaved.size) showUnsaved();
+  }
+  const undo = () => undos.length && perform(undos.at(-1));
+
+  /** Noted as soon as a change is made, not once it is saved: ⌘Z takes changes back in their order. */
+  function noteUndo(action) {
+    action.step = ++steps;
+    returnUndo(action);
+    return action;
+  }
+  /** An undo that failed goes back to its place, also when another one failed before it. */
+  function returnUndo(action) {
+    const index = undos.findIndex(({ step }) => step > action.step);
+    undos.splice(index < 0 ? undos.length : index, 0, action);
+    if (undos.length > UNDO_LIMIT) undos.shift();
+  }
+  const canUndo = (action) => undos.includes(action);
+  function forgetUndo(action) {
+    if (canUndo(action)) undos.splice(undos.indexOf(action), 1);
+  }
+
+  // On a touch screen the last thing tapped counts as hovered for good.
+  const canHover = matchMedia('(hover: hover)').matches;
+  /** The notice goes away on its own, but not from under the pointer and not while nobody can see it. */
+  function hideToastLater() {
+    clearTimeout(toastTimer);
+    const duration = !toastAction ? 3500 : toastAction.one && small.matches ? 4000 : 8000;
+    toastTimer = setTimeout(function hide() {
+      if (document.visibilityState === 'hidden') return;
+      if (toastEl.matches(canHover ? ':hover, :focus-within' : ':focus-within')) toastTimer = setTimeout(hide, 1000);
+      else leaveToast();
+    }, duration);
+  }
+  /** The reader is done with this notice. One about unsaved changes that lay under it gets its turn. */
+  function leaveToast() {
+    hideToast();
+    if (toastAction?.isUnsaved) unsaved.clear();
+    else if (unsaved.size) showUnsaved();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !toastEl.hidden) hideToastLater();
+  });
+
+  function showToast(message, action = null) {
+    const text = document.createElement('span');
+    text.textContent = message;
+    text.classList.toggle('one', Boolean(action?.one));
+    toastEl.replaceChildren(text);
+    toastAction = action;
+    if (action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = action.label;
+      button.addEventListener('click', () => perform(action));
+      toastEl.append(button);
+    }
+    toastEl.hidden = false;
+    hideToastLater();
+  }
+
+  // ── Loading the list ──
+
+  const findDoc = (id) => list.documents.find((doc) => doc.id === id)
+    ?? (list.returnDocument?.id === id ? list.returnDocument : null);
+  const rows = () => [...tilesEl.querySelectorAll('.row-wrap')];
+  const rowDoc = (row) => row && findDoc(row.dataset.docId);
+  const rowFor = (id) => tilesEl.querySelector(`.row-wrap[data-doc-id="${CSS.escape(id)}"]`);
+  const currentRow = () => current && rowFor(current.id);
+
   async function loadDocuments(options = {}) {
-    const { revalidate = false, depth, focus, retry = true, continuation = false } = options;
+    const { revalidate = false, depth, retry = true, continuation = false } = options;
     clearTimeout(searchTimer);
     pendingList?.controller.abort();
     const controller = new AbortController();
     const { signal } = controller;
-    const params = pages.parameters({ activeFilter, searchQuery, projectFocus, focusTag, byProject });
+    const params = pages.parameters(view);
     const sameList = params === list.params;
     const request = {
-      controller, continuation,
-      depth: depth ?? returnPoint?.depth ?? (sameList ? pages.depth(list) : null),
+      controller, continuation, depth: depth ?? arrival?.depth ?? (sameList ? pages.depth(list) : null),
     };
+    const answered = new Promise((resolve) => { request.finish = resolve; });
+    request.answered = answered;
     pendingList = request;
-    const keepView = sameList && !waitingForList && !listError && (continuation || revalidate);
+    const usable = sameList && !waitingForList && !listError;
+    const keepView = usable && (continuation || revalidate);
     if (!sameList && !waitingForList) {
       waitingForList = true;
       render();
     }
     try {
-      const etag = revalidate && sameList && !waitingForList && !listError ? list.etag : null;
+      const etag = revalidate && usable ? list.etag : null;
       const data = await pages.open(params, {
-        signal, etag, depth: request.depth,
-        // Revalidate the same first-page URL, including a read-and-return undo target.
-        returnId: returnPoint?.markedRead ? returnPoint.id : etag ? list.returnId : null,
+        // Scrolling can bring in further pages meanwhile.
+        signal, etag, depth: () => pages.deeper(request.depth, params === list.params ? pages.depth(list) : null),
+        // Revalidate the same first-page URL, including the document asked for last time.
+        returnId: arrival?.returnId ?? (etag ? list.returnId : current?.id),
       });
       if (signal.aborted) return false;
       if (!data) {
         // A new JST day changes the headings; trash countdowns can change within a day.
-        if (dayNumber(renderedDay) !== dayNumber(jstDate(new Date())) || list.inTrash) {
-          renderAtCurrentRow(tilesEl, rowFor, render);
-        }
+        if (dayNumber(renderedDay) !== dayNumber(jstDate(new Date())) || list.inTrash) renderMoving();
+        arrive();
         return true;
       }
-      if (projectFocus && !data.projects.some((p) => p.id === projectFocus.id)) {
-        projectFocus = null;
+      if (view.project && !data.projects.some((project) => project.id === view.project.id)) {
+        view.project = null;
         return loadDocuments();
       }
+      // Another device can have changed the open document, which need not be in this list.
+      const missing = current && (!current.deletedAt || data.inTrash)
+        && ![...data.documents, data.returnDocument].some((doc) => doc?.id === current.id) ? current : null;
+      const open = missing && await refetch(missing.id, data.inTrash ? 'trash' : 'all', signal);
+      if (signal.aborted) return false;
+      const removal = missing && !open && current === missing && !leaving.has(missing.id) ? beforeRemoval(missing) : null;
       waitingForList = false;
       listError = null;
       list = data;
-      if (focus) renderPreservingRowPosition(focus.id, focus.action, focus.restoreFocus);
-      else if (keepView) renderAtCurrentRow(tilesEl, rowFor, render);
+      if (open && open.id === current?.id) current = open;
+      trashCount = list.counts?.trash ?? trashCount;
+      if (current) current = findDoc(current.id) ?? current;
+      renderNewer();
+      if (usable) renderMoving();
       else render();
-      if (returnPoint) {
-        restoreReaderPosition(returnPoint);
-        returnPoint = null;
+      arrive();
+      if (removal) {
+        const what = missing.deletedAt ? '完全に削除されました' : '別の端末でゴミ箱に移動されたか、削除されました';
+        if (!small.matches || reading) showToast(`「${missing.title}」は${what}`);
+        await removal.done();
       }
       return true;
     } catch (error) {
@@ -232,6 +292,18 @@
         showToast(message, continuation ? null : { label: '再読み込み', onClick: () => loadDocuments(options) });
         return false;
       }
+      // The message takes the place of the list. A second try goes back to where the reader was.
+      if (usable) {
+        const { top, anchor } = place();
+        const then = arrival?.run;
+        arrival = {
+          ...arrival, place: { ...arrival?.place, top, anchor },
+          run() {
+            returnToTop({ top, anchor });
+            then?.();
+          },
+        };
+      }
       waitingForList = false;
       list.etag = null;
       console.error(error);
@@ -240,757 +312,2062 @@
       render();
       return false;
     } finally {
-      if (pendingList === request) pendingList = null;
-    }
-  }
-
-  function rowFor(id) {
-    return tilesEl.querySelector(`.row-wrap[data-doc-id="${CSS.escape(id)}"]`);
-  }
-
-  function focusRow(row, action) {
-    const target = row?.querySelector(`[data-action="${action}"]`) ?? row?.querySelector('.row') ?? $('list-title');
-    target.focus({ preventScroll: true });
-    const rect = target.getBoundingClientRect();
-    if (rect.top < 0 || rect.bottom > innerHeight - 78) target.scrollIntoView({ block: 'center' });
-  }
-
-  function renderPreservingRowPosition(id, action, restoreFocus) {
-    const before = [...tilesEl.querySelectorAll('.row-wrap')];
-    const index = before.findIndex((row) => row.dataset.docId === id);
-    const y = window.scrollY;
-    const positions = new Map();
-    if (!reducedMotion.matches) {
-      for (const row of before) positions.set(row.dataset.docId, row.getBoundingClientRect().top);
-    }
-    render();
-    window.scrollTo(0, y);
-    const after = [...tilesEl.querySelectorAll('.row-wrap')];
-    if (restoreFocus) focusRow(rowFor(id) ?? after[Math.min(index, after.length - 1)], action);
-    for (const row of after) {
-      if (!positions.has(row.dataset.docId)) continue;
-      const delta = positions.get(row.dataset.docId) - row.getBoundingClientRect().top;
-      if (delta && Math.abs(delta) < 240) {
-        row.animate([{ transform: `translateY(${delta}px)` }, { transform: 'none' }],
-          { duration: 240, easing: 'cubic-bezier(.2,.78,.32,1)' });
+      if (pendingList === request) {
+        pendingList = null;
+        // Without a document there is nothing to show in full view.
+        if (wide && !current) setWide(false);
       }
+      request.finish();
     }
   }
 
-  function pulse(element) {
-    if (reducedMotion.matches) return;
-    element?.animate([.76, 1.26, .96, 1].map((scale) => ({ transform: `scale(${scale})` })),
-      { duration: 340, easing: 'ease-out' });
+  /** Loads the list again and waits for it, or for what the reader asked for in the meantime. */
+  async function loadLatest() {
+    await loadDocuments();
+    while (pendingList) await pendingList.answered;
   }
 
-  const stateQueues = new Map();
+  /** One document as it is now, or nothing when it is no longer in the library. The trash finds both kinds. */
+  async function refetch(id, filter, signal) {
+    const params = new URLSearchParams({ view: 'console', filter, limit: '1', returnId: id });
+    return (await api(`/api/owner/documents?${params}`, { signal })).returnDocument;
+  }
+
+  function arrive() {
+    const target = arrival;
+    arrival = null;
+    target?.run();
+  }
+
+  // ── Read and favorite: shown at once, sent in order, taken back when the server refuses ──
+
+  const stateQueues = new Map(); // for each document the last change of each kind, in their order
   const favoriteIntents = new Map();
   const readIntents = new Map();
-  const favoriteValue = (doc) => favoriteIntents.get(doc.id)?.isFavorite ?? doc.isFavorite;
+  const isFavorite = (doc) => favoriteIntents.get(doc.id)?.isFavorite ?? doc.isFavorite;
+  const isUnread = (doc) => readIntents.has(doc.id) ? !readIntents.get(doc.id).isRead : doc.isUnread;
 
-  function refreshRow(doc) {
-    const row = rowFor(doc.id);
-    if (!row?.querySelector('.star')) return;
-    row.querySelector('.row').classList.toggle('is-unread', doc.isUnread);
-    updateReadButtons(row, doc);
-    updateFavoriteButton(row.querySelector('.star'), doc);
+  function matchesFilter(doc) {
+    if (view.filter === 'unread') return doc.isUnread;
+    if (view.filter === 'favorite') return doc.isFavorite || favoriteIntents.has(doc.id);
+    return view.filter === 'all';
   }
 
-  function replaceDocInState(updated, action, restoreFocus) {
+  function refreshDoc(id) {
+    const row = rowFor(id);
+    if (row) rowTools.updateRow(row, findDoc(id));
+    renderChips();
+    renderBar();
+  }
+
+  /** Never writes into a document: what was started for one version, like a replacement, must not turn to the next. */
+  function swapDoc(target, updated) {
+    for (const { documents } of [target, ...target.groups]) {
+      const index = documents.findIndex((doc) => doc.id === updated.id);
+      if (index >= 0) documents[index] = { ...documents[index], ...updated };
+    }
+  }
+
+  function replaceDocInState(updated) {
     list.etag = null;
+    for (const place of Object.values(places)) {
+      for (const name of ['doc', 'kept']) {
+        if (place?.[name]?.id === updated.id) place[name] = { ...place[name], ...updated };
+      }
+      if (!place?.list) continue;
+      place.list.etag = null;
+      swapDoc(place.list, updated);
+    }
+    if (current?.id === updated.id) current = { ...current, ...updated };
+    trail = trail.map((doc) => doc.id === updated.id ? { ...doc, ...updated } : doc);
     if (listError || waitingForList) return loadDocuments();
+    const doc = list.documents.find((item) => item.id === updated.id);
+    const isSame = doc?.version === updated.version && doc?.projectId === updated.projectId;
+    // The list on screen follows at once. Until a new one arrives it still decides what is next.
+    if (doc) updateDocInList(doc, updated);
     if (pendingList) {
       // A state change invalidates the in-flight snapshot, but the reader still needs the same pages.
       const { depth, continuation } = pendingList;
       return loadDocuments({ revalidate: true, depth, continuation });
     }
-    const doc = list.documents.find((item) => item.id === updated.id);
     // A move, edit, or change in filter membership affects the page boundaries and totals.
-    if (!doc || doc.version !== updated.version || doc.projectId !== updated.projectId || !matchesActiveFilter(updated)) {
-      return loadDocuments({ focus: { id: updated.id, action, restoreFocus } });
-    }
-    if (list.counts) {
-      list.counts.unread += Number(updated.isUnread) - Number(doc.isUnread);
-      list.counts.favorite += Number(updated.isFavorite) - Number(doc.isFavorite);
-    }
-    Object.assign(doc, updated);
-    renderChips();
-    refreshRow(doc);
+    if (!isSame || !matchesFilter(updated)) return loadDocuments();
   }
 
-  function patchDocState(doc, patch, undo = false) {
-    const isStar = 'isFavorite' in patch;
-    const intents = isStar ? favoriteIntents : readIntents;
-    if (!isStar && intents.has(doc.id)) return;
-    hideToast();
-    const body = patch.isRead === true ? { ...patch, readUpdatedAt: doc.updatedAt } : patch;
-    intents.set(doc.id, body);
-    const row = rowFor(doc.id);
-    if (row) {
-      refreshRow(doc);
-      if (isStar) {
-        pulse(row.querySelector('.star svg'));
-        renderChips();
+  function updateDocInList(doc, updated) {
+    const unread = Number(updated.isUnread) - Number(doc.isUnread);
+    const favorite = Number(updated.isFavorite) - Number(doc.isFavorite);
+    for (const counts of [list.counts, list.scopeCounts]) {
+      if (!counts) continue;
+      counts.unread += unread;
+      counts.favorite += favorite;
+    }
+    const group = list.groups.find((item) => item.projectId === doc.projectId);
+    for (const target of [list, group]) if (target) target.unread += unread;
+    swapDoc(list, updated);
+    if (current?.id === doc.id) current = findDoc(doc.id);
+    refreshDoc(doc.id);
+  }
+
+  // Changes that are not saved yet. A request that outlives the page (`keepalive`) cannot be called off any
+  // more and could arrive after a later one. So only the last state of each document goes out that way, and
+  // the next one waits for its answer. Only the end of the page leaves no time for that.
+  const openChanges = new Set();
+  const outliving = new Set();
+  const finishSaving = (isEnding) => openChanges.forEach((finish) => finish(isEnding));
+  window.addEventListener('pagehide', () => finishSaving(true));
+
+  // What could not be saved, until it is tried again or the reader is done with its notice. Reading goes on
+  // meanwhile, so the notice of the next step can cover it.
+  const unsaved = new Map();
+  const kindsOf = (id) => [`read ${id}`, `favorite ${id}`];
+
+  /** They were settled in another way, so the notice must not offer them any more. */
+  function forgetUnsaved(...kinds) {
+    const known = unsaved.size;
+    for (const kind of kinds) unsaved.delete(kind);
+    if (unsaved.size === known || toastEl.hidden || !toastAction?.isUnsaved) return;
+    if (unsaved.size) showUnsaved();
+    else hideToast();
+  }
+
+  /** One notice names all of them and tries them all again. */
+  function showUnsaved() {
+    const failures = [...unsaved.values()];
+    const [{ doc, message }] = failures;
+    const titles = [...new Set(failures.map((failure) => failure.doc.title))];
+    const names = titles.slice(0, 2).map((title) => `「${title}」`).join('') + (titles.length > 2 ? `ほか${titles.length - 2}件` : '');
+    const { outcome } = failures.find((failure) => failure.outcome) ?? {};
+    const text = failures.length > 1 ? `${names}の状態を保存できませんでした` : about(doc, 'の') + message;
+    showToast(outcome ? `${text}。${outcome}` : text, {
+      label: '再試行', isUnsaved: true,
+      onClick() {
+        const again = [...unsaved.values()];
+        unsaved.clear();
+        for (const { retry } of again) retry();
+      },
+    });
+  }
+
+  /** Waits for what is being saved about a document. When that fails, `outcome` tells what did not follow. */
+  async function stateSaved(doc, outcome) {
+    const results = new Map();
+    // The reader knew of what had failed before.
+    const known = [...stateQueues.get(doc.id)?.values() ?? []].filter((change) => change.isDone);
+    // Another change can be made in the meantime. What counts is the last one of each kind.
+    while (stateQueues.has(doc.id)) {
+      for (const [kind, change] of [...stateQueues.get(doc.id)]) {
+        if (!known.includes(change)) results.set(kind, await change.saved);
       }
     }
-    const next = (stateQueues.get(doc.id) ?? Promise.resolve()).then(async () => {
-      const action = isStar ? 'favorite' : 'read';
+    if (![...results.values()].includes(false)) return true;
+    const failure = kindsOf(doc.id).map((kind) => unsaved.get(kind)).find(Boolean);
+    if (failure) {
+      failure.outcome = outcome;
+      showUnsaved();
+    } else {
+      showToast(`「${doc.title}」の状態を保存できなかったため、${outcome}`);
+    }
+    return false;
+  }
+
+  /**
+   * Resolves to true when the change took effect, to false when it could not be saved, and to null when a
+   * later change took its place, the document is gone or the server knows a newer version. A notice tells
+   * about it and offers to `retry`, which takes the same steps as the first time.
+   */
+  function patchDocState(doc, body, retry) {
+    const isStar = 'isFavorite' in body;
+    const intents = isStar ? favoriteIntents : readIntents;
+    const kind = `${isStar ? 'favorite' : 'read'} ${doc.id}`;
+    forgetUnsaved(kind);
+    intents.set(doc.id, body);
+    refreshDoc(doc.id);
+    const send = (options) => api(`/api/owner/documents/${encodeURIComponent(doc.id)}/state`, {
+      method: 'PATCH', body: JSON.stringify(body), ...options,
+    });
+    const controller = new AbortController();
+    let last = null;
+    const finish = (isEnding = false) => {
+      if (last || (outliving.has(kind) && !isEnding)) return;
+      controller.abort();
+      if (intents.get(doc.id) !== body) return;
+      outliving.add(kind);
+      last = send({ keepalive: true }).finally(() => outliving.delete(kind));
+    };
+    openChanges.add(finish);
+    const queue = stateQueues.get(doc.id) ?? new Map();
+    const lastInQueue = () => [...queue.values()].at(-1)?.saved;
+    const next = Promise.resolve(lastInQueue()).then(async () => {
       let updated;
+      if (document.visibilityState === 'hidden') finish();
       try {
-        ({ document: updated } = await api(`/api/owner/documents/${encodeURIComponent(doc.id)}/state`, {
-          method: 'PATCH', body: JSON.stringify(body),
-        }));
+        ({ document: updated } = await (last ?? send({ signal: controller.signal }).catch((error) => {
+          if (last) return last;
+          throw error;
+        })));
       } catch (error) {
-        if (intents.get(doc.id) !== body) return;
+        if (intents.get(doc.id) !== body) return null;
         intents.delete(doc.id);
-        const current = list.documents.find((item) => item.id === doc.id);
-        if (current && !listError && !waitingForList) {
-          if (!matchesActiveFilter(current)) await loadDocuments();
-          else {
-            refreshRow(current);
-            renderChips();
-          }
-        }
-        const message = isStar ? '星を保存できず、元に戻しました' : '既読状態を保存できませんでした';
+        const shown = list.documents.find((item) => item.id === doc.id);
+        if (shown && !listError && !waitingForList && !matchesFilter(shown)) await loadDocuments();
+        else refreshDoc(doc.id);
         const detail = error instanceof Error ? `（${error.message}）` : '';
-        showToast(message + detail, { label: '再試行', onClick: () => patchDocState(doc, body, undo) });
-        return;
+        const message = (isStar ? 'お気に入りを保存できず、元に戻しました' : '既読状態を保存できませんでした') + detail;
+        if (isRefused(error)) {
+          showToast(about(doc, 'の') + message);
+          loadDocuments({ revalidate: true });
+          return null;
+        }
+        unsaved.set(kind, { doc, message, retry });
+        showUnsaved();
+        return false;
       }
       const latest = intents.get(doc.id) === body;
       if (latest) intents.delete(doc.id);
-      const row = rowFor(doc.id);
-      const restoreFocus = !anyModalOpen() && (row?.contains(document.activeElement) || document.activeElement === document.body);
-      const removedStar = isStar && !body.isFavorite && activeFilter === 'favorite' && !projectFocus && !focusTag && !searchQuery.trim();
-      await replaceDocInState(updated, action, restoreFocus);
-      if (!latest || intents.has(doc.id)) return;
-      if (body.isRead && updated.isUnread) {
-        showToast('資料が更新されていたため既読にしませんでした。最新版を確認してください');
-        return;
-      }
-      if (!isStar) pulse(rowFor(doc.id)?.querySelector('.dot'));
-      if (undo) {
-        if (restoreFocus && rowFor(doc.id)) focusRow(rowFor(doc.id), action);
-        showToast('元に戻しました');
-      } else if (!isStar || removedStar) {
-        const message = removedStar ? 'お気に入りから外しました' : body.isRead ? '既読にしました' : '未読に戻しました';
-        const inverse = isStar ? { isFavorite: true } : { isRead: !body.isRead };
-        showToast(message, { label: '元に戻す', onClick: () => patchDocState(updated, inverse, true) });
-      }
+      await replaceDocInState(updated);
+      const isStale = Boolean(body.isRead && updated.isUnread);
+      if (latest && isStale) showToast(`${about(doc, 'は') || '資料が'}更新されていたため既読にしませんでした。最新版を確認してください`);
+      return isStale ? null : true;
     });
-    stateQueues.set(doc.id, next);
+    const change = { saved: next, isDone: false };
+    queue.delete(kind);
+    stateQueues.set(doc.id, queue.set(kind, change));
     next.finally(() => {
-      if (stateQueues.get(doc.id) === next) stateQueues.delete(doc.id);
+      change.isDone = true;
+      openChanges.delete(finish);
+      if (lastInQueue() === next) stateQueues.delete(doc.id);
     });
     return next;
   }
 
-  const ROW_TAG_LIMIT = 3;
+  /** Names the document in a notice when the reader is already in the next one. */
+  const about = (doc, particle) => current?.id === doc.id ? '' : `「${doc.title}」${particle}`;
 
-  function docTags(doc) {
-    return Array.isArray(doc.tags) ? doc.tags : [];
+  /** The way back, for the notice and for ⌘Z. `revert` sends the change and gets the way to try it again. */
+  function createUndo(revert) {
+    const action = {
+      label: '元に戻す',
+      async onClick(isRetry) {
+        const undone = revert(() => perform(action, true), isRetry);
+        showToast('元に戻しました');
+        // The change is still there, so ⌘Z must not go on to the one before.
+        if (await undone === false) returnUndo(action);
+      },
+    };
+    return action;
   }
 
-  function matchesActiveFilter(doc) {
-    if (projectFocus || focusTag || searchQuery.trim()) return true;
-    if (activeFilter === 'unread') return doc.isUnread;
-    if (activeFilter === 'favorite') return doc.isFavorite || favoriteIntents.has(doc.id);
-    return activeFilter === 'all';
+  /** Announces a change at once. When it is not saved, there is nothing to undo until it is tried again. */
+  function change(doc, patch, back, message) {
+    const action = createUndo((retry) => patchDocState(doc, back, retry));
+    async function make(isRetry) {
+      const saved = patchDocState(doc, patch, () => make(true));
+      showToast((isRetry ? about(doc, 'を') : '') + message, noteUndo(action));
+      if (!await saved) forgetUndo(action);
+    }
+    make(false);
   }
+
+  /** A read mark is about the version that was seen, also when it is tried again later. */
+  const readMark = (doc, readUpdatedAt = updatedAtOnScreen(doc)) => ({ isRead: true, readUpdatedAt });
+
+  function setRead(doc, isRead) {
+    if (isRead) return change(doc, readMark(doc), { isRead: false }, '既読にしました');
+    // The latest version had been read, whichever is on screen.
+    change(doc, { isRead: false }, readMark(doc, doc.isRead ? doc.updatedAt : undefined), '未読に戻しました');
+  }
+
+  const setFavorite = (doc, favorite) => change(
+    doc, { isFavorite: favorite }, { isFavorite: !favorite }, favorite ? 'お気に入りに入れました' : 'お気に入りから外しました');
+  const toggleFavorite = (doc) => setFavorite(doc, !isFavorite(doc));
+
+  // ── Drawing the list ──
+
+  const scopeName = () => view.project?.name ?? (view.tag ? `#${view.tag}` : '');
+  const scopeKey = () => JSON.stringify([view.project?.id, view.tag, view.query.trim()]);
 
   function renderChips() {
-    const libraryCounts = searchQuery.trim() || waitingForList || !list.counts ? null : { ...list.counts };
-    if (libraryCounts && favoriteIntents.size) {
+    const query = view.query.trim();
+    const trash = inTrash();
+    if (!waitingForList && !listError && !trash) {
+      const counts = !query ? { ...(list.scopeCounts ?? list.counts) }
+        : view.filter === 'all' ? { all: list.total, unread: list.unread } : { [view.filter]: list.total };
+      // A search knows only some of the numbers.
       for (const doc of list.documents) {
-        libraryCounts.favorite += Number(favoriteValue(doc)) - Number(doc.isFavorite);
+        if ('unread' in counts) counts.unread += Number(isUnread(doc)) - Number(doc.isUnread);
+        if ('favorite' in counts) counts.favorite += Number(isFavorite(doc)) - Number(doc.isFavorite);
       }
+      tabCounts = { ...counts, scope: scopeKey() };
     }
-    for (const [key, labelText] of Object.entries(FILTER_LABELS)) {
-      let btn = chipsEl.querySelector(`[data-filter="${key}"]`);
-      if (!btn) {
-        btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'chip';
-        btn.dataset.filter = key;
-        btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${FILTER_ICONS[key]}</svg><span>${labelText}</span><span class="n"></span>`;
-        btn.addEventListener('click', () => {
-          returnPoint = null;
-          projectFocus = null;
-          focusTag = null;
-          expandedDocId = null;
-          setActiveFilter(key);
-          if (searchQuery) closeSearch();
-          else loadDocuments();
-          window.scrollTo({ top: 0 });
-        });
-        chipsEl.append(btn);
-      }
-      const isOn = activeFilter === key && !projectFocus && !focusTag && !searchQuery.trim();
-      btn.classList.toggle('on', isOn);
-      btn.setAttribute('aria-pressed', String(isOn));
-      const total = btn.querySelector('.n');
-      total.hidden = !libraryCounts;
-      total.textContent = libraryCounts?.[key] ?? '';
+    const counts = tabCounts?.scope === scopeKey() && !listError ? tabCounts : {};
+    chipsEl.classList.toggle('only', trash);
+    chipsEl.classList.toggle('found', Boolean(query));
+    for (const id of ['trash-close', 'trash-title']) $(id).hidden = !trash;
+    chipsEl.querySelector('#trash-title .n').textContent = trashCount ?? '';
+    document.querySelector('#menu-trash .n').textContent = trashCount ?? '';
+    for (const chip of chipsEl.querySelectorAll('.chip')) {
+      const { filter } = chip.dataset;
+      const pressed = view.filter === filter;
+      chip.hidden = trash;
+      chip.setAttribute('aria-pressed', String(pressed));
+      const total = chip.querySelector('.n');
+      const shown = filter === 'unread' || pressed || (filter === 'all' && Boolean(query));
+      total.hidden = !shown || counts[filter] === undefined;
+      total.textContent = counts[filter] ?? '';
     }
+    const scope = scopeName();
+    $('scope').hidden = trash;
+    $('scope').classList.toggle('set', Boolean(scope));
+    $('scope-clear').hidden = !scope;
+    const open = $('scope-open');
+    open.querySelector('span').textContent = scope || (view.byProject ? 'プロジェクト別' : 'プロジェクト');
+    open.setAttribute('aria-label', scope ? `絞り込み: ${scope}` : 'プロジェクトとタグで絞り込む');
+    searchInput.placeholder = scope && !trash ? `${scope}を検索` : 'My Library を検索';
+    fitChips();
   }
 
-  async function leaveFocus() {
-    const previous = projectFocus;
-    projectFocus = null;
-    focusTag = previous?.tag ?? null;
-    if (!await loadDocuments({ depth: previous?.query === searchQuery ? previous.depth : null })) return;
-    if (previous && previous.query === searchQuery) {
-      const selector = previous.docId
-        ? `[data-doc-id="${CSS.escape(previous.docId)}"] .proj-badge`
-        : `[data-project-id="${CSS.escape(previous.id)}"] .tname-btn`;
-      tilesEl.querySelector(selector)?.focus({ preventScroll: true });
-      window.scrollTo({ top: previous.scrollY });
-    } else {
-      window.scrollTo({ top: 0 });
-    }
-  }
-
-  function scopeLabel() {
-    const project = list.projects.find((p) => p.id === projectFocus?.id);
-    return [project?.name, focusTag && `#${focusTag}`].filter(Boolean).join(' / ') || 'すべての資料';
-  }
-
-  function renderFilterNote(count) {
-    const query = searchQuery.trim();
-    const scope = scopeLabel();
-    const title = query ? '検索結果' : projectFocus || focusTag || activeFilter === 'all' ? scope : FILTER_LABELS[activeFilter];
-    $('heading').hidden = false;
-    $('list-title').textContent = title;
-    $('list-count').textContent = `${count}件`;
-    $('announce').textContent = `${title}、${count}件`;
-    searchInput.placeholder = projectFocus ? 'このプロジェクト内を検索' : focusTag ? 'このタグ内を検索' : 'すべての資料を検索';
-    filterNoteEl.hidden = !projectFocus && !focusTag && !query;
-    filterNoteEl.replaceChildren();
-    if (filterNoteEl.hidden) return;
-    const back = document.createElement('button');
-    back.type = 'button';
-    back.className = 'focus-back';
-    const source = projectFocus?.tag ? '絞り込み結果' : query ? '検索結果' : FILTER_LABELS[activeFilter];
-    const focused = projectFocus || focusTag;
-    back.textContent = focused ? `‹ ${source}` : '← 戻る';
-    back.addEventListener('click', focused ? leaveFocus : closeSearch);
-    const text = document.createElement('span');
-    text.textContent = query ? `${scope} から「${query}」を検索` : focusTag ? `タグ「${focusTag}」を表示中` : scope;
-    filterNoteEl.append(back, text);
-  }
-
-  async function setTagFilter(tag) {
-    focusTag = focusTag && tagKey(focusTag) === tagKey(tag) ? null : tag;
-    if (!await loadDocuments()) return;
-    if (focusTag) filterNoteEl.querySelector('.focus-back')?.focus({ preventScroll: true });
-    window.scrollTo({ top: 0 });
-  }
-
-  function updateFavoriteButton(btn, doc) {
-    const favorite = favoriteValue(doc);
-    btn.className = `icon-btn star${favorite ? ' on' : ''}`;
-    btn.title = favorite ? 'お気に入りを外す' : 'お気に入りに追加';
-    btn.setAttribute('aria-pressed', String(favorite));
-    btn.setAttribute('aria-busy', String(favoriteIntents.has(doc.id)));
-    btn.setAttribute('aria-label', `${doc.title}の${btn.title}`);
-  }
-
-  function createFavoriteButton(doc) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.dataset.action = 'favorite';
-    btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${STAR_ICON}</svg>`;
-    updateFavoriteButton(btn, doc);
-    btn.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      patchDocState(doc, { isFavorite: !favoriteValue(doc) });
-    });
-    return btn;
-  }
-
-  function createMoreButton(doc) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'icon-btn row-more';
-    btn.dataset.action = 'menu';
-    btn.title = '資料の操作';
-    btn.setAttribute('aria-label', `${doc.title}の操作メニュー`);
-    btn.setAttribute('aria-haspopup', 'dialog');
-    btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>';
-    btn.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      openRowMenu(doc, btn);
-    });
-    return btn;
-  }
-
-  function createRestoreButton(doc) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'icon-btn restore';
-    btn.dataset.action = 'restore';
-    btn.title = '元に戻す';
-    btn.setAttribute('aria-label', `${doc.title}を元に戻す`);
-    btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
-    btn.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      restoreDoc(doc);
-    });
-    return btn;
-  }
-
-  function purgeLabel(doc) {
-    const days = Math.ceil((Date.parse(doc.purgeAt) - Date.now()) / 86_400_000);
-    return days >= 1 ? `あと${days}日で完全削除` : 'まもなく完全削除';
-  }
-
-  const isStandaloneApp = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-
-  function updateReadMark(dot, doc) {
-    dot.className = doc.isUnread ? 'dot on' : 'dot read';
-    dot.title = doc.isUnread ? '未読' : '既読';
-    dot.setAttribute('aria-label', dot.title);
-    dot.innerHTML = doc.isUnread ? '' : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
-  }
-
-  function createProjectButton({ projectId, projectName }, docId = null) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = docId ? 'proj-badge' : 'tname tname-btn';
-    let hash = 0;
-    for (const ch of projectId) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
-    const [color, path] = projectIcons[hash % projectIcons.length];
-    button.innerHTML = `<svg class="project-icon" viewBox="0 0 24 24" aria-hidden="true" color="${color}"><path d="${path}"/></svg>`;
-    const name = document.createElement('span');
-    highlight(name, projectName);
-    button.append(name);
-    button.title = `プロジェクト「${projectName}」を表示`;
-    button.addEventListener('click', async () => {
-      projectFocus = {
-        id: projectId, docId, scrollY: window.scrollY, tag: focusTag, query: searchQuery, depth: pages.depth(list),
-      };
-      if (!await loadDocuments()) return;
-      filterNoteEl.querySelector('.focus-back')?.focus({ preventScroll: true });
-      window.scrollTo({ top: 0 });
-    });
-    return button;
-  }
-
-  function updateReadButtons(row, doc) {
-    const toggle = row.querySelector('[data-action="read"]');
-    updateReadMark(toggle.querySelector('.dot'), doc);
-    toggle.title = doc.isUnread ? '既読にする' : '未読に戻す';
-    toggle.setAttribute('aria-label', `「${doc.title}」を${toggle.title}`);
-    toggle.setAttribute('aria-busy', String(readIntents.has(doc.id)));
-    const swipe = row.querySelector('[data-action="swipe-read"]');
-    swipe.setAttribute('aria-label', toggle.getAttribute('aria-label'));
-    const path = doc.isUnread ? 'm4.5 12 5 5 10-11' : 'M3 4v6h6M3.5 10a8.5 8.5 0 1 1 1.1 7';
-    swipe.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>${doc.isUnread ? '既読' : '未読'}`;
-  }
-
-  function createReadToggle(wrap, doc, trashed) {
-    const dot = document.createElement('span');
-    dot.className = 'dot';
-    dot.setAttribute('role', 'img');
-    if (trashed) {
-      const status = document.createElement('span');
-      status.className = 'trash-status';
-      updateReadMark(dot, doc);
-      status.append(dot);
-      return status;
-    }
-    const read = document.createElement('button');
-    read.type = 'button';
-    read.className = 'read-toggle';
-    read.dataset.action = 'read';
-    read.append(dot);
-    const swipe = document.createElement('button');
-    swipe.type = 'button';
-    swipe.className = 'swipe-read';
-    swipe.dataset.action = 'swipe-read';
-    swipe.tabIndex = -1;
-    wrap.append(swipe);
-    const toggle = () => {
-      dismissSwipe();
-      read.focus({ preventScroll: true });
-      patchDocState(doc, { isRead: doc.isUnread });
+  const NAME_ROOM = 56;
+  /** A long project name is cut. Only when hardly any of it is left does the favorites tab make room, then the numbers. */
+  function fitChips() {
+    chipsEl.classList.remove('less', 'least');
+    if (!scopeName() || inTrash()) return;
+    const name = $('scope-open').querySelector('span');
+    const range = document.createRange();
+    range.selectNodeContents(name);
+    const isLost = () => {
+      const { width } = name.getBoundingClientRect();
+      return width < NAME_ROOM && range.getBoundingClientRect().width > width + .1;
     };
-    read.addEventListener('click', toggle);
-    swipe.addEventListener('click', toggle);
-    return read;
+    for (const step of ['less', 'least']) if (isLost()) chipsEl.classList.add(step);
   }
 
-  function setExpanded(button, open) {
-    button.setAttribute('aria-expanded', String(open));
-    button.title = open ? '概要を閉じる' : '概要とタグを表示';
-    button.setAttribute('aria-label', button.title);
-    button.closest('.row-surface').querySelector('.detail').classList.toggle('open', open);
+  function renderTitle() {
+    const query = view.query.trim();
+    const title = inTrash() ? 'ゴミ箱' : query ? '検索結果'
+      : [scopeName(), view.filter === 'all' ? '' : FILTER_LABELS[view.filter]].filter(Boolean).join(' / ') || 'すべての資料';
+    const message = waitingForList ? (query ? `「${query}」を検索中…` : '一覧を読み込み中…')
+      : listError ?? `${title}、${list.total}件`;
+    $('list-title').textContent = title;
+    $('list-count').textContent = waitingForList || listError ? '' : `${list.total}件`;
+    if ($('announce').textContent !== message) $('announce').textContent = message;
+    return message;
   }
 
-  function createDocumentRow(doc, options = {}) {
-    const trashed = Boolean(options.trashed);
-    const wrap = document.createElement('div');
-    wrap.className = 'row-wrap';
-    wrap.dataset.docId = doc.id;
-    const surface = document.createElement('div');
-    surface.className = 'row-surface';
-    const line = document.createElement('div');
-    line.className = 'row-line';
-    const main = document.createElement('div');
-    main.className = 'row-main';
-    const anchor = document.createElement('a');
-    anchor.className = `row${doc.isUnread ? ' is-unread' : ''}`;
-    // Opening a PDF outside the app's scope gives iOS a Done button to return to this list.
-    anchor.href = isStandaloneApp && doc.format === 'html' ? `/d/${encodeURIComponent(doc.id)}` : doc.viewerUrl;
-    anchor.rel = 'noopener noreferrer';
-    if (doc.format === 'html') anchor.dataset.themeLink = '';
-    anchor.draggable = false;
-    const title = document.createElement('div');
-    title.className = 't';
-    highlight(title, doc.title);
-    anchor.append(title);
-
-    const foot = document.createElement('div');
-    foot.className = 'row-foot';
-    if (doc.format === 'pdf') {
-      const format = document.createElement('span');
-      format.className = 'format-badge';
-      format.textContent = 'PDF';
-      foot.append(format);
-    }
-    if (options.showProjectBadge) foot.append(createProjectButton(doc, doc.id));
-    const time = document.createElement('time');
-    if (trashed) {
-      const badge = document.createElement('span');
-      badge.className = 'proj-badge';
-      badge.textContent = doc.projectName;
-      foot.append(badge);
-      time.className = 'purge-in';
-      time.dateTime = doc.purgeAt;
-      time.textContent = purgeLabel(doc);
-      time.title = `削除 ${fmtDateTime(doc.deletedAt)}\n完全削除予定 ${fmtDateTime(doc.purgeAt)}`;
-    } else {
-      time.dateTime = doc.updatedAt;
-      time.textContent = shortTime(doc.updatedAt, renderedDay, { projectFocus, byProject });
-      time.title = `更新 ${fmtDateTime(doc.updatedAt)}${doc.source ? `\n登録元: ${doc.source}` : ''}`;
-    }
-    foot.append(time);
-    main.append(anchor, foot);
-    const actions = document.createElement('div');
-    actions.className = 'row-actions';
-    actions.append(trashed ? createRestoreButton(doc) : createFavoriteButton(doc), createMoreButton(doc));
-    line.append(createReadToggle(wrap, doc, trashed), main, actions);
-    surface.append(line);
-    wrap.append(surface);
-    if (!trashed) updateReadButtons(wrap, doc);
-
-    const expand = document.createElement('button');
-    expand.type = 'button';
-    expand.className = 'icon-btn expand';
-    expand.dataset.action = 'expand';
-    expand.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
-    const detail = document.createElement('div');
-    detail.className = 'detail';
-    detail.id = `details-${doc.id}`;
-    expand.setAttribute('aria-controls', detail.id);
-    const content = document.createElement('div');
-    detail.append(content);
-    line.append(expand);
-    surface.append(detail);
-    const snippet = searchQuery.trim() && doc.snippet;
-    if (snippet || doc.summary) {
-      const preview = document.createElement('p');
-      preview.className = snippet ? 'snippet' : 'doc-summary';
-      highlight(preview, snippet || doc.summary);
-      content.append(preview);
-    }
-    if (!trashed && docTags(doc).length) content.append(createTags(doc));
-    if (!content.childElementCount) {
-      const info = document.createElement('p');
-      info.className = 'doc-info';
-      info.textContent = time.title;
-      content.append(info);
-    }
-    setExpanded(expand, Boolean(searchQuery.trim()) || expandedDocId === doc.id);
-    expand.addEventListener('click', () => {
-      const open = expand.getAttribute('aria-expanded') !== 'true';
-      if (!searchQuery.trim()) {
-        const previous = expandedDocId && rowFor(expandedDocId)?.querySelector('.expand');
-        if (previous && previous !== expand) setExpanded(previous, false);
-        expandedDocId = open ? doc.id : null;
-      }
-      setExpanded(expand, open);
-    });
-    return wrap;
-  }
-
-  function createTags(doc) {
-    const tags = docTags(doc);
-    const tagList = document.createElement('div');
-    tagList.className = 'row-tags';
-    // Rows show at most ROW_TAG_LIMIT tags; a focused tag beyond the limit takes the last slot.
-    const shownTags = tags.slice(0, ROW_TAG_LIMIT);
-    const activeTag = focusTag && tagKey(focusTag);
-    const focusedTag = tags.slice(ROW_TAG_LIMIT).find((tag) => tagKey(tag) === activeTag);
-    if (focusedTag) shownTags[ROW_TAG_LIMIT - 1] = focusedTag;
-    for (const tag of shownTags) {
-      const tagBtn = document.createElement('button');
-      tagBtn.type = 'button';
-      const on = activeTag === tagKey(tag);
-      tagBtn.className = `tag-btn${on ? ' on' : ''}`;
-      highlight(tagBtn, `#${tag}`);
-      tagBtn.setAttribute('aria-pressed', String(on));
-      tagBtn.title = on ? 'タグの絞り込みを解除' : `タグ「${tag}」で絞り込む`;
-      tagBtn.addEventListener('click', () => setTagFilter(tag));
-      tagList.append(tagBtn);
-    }
-
-    return tagList;
-  }
-
-  function renderListError() {
-    $('heading').hidden = true;
-    chipsEl.replaceChildren();
-    filterNoteEl.hidden = true;
+  function showMessage(message, className = 'empty', button = null) {
     const box = document.createElement('div');
-    box.className = 'empty';
-    const message = document.createElement('p');
-    message.textContent = listError;
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.className = 'btn';
-    retry.textContent = '再読み込み';
-    retry.addEventListener('click', () => loadDocuments());
-    box.append(message, retry);
+    box.className = className;
+    const text = document.createElement('p');
+    text.textContent = message;
+    box.append(text);
+    if (button) {
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.textContent = button.label;
+      action.addEventListener('click', button.onClick);
+      box.append(action);
+    }
     tilesEl.replaceChildren(box);
+    return box;
+  }
+
+  function renderEmpty() {
+    const query = view.query.trim();
+    const scope = scopeName();
+    if (inTrash()) {
+      showMessage(EMPTY_MESSAGES.trash);
+    } else if (query) {
+      const narrowed = [scope, view.filter === 'all' ? '' : FILTER_LABELS[view.filter]].filter(Boolean).join(' / ');
+      const box = showMessage(narrowed ? `${narrowed} の中に「${query}」はありません` : `「${query}」に一致する資料は見つかりませんでした`,
+        'empty', { label: '検索を終了', onClick: endSearch });
+      if (narrowed) offerWholeLibrary(box, query);
+    } else if (scope) {
+      const message = view.filter === 'all' ? `${scope} の資料はありません` : EMPTY_MESSAGES[view.filter];
+      showMessage(message, 'empty', { label: '絞り込みを解除', onClick: clearScope });
+    } else {
+      showMessage(EMPTY_MESSAGES[view.filter], 'empty',
+        view.filter === 'all' ? null : { label: 'すべての資料を見る', onClick: () => chooseTab('all') });
+    }
+  }
+
+  async function offerWholeLibrary(box, query) {
+    const params = new URLSearchParams({ view: 'console', q: query, filter: 'all', limit: '1' });
+    const { total } = await api(`/api/owner/documents?${params}`).catch((error) => {
+      console.error(error);
+      return { total: 0 };
+    });
+    if (!total || !box.isConnected) return;
+    const button = box.querySelector('button').cloneNode();
+    button.textContent = `すべての資料から探す（${total} 件）`;
+    button.addEventListener('click', () => {
+      Object.assign(view, { filter: 'all', project: null, tag: null });
+      places.search = { ...places.search, view: { ...view, query: '' }, list: null, depth: null, top: 0 };
+      arrival = { run: openBestMatch };
+      loadDocuments();
+    });
+    box.querySelector('p').after(button);
+  }
+
+  let drawing = false;
+  const fitted = new WeakSet();
+
+  function afterRows() {
+    if (drawing) return;
+    const fresh = rows().filter((row) => !fitted.has(row));
+    fitTitles(fresh);
+    for (const row of fresh) fitted.add(row);
+    mark();
+    markHeading();
+    renderBar();
   }
 
   function render() {
     cardController?.abort();
     cardController = new AbortController();
+    cards = null;
     dismissSwipe();
     renderedDay = jstDate(new Date());
     tilesEl.setAttribute('aria-busy', String(waitingForList));
-    if (waitingForList) {
-      $('heading').hidden = true;
-      filterNoteEl.hidden = true;
-      renderChips();
-      const waiting = document.createElement('div');
-      waiting.className = 'waiting';
-      const query = searchQuery.trim();
-      const message = query ? `${scopeLabel()} から「${query}」を検索中…` : '一覧を読み込み中…';
-      waiting.append(searchToggle.querySelector('svg').cloneNode(true), message);
-      tilesEl.replaceChildren(waiting);
-      $('announce').textContent = message;
-      return;
-    }
-    if (listError) {
-      renderListError();
-      return;
-    }
-    highlight = createHighlighter(searchQuery);
-    const docs = list.documents;
-    const inTrash = list.inTrash;
     renderChips();
-    renderFilterNote(list.total);
-    viewSwitch.hidden = Boolean(projectFocus) || inTrash || !docs.length;
-    tilesEl.replaceChildren();
+    const message = renderTitle();
+    if (waitingForList) {
+      showMessage(message, 'waiting');
+    } else if (listError) {
+      showMessage(listError, 'empty', { label: '再読み込み', onClick: () => loadDocuments() });
+    } else if (!list.documents.length) {
+      renderEmpty();
+    } else {
+      const query = view.query.trim();
+      rowTools = createRows({
+        highlight: createHighlighter(query), tags: (doc) => Array.isArray(doc.tags) ? doc.tags : [],
+        dates: { fmtDateTime, shortTime }, today: renderedDay, byProject: list.groups.length > 0, query,
+        focusTag: view.tag, projectFocus: view.project, trashed: list.inTrash,
+        documentHref, restoreDoc: pressRestore, isUnread, isFavorite,
+      });
+      tilesEl.replaceChildren();
+      drawing = true;
+      cards = renderCards({
+        list, pages, tilesEl, scroller, signal: cardController.signal, expandedProjects, trashRetentionDays,
+        loadDocuments, showToast, createRow: rowTools.createRow, dateLabel: (iso) => dateGroup(iso, renderedDay),
+        openHeadings, onRows: afterRows,
+      });
+      drawing = false;
+    }
+    afterRows();
+  }
 
-    if (docs.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'empty';
-      let message = EMPTY_MESSAGES[activeFilter];
-      if (searchQuery.trim()) message = `「${searchQuery.trim()}」に一致する資料は見つかりませんでした`;
-      else if (focusTag) message = `タグ「${focusTag}」の資料はありません`;
-      empty.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5q5-2 10 1 5-3 10-1v14q-5-2-10 1-5 3-10-1zM12 6v14"/></svg>';
-      empty.append(message);
-      if (searchQuery.trim() || projectFocus || focusTag || activeFilter !== 'all') {
-        const reset = document.createElement('button');
-        reset.type = 'button';
-        reset.className = 'btn';
-        reset.textContent = searchQuery.trim() ? '検索を終了' : 'すべての資料を見る';
-        reset.addEventListener('click', () => searchQuery.trim() ? closeSearch() : $('brand').click());
-        empty.append(reset);
+  /** Draws the same list again: what the reader sees stays in place, and moved rows glide. */
+  function renderMoving() {
+    const before = new Map(reducedMotion.matches ? []
+      : rows().map((row) => [row.dataset.docId, row.getBoundingClientRect().top]));
+    renderAtCurrentRow({ tilesEl, scroller, rowFor, render });
+    for (const row of before.size ? rows() : []) {
+      const delta = before.get(row.dataset.docId) - row.getBoundingClientRect().top;
+      if (Math.abs(delta) > 1 && Math.abs(delta) < 240) {
+        row.animate([{ transform: `translateY(${delta}px)` }, { transform: 'none' }],
+          { duration: 220, easing: 'cubic-bezier(.2,.7,.2,1)' });
       }
-      tilesEl.append(empty);
+    }
+  }
+
+  /** Only the heading of the period in view shows that it opens the list of periods. */
+  function markHeading() {
+    const line = scroller.getBoundingClientRect().top + (small.matches ? 0 : chipsEl.offsetHeight) + 2;
+    let here = null;
+    for (const section of tilesEl.querySelectorAll('.theme')) {
+      section.classList.remove('here');
+      if (!here || section.getBoundingClientRect().top <= line) here = section;
+    }
+    here?.classList.add('here');
+  }
+  scroller.addEventListener('scroll', () => requestAnimationFrame(markHeading), { passive: true });
+
+  let listWidth = listEl.offsetWidth;
+  new ResizeObserver(() => {
+    if (listEl.offsetWidth === listWidth) return;
+    listWidth = listEl.offsetWidth;
+    fitTitles(rows());
+    fitChips();
+    markHeading();
+  }).observe(listEl);
+
+  /** Shows which row is open, and leaves one tab stop in the list beside a document. */
+  function mark() {
+    const all = rows();
+    const row = currentRow();
+    const index = all.indexOf(row);
+    if (index >= 0) {
+      currentIndex = index;
+      around = all.map((item) => item.dataset.docId);
+    }
+    const everyRow = small.matches || inTrash();
+    for (const item of all) {
+      const here = item === row;
+      item.classList.toggle('now', here);
+      const link = item.querySelector('a.row');
+      if (here) link.setAttribute('aria-current', 'true');
+      else link.removeAttribute('aria-current');
+      const stop = everyRow || here || (!row && item === all[0]);
+      for (const control of [link, item.querySelector('.row-more')]) control.tabIndex = stop ? 0 : -1;
+    }
+    return row;
+  }
+
+  /** Keeps the open row clear of the notice at the foot of the list, with the next one in sight. */
+  const FOOT = 120;
+  function reveal(row, foot = FOOT) {
+    const { top, bottom } = row.getBoundingClientRect();
+    const frame = scroller.getBoundingClientRect();
+    const head = (small.matches ? 0 : chipsEl.offsetHeight) + (tilesEl.querySelector('.dhead, .th') ? 30 : 0);
+    if (top < frame.top + head && bottom + scroller.scrollTop < frame.bottom - foot) scroller.scrollTop = 0;
+    else if (top < frame.top + head) scroller.scrollTop += top - frame.top - head;
+    else if (bottom > frame.bottom - foot) scroller.scrollTop += bottom - frame.bottom + foot;
+  }
+
+  // ── Paper: the bar and the open row continue the color of the document ──
+
+  const DIM = .76; // the brightness filter in themes/site/dark.css
+  const DEFAULT_PAPER = isDark ? '#141413' : '#faf9f5';
+  const PDF_PAPER = isDark ? '#141413' : '#f7f7f5';
+  const channels = (color) => [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16));
+  function luminance(color) {
+    const [r, g, b] = channels(color).map((value) => value / 255)
+      .map((value) => value <= .03928 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+    return .2126 * r + .7152 * g + .0722 * b;
+  }
+  const isLight = (color) => luminance(color) > .3;
+  const isDimmed = (paper) => isDark && isLight(paper);
+
+  function applyPaper(paper) {
+    const color = isDimmed(paper)
+      ? `#${channels(paper).map((value) => Math.round(value * DIM).toString(16).padStart(2, '0')).join('')}` : paper;
+    const light = isLight(color);
+    const base = channels(isDark ? '#232322' : '#eaeae8');
+    const isNearList = channels(color).reduce((sum, value, index) => sum + Math.abs(value - base[index]), 0) < 16;
+    const colors = {
+      '--paper': color,
+      '--paper-ink': light ? '#1b1b19' : '#f2f2ee',
+      '--paper-sub': light ? (luminance(color) > .8 ? '#62625d' : '#4a4a46') : '#acaca6',
+      '--paper-dot': light ? (isDark ? '#b93610' : '#d9481f') : '#ff7d55',
+      '--paper-line': isNearList ? (isDark ? '#ffffff24' : '#0000001f') : 'transparent',
+    };
+    for (const [name, value] of Object.entries(colors)) app.style.setProperty(name, value);
+    renderThemeColor();
+  }
+
+  /** The browser's own bar continues what is below it: the document, or the list on a phone. */
+  function renderThemeColor() {
+    const below = small.matches && !reading ? document.body : pane;
+    const color = below === pane ? app.style.getPropertyValue('--paper') : getComputedStyle(below).backgroundColor;
+    for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = color;
+  }
+
+  // ── The open document: frames stay alive, so scroll position and input survive going back and forth ──
+
+  const FRAME_LIMIT = 4;
+  const FRAME_TIMEOUT_MS = 20_000;
+  const frames = new Map();
+  let showTurn = 0;
+
+  // Home-screen apps show other origins in an in-app browser, so stay on this origin for HTML there.
+  const documentHref = (doc) => isStandaloneApp && doc.format === 'html' ? `/d/${encodeURIComponent(doc.id)}` : doc.viewerUrl;
+
+  const isNewer = (doc, entry) => Date.parse(doc.updatedAt) > Date.parse(entry.updatedAt);
+  const isOnScreen = (doc) => Boolean(frames.get(doc.id)?.element.classList.contains('on'));
+  /** A frame can come on screen before the document in it. What has not appeared yet cannot have been read. */
+  const canBeRead = (doc) => isOnScreen(doc) && frames.get(doc.id).opened;
+  // The version of each document the reader saw: as it appeared here, or when its PDF was opened on a page
+  // of its own. It outlives the frame, because the next version can fail to load.
+  const seen = new Map();
+  const SEEN_LIMIT = 200; // kept for the return to this page
+  function noteSeen(id, updatedAt) {
+    // The latest one last.
+    seen.delete(id);
+    seen.set(id, updatedAt);
+  }
+  /** A version read on another page or device is as good as seen here. */
+  const sawOlder = (doc) => doc.isUnread && Date.parse(seen.get(doc.id)) < Date.parse(doc.updatedAt);
+  const showsOlder = (doc) => isOnScreen(doc) && isNewer(doc, frames.get(doc.id));
+  /** On a phone the open document stays the current one while its list is in front. */
+  const isInFront = (doc) => current?.id === doc.id && (!small.matches || reading);
+  /** "Read" belongs to the version in front of the reader, which can be older or newer than the list. */
+  const updatedAtOnScreen = (doc) => (isInFront(doc) && seen.get(doc.id)) || doc.updatedAt;
+
+  function dropFrame(id) {
+    frames.get(id)?.element.remove();
+    frames.delete(id);
+  }
+
+  /** While nobody is reading the version from before. */
+  function dropOlder(doc) {
+    if (frames.has(doc.id) && isNewer(doc, frames.get(doc.id))) dropFrame(doc.id);
+  }
+
+  function createPdfSheet(doc) {
+    const sheet = document.createElement('div');
+    sheet.className = 'paper';
+    const leaf = document.createElement('div');
+    leaf.className = 'leaf';
+    leaf.setAttribute('aria-hidden', 'true');
+    const text = document.createElement('span');
+    for (const [name, value] of [['b', doc.title], ['em', doc.summary], ['small', 'PDF']]) {
+      if (!value) continue;
+      const line = document.createElement(name);
+      line.textContent = value;
+      if (name === 'b') setPhrases(line);
+      text.append(line);
+    }
+    leaf.append(text);
+    const link = document.createElement('a');
+    link.className = 'go-pdf';
+    link.href = doc.viewerUrl;
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'PDF を開く';
+    setPdfTarget(link);
+    onFollowed(link, () => notePdf(findDoc(doc.id) ?? doc));
+    sheet.append(leaf, link);
+    return sheet;
+  }
+
+  /** On a phone a PDF replaces this page, and going back restores it. */
+  function setPdfTarget(link) {
+    link.target = small.matches || isStandaloneApp ? '' : '_blank';
+  }
+
+  /** A link to a PDF was followed, wherever it is. */
+  function notePdf(doc) {
+    if (doc.format !== 'pdf') return;
+    noteSeen(doc.id, doc.updatedAt);
+    renderNewer();
+  }
+
+  function createHtmlFrame(doc, entry) {
+    const frame = document.createElement('iframe');
+    frame.title = doc.title;
+    frame.src = `/d/${encodeURIComponent(doc.id)}?embed=1`;
+    entry.loading = new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        // It can still arrive on a slow line.
+        entry.failed = entry.isLate = true;
+        resolve();
+      }, FRAME_TIMEOUT_MS);
+      frame.addEventListener('load', () => {
+        clearTimeout(timer);
+        // An expired login or an error answers with a page that is not the shell.
+        const shell = frame.contentDocument;
+        const { updatedAt, paper } = shell?.documentElement.dataset ?? {};
+        const wasLate = entry.isLate;
+        entry.isLate = false;
+        entry.failed = !updatedAt;
+        entry.ready = !entry.failed;
+        entry.started = entry.opened = false;
+        if (entry.ready) {
+          entry.updatedAt = updatedAt;
+          entry.paper = paper;
+          frame.classList.toggle('dim', isDimmed(paper));
+          watchLinks(doc, entry, shell);
+          shell.addEventListener('pointerdown', () => { pressedAt = performance.now(); }, true);
+          frame.contentWindow.addEventListener('message', ({ source, data }) => {
+            if (source !== sandboxOf(entry)?.contentWindow) return;
+            if (data === 'pressed') {
+              pressedAt = performance.now();
+              if (isInFront(doc)) picked = true;
+            }
+            if (data === 'leave' && document.activeElement === frame) takeFocusBack(pane);
+            if (data === 'ready') tellPlace(entry);
+            if (data === 'here') entry.heard?.();
+          });
+        }
+        resolve();
+        if (!frame.classList.contains('on')) {
+          if (wasLate && isInFront(doc)) show(current);
+          return;
+        }
+        // The browser can reload a frame on its own.
+        if (entry.failed) return show(current);
+        noteSeen(doc.id, updatedAt);
+        startDocument(doc.id, entry);
+      });
+    });
+    return frame;
+  }
+
+  /**
+   * A link can lead out of the document. Its frame does not allow that, and most browsers leave an error page
+   * or nothing at all in its place. All that this page hears of it is that the frame loaded once more.
+   */
+  function watchLinks(doc, entry, shell) {
+    const isSafari = navigator.vendor.startsWith('Apple');
+    let sandbox = null;
+    let isBlocked = false;
+    shell.addEventListener('securitypolicyviolation', ({ effectiveDirective }) => {
+      if (effectiveDirective === 'frame-src') isBlocked = true;
+    });
+    // Load events do not bubble.
+    shell.addEventListener('load', async ({ target }) => {
+      // The frame is empty before it gets the document.
+      if (target !== sandboxOf(entry) || !target.hasAttribute('srcdoc')) return;
+      const isFirst = target !== sandbox;
+      sandbox = target;
+      // Safari keeps a document whose link was stopped by the policy.
+      const isGone = isBlocked && !isSafari;
+      isBlocked = false;
+      if (isFirst) return;
+      // A step in the history within the document counts as a load, too. Without scripts it cannot answer.
+      if (!isGone && (!target.sandbox.contains('allow-scripts') || await answers(entry))) return;
+      entry.failed = entry.ledOut = true;
+      if (current?.id === doc.id && isOnScreen(doc)) present(doc, entry);
+    }, true);
+  }
+
+  // The script that src/shared/html.ts puts into a document here reports when it starts, when it was pressed
+  // and when Shift+Tab leaves it. This page tells it whether it covers the list, which it confirms, and when
+  // it goes out of sight.
+  let pressedAt = -1e4;
+  const sandboxOf = (entry) => entry?.element.contentDocument?.getElementById('document-sandbox');
+  function tell(entry, message) {
+    sandboxOf(entry)?.contentWindow.postMessage(message, '*');
+  }
+  const tellPlace = (entry) => tell(entry, small.matches ? 'covers' : 'beside');
+  const answers = (entry) => new Promise((resolve) => {
+    entry.heard = () => resolve(true);
+    setTimeout(() => resolve(false), 500);
+    tellPlace(entry);
+  });
+
+  // Safari runs a document on this page's own thread, so an endless script in it freezes the whole library.
+  // A document is noted in storage while it starts. If the page did not outlive that, the note is still there
+  // on the next visit, and the document no longer opens by itself: the list and its trash stay within reach.
+  const startingNotes = () => (readStorage('localStorage', STARTING_KEY) ?? '').split(' ').filter(Boolean);
+  const frozen = new Set(startingNotes());
+  const opensByItself = (doc) => Boolean(doc) && !frozen.has(doc.id);
+  const starting = new Set();
+
+  function noteStart(id) {
+    // The page is still alive, so the ones before are not to blame.
+    for (const other of [...starting]) clearNote(other);
+    starting.add(id);
+    writeStorage('localStorage', STARTING_KEY, [...startingNotes().filter((other) => other !== id), id].slice(-20).join(' '));
+    setTimeout(() => clearNote(id), 1500);
+  }
+
+  function clearNote(id) {
+    if (!starting.delete(id)) return;
+    frozen.delete(id);
+    writeStorage('localStorage', STARTING_KEY, startingNotes().filter((other) => other !== id).join(' '));
+  }
+  window.addEventListener('pagehide', () => {
+    for (const id of [...starting]) clearNote(id);
+  });
+
+  /** Until the reader opens it, a frame holds the document only as text. */
+  async function startDocument(id, entry) {
+    entry.started = true;
+    noteStart(id);
+    const opened = entry.element.contentWindow.openDocument().then(() => {
+      entry.opened = true;
+      if (current?.id === id) renderBar();
+    });
+    // Show it once it is drawn, but do not wait for a slow one.
+    await Promise.race([opened, new Promise((resolve) => { setTimeout(resolve, 200); })]);
+  }
+
+  function frameFor(doc, ahead = false) {
+    let entry = frames.get(doc.id);
+    if (entry && ((entry.failed && !entry.isLate) || (isNewer(doc, entry) && !entry.element.classList.contains('on')))) {
+      dropFrame(doc.id);
+      entry = null;
+    }
+    if (entry) {
+      if (ahead) return entry;
+      // Most recently used last.
+      frames.delete(doc.id);
+      frames.set(doc.id, entry);
+      entry.ahead = false;
+      dropOldFrames();
+      return entry;
+    }
+    entry = { ahead, ready: false, failed: false, started: false, opened: false, updatedAt: doc.updatedAt, paper: DEFAULT_PAPER };
+    if (doc.format === 'pdf') {
+      entry.element = createPdfSheet(doc);
+      entry.element.hidden = true;
+      entry.paper = PDF_PAPER;
+      entry.ready = entry.started = entry.opened = true;
+    } else {
+      entry.element = createHtmlFrame(doc, entry);
+    }
+    // A document that is still loading must not take the keyboard.
+    entry.element.inert = true;
+    stage.append(entry.element);
+    frames.set(doc.id, entry);
+    dropOldFrames();
+    return entry;
+  }
+
+  /** Documents fetched ahead never push out one that was read, which can hold a position or input. */
+  function dropOldFrames() {
+    for (const [ahead, limit] of [[false, FRAME_LIMIT], [true, 1]]) {
+      const ids = [...frames.keys()].filter((id) => frames.get(id).ahead === ahead);
+      for (const id of ids.slice(0, -limit)) if (id !== current?.id) dropFrame(id);
+    }
+  }
+
+  /** An enlarged figure left open in a document out of sight would use up the next step back. */
+  function closeFigure(entry) {
+    if (entry.element.classList.contains('on')) tell(entry, 'away');
+  }
+
+  function showOnly(entry) {
+    for (const item of frames.values()) {
+      const on = item === entry;
+      if (!on && document.activeElement === item.element) takeFocusBack(pane);
+      if (!on) closeFigure(item);
+      item.element.classList.toggle('on', on);
+      item.element.inert = !on;
+      if (item.element.matches('.paper')) item.element.hidden = !on;
+    }
+  }
+
+  function showNotice(message, button = null) {
+    stage.querySelector('.notice')?.remove();
+    if (!message) return;
+    const notice = document.createElement('div');
+    notice.className = 'notice';
+    const text = document.createElement('p');
+    text.textContent = message;
+    notice.append(text);
+    if (button) {
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.textContent = button.label;
+      action.addEventListener('click', button.onClick);
+      notice.append(action);
+    }
+    stage.append(notice);
+  }
+
+  async function show(doc) {
+    const turn = ++showTurn;
+    const entry = frameFor(doc);
+    // Before the next document starts, which can have steps of its own to add.
+    for (const item of frames.values()) if (item !== entry) closeFigure(item);
+    if (!entry.ready) {
+      // Until the document answers, the previous one stays. After a moment, say what is going on.
+      const slow = setTimeout(() => {
+        if (turn !== showTurn) return;
+        showOnly(null);
+        applyPaper(entry.paper);
+        showNotice('読み込み中…');
+        renderNewer();
+      }, 600);
+      await entry.loading;
+      clearTimeout(slow);
+      if (turn !== showTurn) return;
+    }
+    if (!entry.failed && !entry.started) {
+      await startDocument(doc.id, entry);
+      if (turn !== showTurn) return;
+    }
+    if (!entry.failed && doc.format === 'html') noteSeen(doc.id, entry.updatedAt);
+    present(doc, entry);
+    // The frame brought a version that the list does not know yet. Its title and number belong to it.
+    if (!entry.failed && Date.parse(entry.updatedAt) > Date.parse(doc.updatedAt)) loadDocuments({ revalidate: true });
+    // Fetch the next one ahead. It starts only when it is opened.
+    const next = nextUnread();
+    if (next) setTimeout(() => {
+      if (turn === showTurn && rowFor(next.id)) frameFor(next, true);
+    }, 300);
+  }
+
+  function present(doc, entry) {
+    showOnly(entry.failed ? null : entry);
+    applyPaper(entry.paper);
+    const failure = entry.ledOut ? '資料の外へのリンクは、ここでは開けません。'
+      : entry.isLate ? '資料がまだ届きません。このまま待つか、通信とログインの状態を確認してください。'
+        : '資料を表示できませんでした。通信とログインの状態を確認してください。';
+    showNotice(entry.failed ? failure : '', {
+      label: entry.ledOut ? '資料をもう一度表示' : '再読み込み',
+      onClick: () => {
+        dropFrame(doc.id);
+        show(current);
+      },
+    });
+    renderNewer();
+    renderBar();
+  }
+
+  function showLatest(doc) {
+    dropFrame(doc.id);
+    openDoc(findDoc(doc.id) ?? doc);
+  }
+
+  /** Never swap a document under the reader. Offer the new version instead. */
+  function renderNewer() {
+    const offered = stage.querySelector('.newer');
+    const entry = current && frames.get(current.id);
+    if (!entry?.element.classList.contains('on')) return offered?.remove();
+    const isPdf = current.format === 'pdf';
+    // The sheet only names the PDF, so it follows at once.
+    if (isPdf && isNewer(current, entry)) {
+      dropFrame(current.id);
+      return show(current);
+    }
+    if (!(isPdf ? sawOlder(current) : isNewer(current, entry))) return offered?.remove();
+    if (offered?.dataset.docId === current.id) return;
+    offered?.remove();
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'newer';
+    button.dataset.docId = current.id;
+    button.classList.toggle('low', Boolean(entry.element.contentDocument?.getElementById('enable-scripts')));
+    button.textContent = `更新されました。最新版を${isPdf ? '開く' : '表示'}`;
+    button.addEventListener('click', () => {
+      if (isPdf) return frames.get(current.id).element.querySelector('a').click();
+      button.remove();
+      showLatest(current);
+    });
+    stage.append(button);
+  }
+
+  function closeDocument() {
+    showTurn++;
+    current = null;
+    if (wide) setWide(false);
+    showOnly(null);
+    showNotice('');
+    applyPaper(DEFAULT_PAPER);
+    renderNewer();
+    mark();
+    renderBar();
+  }
+
+  // ── Opening and moving ──
+
+  let openedAt = -1e4;
+  let leftAt = -1e4;
+  let readOnAt = -1e4;
+  let openTimer = null;
+  let trail = []; // on a phone, "previous" first goes back the way the reader came
+
+  /**
+   * press: the row was pressed, so it stays under the pointer. quiet: do not leave the list on a phone.
+   * back: returning to an earlier document. stay: leave the list where it is. fast: a key is held down.
+   */
+  function openDoc(doc, { press = false, quiet = false, back = false, stay = false, fast = false } = {}) {
+    if (doc.id !== current?.id) {
+      if (reading && !back && current) trail.push(current);
+      openedAt = performance.now();
+      if (doc.id !== sought) sought = null;
+    }
+    if (!reading) trail = [];
+    if (back) while (trail.at(-1)?.id === doc.id) trail.pop();
+    if (small.matches && !quiet && !reading) {
+      dropOlder(doc);
+      blankPane(doc.id);
+    }
+    current = doc;
+    writeStorage('localStorage', LAST_OPEN_KEY, doc.id);
+    const row = mark();
+    if (row && !small.matches) {
+      if (!stay) reveal(row, !press ? FOOT : toastEl.hidden ? 0 : 72);
+      if (document.activeElement.closest('.row-wrap')) row.querySelector('a.row').focus({ preventScroll: true });
+    }
+    if (small.matches && !quiet) setReading(true);
+    renderBar();
+    clearTimeout(openTimer);
+    if (small.matches && (quiet || !reading)) return;
+    if (fast) openTimer = setTimeout(() => show(doc), 90);
+    else show(doc);
+  }
+
+  /** The page slides in as blank paper, never with the previous document on it. */
+  function blankPane(id) {
+    const entry = frames.get(id);
+    showNotice('');
+    stage.querySelector('.newer')?.remove();
+    for (const item of frames.values()) {
+      if (item === entry) continue;
+      item.element.style.transition = 'none';
+      item.element.classList.remove('on');
+      if (item.element.matches('.paper')) item.element.hidden = true;
+      void item.element.offsetWidth;
+      item.element.style.transition = '';
+    }
+    applyPaper(entry?.paper ?? DEFAULT_PAPER);
+  }
+
+  function applyReading(on) {
+    reading = on;
+    document.body.classList.toggle('reading', on);
+    pane.inert = small.matches && !on;
+    listEl.inert = small.matches && on;
+  }
+
+  function withoutSliding(change) {
+    document.body.classList.add('snap');
+    change();
+    setTimeout(() => document.body.classList.remove('snap'), 50);
+  }
+
+  function setReading(on) {
+    if (on === reading) return;
+    applyReading(on);
+    if (on) {
+      if (!history.state?.reading) history.pushState({ ...history.state, reading: true }, '');
+      pane.focus({ preventScroll: true });
+    } else {
+      leftAt = performance.now();
+      trail = [];
+      clearTimeout(openTimer);
+      showRow(currentRow());
+    }
+    renderBar();
+  }
+
+  /** Back in the list on a phone: show which document that was. */
+  function showRow(row) {
+    if (!row) return;
+    row.querySelector('a.row').focus({ preventScroll: true });
+    const { top, bottom } = row.getBoundingClientRect();
+    const foot = toastEl.hidden ? chipsEl.getBoundingClientRect().top : toastEl.getBoundingClientRect().top;
+    if (top < scroller.getBoundingClientRect().top + 36 || bottom > foot) row.scrollIntoView({ block: 'center' });
+    row.classList.add('back');
+    setTimeout(() => row.classList.remove('back'), 800);
+  }
+
+  function leaveReading() {
+    setReading(false);
+    // Links inside the document add history entries of their own. Step back until this page's entry is gone.
+    const stepBack = (left) => {
+      if (reading || !history.state?.reading || !left) return;
+      history.back();
+      setTimeout(() => stepBack(left - 1), 300);
+    };
+    stepBack(history.length);
+  }
+
+  window.addEventListener('popstate', (event) => {
+    // As with the Escape key, a dialog may refuse, e.g. while it is uploading.
+    for (const dialog of document.querySelectorAll('dialog[open]')) {
+      if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
+    }
+    const on = Boolean(event.state?.reading && current);
+    if (on === reading || (on && !small.matches)) return;
+    const change = () => {
+      if (on) dropOlder(current);
+      setReading(on);
+      if (on) show(current);
+    };
+    // Safari already slid the page when the swipe came from the edge.
+    if (event.hasUAVisualTransition) withoutSliding(change);
+    else change();
+  });
+
+  // Turning the phone and back keeps the document open and the list in its place. The history tells whether
+  // a document covers the list: "back" can come before the event that reports the turn.
+  small.addEventListener('change', () => {
+    dismissSwipe();
+    stage.querySelectorAll('.go-pdf').forEach(setPdfTarget);
+    frames.forEach(tellPlace);
+    if (!small.matches) {
+      if (current && !reading) dropOlder(current);
+      applyReading(false);
+      if (current) show(current);
+      else if (!waitingForList && !listError && !inTrash()) openFirst();
+    } else {
+      withoutSliding(() => applyReading(Boolean(history.state?.reading && current)));
+      // The next step back belongs to the list in front.
+      if (!reading) frames.forEach(closeFigure);
+    }
+    mark();
+    renderBar();
+    renderThemeColor();
+  });
+
+  const afterCurrent = () => {
+    const all = rows();
+    const index = all.indexOf(currentRow());
+    const place = index < 0 ? formerIndex(all) : index;
+    return { before: all.slice(0, place), after: all.slice(index < 0 ? place : index + 1) };
+  };
+
+  /** The open row can leave the list, e.g. once it is read. Its neighbors still tell the place it had. */
+  function formerIndex(all) {
+    const at = around.indexOf(current?.id);
+    if (at < 0) return currentIndex;
+    const indexes = new Map(all.map((row, index) => [row.dataset.docId, index]));
+    const below = around.slice(at + 1).find((id) => indexes.has(id));
+    if (below) return indexes.get(below);
+    const above = around.slice(0, at).findLast((id) => indexes.has(id));
+    return above ? indexes.get(above) + 1 : 0;
+  }
+  const firstUnread = (candidates) => candidates.map(rowDoc).find((doc) => opensByItself(doc) && isUnread(doc));
+
+  function nextUnread() {
+    const { before, after } = afterCurrent();
+    return firstUnread(after) ?? firstUnread(before);
+  }
+
+  /** Unread documents of this view without a row: on a further page or in a folded project. */
+  function hiddenUnread() {
+    if (waitingForList || listError || inTrash()) return 0;
+    return list.unread - rows().map(rowDoc).filter((doc) => doc?.isUnread).length;
+  }
+
+  let moving = false;
+  /** Runs one move at a time. A move can wait for a further page of the list. */
+  async function moveOnce(move) {
+    if (moving) return;
+    moving = true;
+    renderBar();
+    try {
+      await move();
+    } finally {
+      moving = false;
+      renderBar();
+    }
+  }
+
+  function step(direction, fast = false) {
+    if (inTrash() || !cards) return;
+    picked = true;
+    const { before, after } = afterCurrent();
+    const next = rowDoc(direction > 0 ? after[0] : before.at(-1));
+    if (next) return openDoc(next, { fast });
+    if (direction < 0 || !list.nextCursor) return;
+    const isHere = watchReader();
+    return moveOnce(async () => {
+      if (!await cards.more() || !isHere()) return;
+      const [row] = afterCurrent().after;
+      if (row) openDoc(rowDoc(row));
+    });
+  }
+
+  /** Tells later whether the reader is still in the document that is open now. */
+  function watchReader() {
+    const [id, wasReading] = [current?.id, reading];
+    return () => current?.id === id && reading === wasReading;
+  }
+
+  /** Looks below first, then above. `failed`: further documents could not be loaded, which a notice says. */
+  async function findNextUnread() {
+    for (const [from, find] of [[current?.id, () => firstUnread(afterCurrent().after)], [null, nextUnread]]) {
+      let next = find();
+      while (!next && hiddenUnread() > 0) {
+        const loaded = await cards?.moreUnread(from, (doc) => doc.isUnread);
+        next = find();
+        if (loaded === false && !next) return { failed: true };
+        if (!loaded) break;
+      }
+      if (next) return { next };
+    }
+    return {};
+  }
+
+  /** One direction only: read this, then open the next unread one. On a document already read it just moves on. */
+  function readOnward() {
+    const doc = current;
+    if (!doc || moving || inTrash()) return;
+    const marking = isUnread(doc);
+    if (marking && !canBeRead(doc)) return;
+    picked = true;
+    if (waitingForList || listError) {
+      // Without the list there is no next document, but this one can still be marked.
+      if (marking) setRead(doc, true);
+      if (reading) leaveReading();
       return;
     }
-
-    renderCards({
-      list, pages, tilesEl, signal: cardController.signal, inTrash, projectFocus, expandedProjects,
-      search: Boolean(searchQuery.trim()), trashRetentionDays, loadDocuments, showToast,
-      createDocumentRow, createProjectButton,
-      dateLabel: projectFocus ? dayLabel : (iso) => dateGroup(iso, renderedDay),
+    const mark = readMark(doc);
+    const action = createUndo((retry, isRetry) => {
+      const undone = patchDocState(doc, { isRead: false }, retry);
+      if (!isRetry && current?.id !== doc.id) openDoc(findDoc(doc.id) ?? doc, { quiet: !reading, back: true });
+      return undone;
+    });
+    const announceRead = () => {
+      action.one = current?.id !== doc.id;
+      showToast(action.one ? `既読：${doc.title}` : '既読にしました', action);
+    };
+    async function save() {
+      const saved = patchDocState(doc, mark, () => {
+        save();
+        announceRead();
+      });
+      noteUndo(action);
+      if (await saved) return true;
+      forgetUndo(action);
+      return false;
+    }
+    const saved = marking && save();
+    const announce = (next) => {
+      const range = [scopeName(), view.query.trim() ? '検索結果' : view.filter === 'favorite' ? FILTER_LABELS.favorite : '']
+        .filter(Boolean).join(' / ');
+      const finished = hiddenUnread() > 0 ? '既読にしました' : range ? `${range}の未読はすべて読みました` : 'すべて読みました';
+      if (!marking) return next || showToast(finished);
+      action.one = Boolean(next);
+      showToast(next ? `既読：${doc.title}` : finished, action);
+    };
+    const next = firstUnread(afterCurrent().after) ?? (hiddenUnread() > 0 ? null : nextUnread());
+    if (next) {
+      announce(next);
+      readOnAt = performance.now();
+      return openDoc(next);
+    }
+    const isHere = watchReader();
+    return moveOnce(async () => {
+      // Saving changes the list's revision. Read on from the new one.
+      if (marking && (!await saved || !canUndo(action))) return;
+      const { next: found, failed } = isHere() ? await findNextUnread() : {};
+      if (!isHere()) {
+        // The reader went on alone, but can still take it back. Only the notice about a step before that gives way.
+        const isAfterToast = undos.indexOf(toastAction) < undos.indexOf(action) && canUndo(toastAction);
+        if (marking && canUndo(action) && (toastEl.hidden || isAfterToast)) announceRead();
+        return;
+      }
+      if (failed) return;
+      announce(found);
+      readOnAt = performance.now();
+      if (found) openDoc(found);
+      else if (reading) leaveReading();
+      else openedAt = performance.now() + 200; // the same spot now says "read"
     });
   }
 
-  function setView(grouped) {
-    byProject = grouped;
-    $('view-recent').setAttribute('aria-pressed', String(!byProject));
-    $('view-projects').setAttribute('aria-pressed', String(byProject));
+  // ── The bar ──
+
+  function setIcon(button, name, label, on = false) {
+    const icon = button.querySelector('svg');
+    icon.querySelector('use').setAttribute('href', `#i-${name}`);
+    icon.classList.toggle('on', on);
+    button.setAttribute('aria-label', label);
+    button.title = label;
   }
 
-  for (const button of viewSwitch.querySelectorAll('button')) {
-    button.addEventListener('click', () => {
-      const grouped = button.id === 'view-projects';
-      if (byProject === grouped) return;
-      setView(grouped);
-      loadDocuments();
-      window.scrollTo({ top: 0 });
-    });
+  function renderBar() {
+    bar.hidden = !current;
+    renderThemeColor();
+    if (!current) return;
+    const trashed = Boolean(current.deletedAt);
+    const unread = isUnread(current);
+    const hasNext = Boolean(nextUnread()) || hiddenUnread() > Number(current.isUnread && !currentRow());
+    const [title, project] = $('reader-name').children;
+    title.textContent = current.title;
+    project.textContent = current.projectName;
+
+    const read = $('reader-read');
+    read.hidden = trashed;
+    read.classList.toggle('done', !unread);
+    const failed = Boolean(frames.get(current.id)?.failed) && !isOnScreen(current);
+    read.disabled = unread && failed;
+    read.setAttribute('aria-busy', String(moving || (unread && !trashed && !failed && !canBeRead(current))));
+    const onward = hasNext && !inTrash();
+    if (small.matches) {
+      read.textContent = unread ? (onward ? '既読にして次へ' : '既読にして戻る') : onward ? '次の未読へ' : '一覧へ';
+      read.removeAttribute('title');
+    } else {
+      read.textContent = unread ? (onward ? '既読にして次へ' : '既読にする') : '既読';
+      if (!unread) read.prepend(createIcon('check'));
+      read.title = unread ? 'M キー' : '未読に戻す';
+    }
+    $('reader-restore').hidden = !trashed;
+    const star = $('reader-star');
+    star.hidden = trashed;
+    const favorite = isFavorite(current);
+    setIcon(star, 'star', favorite ? 'お気に入りから外す' : 'お気に入りに入れる', favorite);
+    star.setAttribute('aria-pressed', String(favorite));
+    setIcon($('reader-wide'), wide ? 'narrow' : 'wide', wide ? '一覧を表示' : '全画面');
+    const { before, after } = afterCurrent();
+    $('reader-prev').disabled = inTrash() || !(before.length || trail.length);
+    $('reader-next').disabled = inTrash() || !(after.length || list.nextCursor);
   }
+
+  function setWide(on) {
+    wide = on;
+    app.classList.toggle('wide', on);
+    listEl.inert = on || (small.matches && reading);
+    renderBar();
+    const row = currentRow();
+    if (!on && !small.matches && row) reveal(row);
+  }
+
+  const onBar = (id, action) => $(id).addEventListener('click', (event) => {
+    action(event);
+    // Space scrolls the document next. It must not press the same button again.
+    if (event.detail && bar.contains(document.activeElement)) document.activeElement.blur();
+  });
+  onBar('reader-back', leaveReading);
+  onBar('reader-prev', () => {
+    if (!small.matches || !trail.length) return step(-1);
+    const doc = trail.pop();
+    const listed = findDoc(doc.id);
+    if (listed) return openDoc(listed, { back: true });
+    // It left the list, so it can have changed or be gone. Without a connection its frame may still be there.
+    const isHere = watchReader();
+    return moveOnce(async () => {
+      const found = await refetch(doc.id, 'all').catch(() => doc);
+      if (!isHere()) return;
+      if (found) openDoc(found, { back: true });
+      else showToast(`「${doc.title}」は別の端末でゴミ箱に移動されたか、削除されました`);
+    });
+  });
+  onBar('reader-next', () => step(1));
+  onBar('reader-read', () => {
+    // The next document has just appeared under the pointer: a second press was not meant for it.
+    if (moving || performance.now() - openedAt < 400 || (isUnread(current) && !canBeRead(current))) return;
+    if (inTrash() && small.matches) {
+      if (isUnread(current)) setRead(current, true);
+      leaveReading();
+    } else if (inTrash()) setRead(current, isUnread(current));
+    else if (isUnread(current) || small.matches) readOnward();
+    else setRead(current, false);
+  });
+  // Holding Enter presses a button again and again, each time in the next document.
+  $('reader-read').addEventListener('keydown', (event) => {
+    if (event.repeat && event.key === 'Enter') event.preventDefault();
+  });
+  onBar('reader-restore', () => pressRestore(current));
+  onBar('reader-star', () => toggleFavorite(current));
+  onBar('reader-wide', () => setWide(!wide));
+  $('reader-menu').addEventListener('click', (event) => openRowMenu(current, event.currentTarget));
+
+  // ── Leaving a list and coming back ──
+
+  function place() {
+    const usable = !waitingForList && !listError;
+    const here = {
+      view: { ...view }, list: usable ? list : null, doc: current, id: current?.id, picked,
+      depth: pages.parameters(view) === list.params ? pages.depth(list) : null,
+      top: scroller.scrollTop, anchor: anchorRow(),
+      // While a message stands in for the list, the place is the one it leads to.
+      ...arrival?.place,
+    };
+    return { ...here, isSought: Boolean(sought) && sought === here.id };
+  }
+
+  const offsetOf = (row) => row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+
+  /** A row in view, best the open one. What is added above it later must not move it. */
+  function anchorRow() {
+    const inView = (row) => row && offsetOf(row) >= 0 && offsetOf(row) + row.offsetHeight <= scroller.clientHeight;
+    const row = [currentRow(), ...rows()].find(inView);
+    return row ? { id: row.dataset.docId, offset: offsetOf(row) } : null;
+  }
+
+  function returnToTop({ top, anchor }) {
+    scroller.scrollTop = top;
+    const row = anchor && rowFor(anchor.id);
+    if (row) scroller.scrollTop += offsetOf(row) - anchor.offset;
+  }
+
+  /** A changed view starts at its top, with something from it open. */
+  function look() {
+    sought = null;
+    arrival = {
+      run() {
+        scroller.scrollTop = 0;
+        settle();
+      },
+    };
+    return loadDocuments();
+  }
+
+  function settle() {
+    const row = currentRow();
+    if (small.matches || inTrash()) return;
+    if (row) return reveal(row);
+    const all = rows();
+    const doc = firstUnread(all) ?? all.map(rowDoc).find(opensByItself);
+    if (doc) openDoc(doc);
+  }
+
+  /** The document the reader chose, which stays open when a search or filter ends. */
+  const chosenDoc = () => picked && current && !current.deletedAt ? current : null;
+
+  /** Returns to a remembered place. A document chosen on the way stays open, and its row comes into view. */
+  function comeBack(to) {
+    Object.assign(view, to.view);
+    const kept = chosenDoc();
+    if (!kept) picked = Boolean(to.picked);
+    sought = kept?.id ?? (to.isSought ? to.id : null);
+    const openAgain = () => {
+      // A fresh answer also tells whether the document is still there.
+      const doc = findDoc(to.id) ?? (to.list ? to.doc : null);
+      if (small.matches) {
+        // A preview from the trash ends with it.
+        if (current?.deletedAt || to.isSought) {
+          current = doc ?? null;
+          mark();
+          renderBar();
+        }
+      } else if (doc) {
+        openDoc(doc, { stay: true });
+      } else {
+        settle();
+      }
+    };
+    let left; // where the list was left without the row in question
+    const run = () => {
+      returnToTop(to);
+      left = { top: scroller.scrollTop, anchor: anchorRow() };
+      if (!kept) openAgain();
+      const row = sought && currentRow();
+      if (!row) return;
+      row.scrollIntoView({ block: 'center' });
+      sought = null;
+    };
+    // Kept for the list that arrives in the end, whatever happens to the one asked for first.
+    const find = () => sought && current?.id === sought && reachRow(current, left);
+    if (!to.list) {
+      const { depth, top, anchor, id, doc } = to;
+      const staysOpen = kept || (small.matches && !current?.deletedAt && !to.isSought);
+      arrival = {
+        depth, returnId: id, place: { depth, top, anchor, ...(!staysOpen && { id, doc }) },
+        run: () => { run(); find(); },
+      };
+    } else {
+      pendingList?.controller.abort();
+      clearTimeout(searchTimer);
+      waitingForList = false;
+      listError = null;
+      list = to.list;
+      render();
+      run();
+      arrival = { run: find };
+    }
+    return loadDocuments({ revalidate: Boolean(to.list) });
+  }
+
+  /**
+   * The open document can lie below the loaded pages. Without a row, reading goes on from where it would be.
+   * `left` is the place of the list: a reader who has scrolled on since then is not taken away.
+   */
+  async function reachRow(doc, left) {
+    const { id, updatedAt, projectId } = doc;
+    const { params } = list;
+    const grouped = list.groups.length > 0;
+    const isHere = () => current?.id === id && list.params === params && !waitingForList && !listError && !inTrash();
+    const isOlder = (doc) => Date.parse(doc?.updatedAt) < Date.parse(updatedAt);
+    const isBelow = () => {
+      if (!grouped) return !isOlder(list.documents.at(-1));
+      const group = list.groups.find((item) => item.projectId === projectId);
+      return matchesFilter(current) && (!group?.expanded || !isOlder(group.documents.at(-1)));
+    };
+    while (isHere() && !currentRow() && isBelow()) {
+      const drawn = cards;
+      if (await (grouped ? cards?.moreOf(projectId) : cards?.more()) || cards !== drawn) continue;
+      if (!pendingList) break;
+      // A change saved meanwhile asked for the list again. Carry on from there.
+      arrival ??= { run: () => reachRow(doc, left) };
+      return;
+    }
+    if (sought === id) sought = null;
+    if (!isHere()) return;
+    const row = currentRow();
+    if (row) {
+      const anchor = left.anchor && rowFor(left.anchor.id);
+      const isStill = scroller.scrollTop === left.top || (anchor && Math.abs(offsetOf(anchor) - left.anchor.offset) < 2);
+      if (isStill) row.scrollIntoView({ block: 'center' });
+      return;
+    }
+    const all = rows();
+    const near = grouped ? all.filter((item) => rowDoc(item).projectId === projectId) : all;
+    const older = near.find((item) => isOlder(rowDoc(item)));
+    currentIndex = older ? all.indexOf(older) : all.indexOf(near.at(-1)) + 1;
+    around = [];
+    renderBar();
+  }
+
+  function rememberPlace() {
+    if (!isPlain()) return;
+    places.filter = place();
+    picked = false;
+  }
+
+  function changeView(change) {
+    rememberPlace();
+    Object.assign(view, change);
+    const to = places.filter;
+    if (isPlain() && to && to.view.byProject === view.byProject) {
+      places.filter = null;
+      return comeBack(to);
+    }
+    // Without the tab, project or tag there are more documents to see, among them the chosen one.
+    const isWider = change.filter === 'all' || (change.project === null && change.tag === null);
+    return isWider ? showChosen() : look();
+  }
+
+  /** Shows the present view with the chosen document in it, or else from its top. */
+  const showChosen = () => chosenDoc() ? comeBack({ view: { ...view }, list: null, depth: null, top: 0 }) : look();
+
+  function chooseTab(filter) {
+    if (filter === view.filter) {
+      scroller.scrollTo({ top: 0, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+      return;
+    }
+    if (!view.query) writeStorage('localStorage', FILTER_STORAGE_KEY, filter);
+    changeView({ filter });
+  }
+
+  const clearScope = () => changeView({ project: null, tag: null });
+
+  // Searching looks through every document of the chosen project or tag, whatever tab was open.
+  function openBestMatch() {
+    scroller.scrollTop = 0;
+    // The reader went into a document while the results were on their way.
+    if (picked) return;
+    const doc = !small.matches && rowDoc(rows()[0]);
+    if (opensByItself(doc)) openDoc(doc);
+  }
+
+  function search(value) {
+    const query = value.trim();
+    if (!query) return endSearch();
+    if (query === view.query.trim()) return;
+    if (!places.search) {
+      places.search = place();
+      view.filter = 'all';
+    }
+    picked = false;
+    sought = null;
+    view.query = query;
+    pendingList?.controller.abort();
+    arrival = { run: openBestMatch };
+    waitingForList = true;
+    render();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(loadDocuments, 180);
+  }
+
+  function endSearch() {
+    searchInput.value = '';
+    const to = places.search;
+    places.search = null;
+    if (!to) return;
+    const { project, tag } = view;
+    const sameScope = project?.id === to.view.project?.id && tag === to.view.tag;
+    if (sameScope) return comeBack(to);
+    // A project chosen while searching stays chosen. Leaving it goes back to the place before both.
+    const from = to.view.filter === 'trash' ? leaveTrash() : to;
+    Object.assign(view, from.view);
+    if (isPlain()) places.filter = from;
+    Object.assign(view, { project, tag });
+    return showChosen();
+  }
+
+  function openTrash() {
+    let from = place();
+    if (places.search) {
+      // The trash ends the search. A document found by it is still there afterwards.
+      from = { ...places.search, kept: chosenDoc() };
+      places.search = null;
+      searchInput.value = '';
+    }
+    // The search had started in the trash.
+    if (from.view.filter === 'trash') from = leaveTrash();
+    places.trash = from;
+    picked = false;
+    sought = null;
+    Object.assign(view, from.view, { filter: 'trash' });
+    arrival = { run: () => { scroller.scrollTop = 0; } };
+    loadDocuments();
+  }
+
+  function leaveTrash() {
+    const from = places.trash ?? { view: { ...view, filter: 'all' }, list: null, depth: null, top: 0 };
+    places.trash = null;
+    Object.assign(view, from.view);
+    return from;
+  }
+
+  function closeTrash() {
+    const to = leaveTrash();
+    const { kept } = to;
+    // A document opened and restored in the trash was chosen last.
+    if (kept && !chosenDoc()) {
+      // After a reload only its id is known, and the list has to bring it along.
+      if (!kept.version) return comeBack({ ...to, list: null, doc: undefined, id: kept.id, picked: true, isSought: true });
+      picked = true;
+      openDoc(kept, { quiet: true, stay: true });
+    }
+    return comeBack(to);
+  }
+
+  // ── Dialogs and menus ──
 
   const anyModalOpen = () => Boolean(document.querySelector('dialog[open]'));
+  // Safari ends a Japanese conversion before it sends the key that confirmed or cancelled it.
+  const isComposing = (event) => event.isComposing || event.keyCode === 229;
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || isComposing(event)) return;
     const dialog = event.target.closest('dialog[open]');
     if (!dialog) return;
     const controls = [...dialog.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex]')]
       .filter((el) => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length);
     if (!controls.length) return;
     event.preventDefault();
-    const current = controls.indexOf(document.activeElement);
-    const next = event.shiftKey ? (current <= 0 ? controls.length : current) - 1 : (current + 1) % controls.length;
+    const index = controls.indexOf(document.activeElement);
+    const next = event.shiftKey ? (index <= 0 ? controls.length : index) - 1 : (index + 1) % controls.length;
     controls[next].focus();
   }, true);
 
-  const dismissSwipe = setupSwipes();
-  const actions = { $, api, loadDocuments, showToast, getProjects: () => list.projects };
-  const openReplaceUploadModal = setupUploads({ ...actions, anyModalOpen, getProjectId: () => projectFocus?.id });
-  const openMoveModal = setupProjectMoves(actions);
-  const { trashDoc, restoreDoc, openDeleteModal } = setupTrash(actions);
-
-  const openRowMenu = setupRowMenu({
-    $, showToast, patchDocState, openMoveModal, openReplaceUploadModal, trashDoc, restoreDoc, openDeleteModal,
-  });
-
-  function scheduleSearch(value) {
-    returnPoint = null;
-    pendingList?.controller.abort();
-    searchQuery = value;
-    expandedDocId = null;
-    list.etag = null;
-    waitingForList = true;
-    render();
-    clearTimeout(searchTimer);
-    if (value.trim()) searchTimer = setTimeout(loadDocuments, 180);
-    else loadDocuments();
+  const leaving = new Set(); // on their way to the trash or deleted from here
+  /** The open document can be the one that goes to the trash, comes back or is deleted. */
+  function beforeRemoval(doc) {
+    let wasOpen = false;
+    let replacement;
+    const all = rows().map((row) => row.dataset.docId);
+    const index = all.indexOf(doc.id);
+    const former = index < 0 ? formerIndex(rows()) : index;
+    const neighbors = [all[index < 0 ? former : former + 1], all[former - 1]];
+    return {
+      async done() {
+        // The reader can have opened or left it while the request ran.
+        wasOpen = current?.id === doc.id;
+        forgetUnsaved(...kindsOf(doc.id));
+        dropFrame(doc.id);
+        trail = trail.filter((item) => item.id !== doc.id);
+        for (const target of Object.values(places)) {
+          if (!target) continue;
+          target.list = null;
+          if (target.id === doc.id) target.id = target.doc = undefined;
+          if (target.kept?.id === doc.id) target.kept = null;
+        }
+        if (!wasOpen) return;
+        // What takes its place was not chosen by the reader.
+        picked = false;
+        const isHere = (item) => item && item.id !== doc.id && opensByItself(item);
+        const next = neighbors.map((id) => id && rowDoc(rowFor(id))).find(isHere)
+          ?? rows().map(rowDoc).find(isHere) ?? (inTrash() ? places.trash?.doc : null);
+        if (next) openDoc(next, { quiet: true });
+        else closeDocument();
+        if (reading) leaveReading();
+        // It was the last one in this view: go back a step, as an empty list is of no use.
+        const isEmpty = () => !small.matches && !inTrash() && !isPlain() && !waitingForList && !listError && !rows().length;
+        if (isEmpty() && places.search) await endSearch();
+        if (isEmpty()) await changeView({ filter: 'all', project: null, tag: null });
+        replacement = current?.id;
+      },
+      undone(live) {
+        // Unless the reader opened another one since.
+        if (wasOpen && !reading && current?.id === replacement) openDoc(findDoc(live.id) ?? live, { quiet: true, back: true });
+      },
+      restored(live) {
+        if (current?.id !== live.id) return;
+        current = live;
+        // "Mark as read" has just appeared under the pointer.
+        openedAt = performance.now();
+        renderBar();
+      },
+    };
   }
 
-  const { closeSearch, setSearching } = setupSearch({
-    searchInput, searchToggle, searchClear: $('search-clear'), scheduleSearch,
+  /** After an upload or a replacement, the document opens beside the list. */
+  async function showSaved(doc, created) {
+    if (created) {
+      searchInput.value = '';
+      Object.assign(places, { filter: null, search: null, trash: null });
+      Object.assign(view, { query: '', tag: null });
+      if (view.project && view.project.id !== doc.projectId) view.project = null;
+      // A new document is unread, so it shows up in that tab as well.
+      if (view.filter !== 'unread') view.filter = 'all';
+    }
+    picked = true;
+    arrival = null;
+    dropFrame(doc.id);
+    // The reader made this version.
+    noteSeen(doc.id, doc.updatedAt);
+    await loadDocuments();
+    openDoc(findDoc(doc.id) ?? doc);
+  }
+
+  const dismissSwipe = setupSwipes({
+    small, onHold: (row) => openRowMenu(rowDoc(row), row.querySelector('.row-more')),
+  });
+  const actions = {
+    $, api, isRefused, loadDocuments, loadLatest, showToast, perform, noteUndo, returnUndo, canUndo, forgetUndo,
+    getProjects: () => list.projects,
+  };
+  const openUploadForReplacement = setupUploads({ ...actions, showSaved, anyModalOpen, getProjectId: () => view.project?.id });
+  /** Another device's change must not be overwritten by a reader who still sees the version before it. */
+  function openReplaceUploadModal(doc) {
+    if (!sawOlder(doc) && !showsOlder(doc)) return openUploadForReplacement(doc);
+    showToast('この資料は更新されています。最新版を確認してから差し替えてください', { label: '最新版を表示', onClick: () => showLatest(doc) });
+  }
+  const openMoveModal = setupProjectMoves({ ...actions, replaceDocInState });
+  // Search results come without the number of documents in the trash.
+  const countTrash = (change) => {
+    if (trashCount !== null) trashCount += change;
+  };
+  const { trashDoc, restoreDoc, pressRestore, openDeleteModal } = setupTrash({
+    ...actions, beforeRemoval, countTrash, leaving, stateSaved,
+  });
+  const { openMenu, openChoices } = setupMenus({ $, small });
+  const openRowMenu = setupRowMenu({
+    $, openMenu, showToast, isUnread, isFavorite, documentHref, setRead, setFavorite,
+    openMoveModal, openReplaceUploadModal, trashDoc, restoreDoc, openDeleteModal, notePdf,
   });
 
-  $('brand').addEventListener('click', () => {
-    returnPoint = null;
-    setView(false);
-    projectFocus = null;
-    focusTag = null;
-    expandedDocId = null;
-    setActiveFilter('all');
-    if (searchQuery) closeSearch();
-    else loadDocuments();
-    window.scrollTo({ top: 0 });
+  $('brand').addEventListener('click', (event) => openMenu($('app-menu'), event.currentTarget));
+  $('menu-trash').addEventListener('click', () => {
+    $('app-menu').close();
+    if (!inTrash()) openTrash();
   });
+
+  let scopes = null; // the filter menu's contents, kept while the same list is on screen
+  let loadingScopes = false;
+  async function openFilterMenu(button) {
+    if (loadingScopes) return;
+    if (scopes?.list !== list) {
+      loadingScopes = true;
+      try {
+        scopes = { list, ...await api('/api/owner/scopes') };
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : '絞り込みの候補を読み込めませんでした');
+        return;
+      } finally {
+        loadingScopes = false;
+      }
+      // The reader went on in the meantime.
+      if (reading || inTrash() || anyModalOpen()) return;
+    }
+    const { projects, tags } = scopes;
+    // A project shows its own documents by date, and so do search results.
+    const grouped = view.byProject && !view.project;
+    openChoices(button, 'プロジェクトとタグで絞り込む', [
+      {
+        kind: 'pair',
+        items: view.query.trim() ? [] : [['更新順', false], ['プロジェクト別', true]].map(([label, byProject]) => ({
+          label, checked: grouped === byProject,
+          onSelect: () => grouped === byProject || changeView(byProject ? { byProject, project: null } : { byProject }),
+        })),
+      },
+      {
+        // A tab that made room for a long name stays within reach.
+        items: chipsEl.querySelector('[data-filter="favorite"]').getClientRects().length ? []
+          : [{ label: FILTER_LABELS.favorite, checked: false, onSelect: () => chooseTab('favorite') }],
+      },
+      {
+        items: projects.filter((project) => project.documentCount).map(({ id, name, documentCount }) => ({
+          label: name, count: documentCount, checked: view.project?.id === id,
+          onSelect: () => changeView({ project: { id, name }, tag: null }),
+        })),
+      },
+      {
+        kind: 'tagset',
+        items: tags.map(({ name }) => ({
+          label: `#${name}`, checked: Boolean(view.tag) && tagKey(view.tag) === tagKey(name),
+          onSelect: () => changeView({ tag: name, project: null }),
+        })),
+      },
+    ]);
+  }
+
+  const findSection = (label) => [...tilesEl.querySelectorAll('.theme')].find((section) => section.dataset.label === label);
+
+  /** A period (or project) heading lists every heading and jumps there, also past the loaded pages. */
+  async function openHeadings(button, label) {
+    const grouped = list.groups.length > 0;
+    while (grouped && list.nextCursor && await cards?.more());
+    // A change since then has drawn the list again.
+    if (!button.isConnected) button = findSection(label)?.querySelector(':is(.dhead, .th) button');
+    if (!button) return;
+    const headings = grouped ? list.groups.map((group) => [group.projectName, group.count]) : [...list.periods];
+    openChoices(button, '見出しへ移動', [{
+      items: headings.map(([name, count]) => ({ label: name, count, checked: name === label, onSelect: () => jumpTo(name) })),
+    }]);
+  }
+
+  async function jumpTo(label) {
+    while (!findSection(label) && await cards?.more());
+    const section = findSection(label);
+    if (!section) return;
+    const head = small.matches ? 0 : chipsEl.offsetHeight;
+    scroller.scrollTop += section.getBoundingClientRect().top - scroller.getBoundingClientRect().top - head;
+  }
+
+  // ── Input ──
+
+  chipsEl.addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    // A second tap on "back" lands on what was behind the document.
+    if (!button || performance.now() - leftAt < 400) return;
+    if (button.dataset.filter) chooseTab(button.dataset.filter);
+    else if (button.id === 'trash-close') closeTrash();
+    else if (button.id === 'scope-clear') clearScope();
+    else if (button.id === 'scope-open') openFilterMenu(button);
+    // Pressed with the keyboard, the button that ends a filter or the trash hides itself.
+    if (!event.detail && button.hidden) $('scope-open').focus();
+  });
+
+  tilesEl.addEventListener('click', (event) => {
+    const row = event.target.closest('.row-wrap');
+    const doc = rowDoc(row);
+    if (!doc || event.defaultPrevented) return;
+    const button = event.target.closest('[data-action]');
+    if (button?.dataset.action === 'menu') return openRowMenu(doc, button);
+    if (button?.dataset.action === 'swipe-read') {
+      dismissSwipe();
+      return setRead(doc, isUnread(doc));
+    }
+    // With a modifier key the link opens in a new tab, as everywhere else.
+    if (button || !event.target.closest('a.row')) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return notePdf(doc);
+    event.preventDefault();
+    picked = true;
+    openDoc(doc, { press: true });
+  });
+  tilesEl.addEventListener('auxclick', (event) => {
+    // The middle button opens a new tab, too.
+    if (event.button === 1 && event.target.closest('a.row')) notePdf(rowDoc(event.target.closest('.row-wrap')));
+  });
+  tilesEl.addEventListener('contextmenu', (event) => {
+    const row = event.target.closest('.row-wrap');
+    if (!row) return;
+    event.preventDefault();
+    if (!small.matches) openRowMenu(rowDoc(row), row.querySelector('.row-more'), { x: event.clientX, y: event.clientY });
+  });
+
+  searchInput.addEventListener('input', () => search(searchInput.value));
+  $('search-clear').addEventListener('click', () => {
+    endSearch();
+    searchInput.focus();
+  });
+
+  function enterDocument() {
+    const { element } = frames.get(current.id) ?? {};
+    if (current.format === 'pdf') return element?.querySelector('a').click();
+    if (!element?.classList.contains('on')) return;
+    pressedAt = performance.now();
+    element.focus();
+    element.contentDocument.getElementById('document-sandbox').focus();
+  }
+
+  function onEscape(event) {
+    if (dismissSwipe()) return;
+    if (reading) return leaveReading();
+    const typing = event.target === searchInput;
+    if (wide && !typing) return setWide(false);
+    if (typing || view.query) {
+      event.preventDefault();
+      endSearch();
+      return searchInput.blur();
+    }
+    if (inTrash()) return closeTrash();
+    if (view.project || view.tag) return clearScope();
+    if (!toastEl.hidden) leaveToast();
+  }
+
+  const KEYS = {
+    j: (event) => step(1, event.repeat),
+    k: (event) => step(-1, event.repeat),
+    // Two quick presses were meant for one document.
+    m: (event) => event.repeat || performance.now() - readOnAt < 400 || readOnward(),
+    s: (event) => event.repeat || toggleFavorite(current),
+    f: () => setWide(!wide),
+  };
+
+  /** In a narrow window the arrow keys scroll what is in front. */
+  function scrollWithKeys(event) {
+    if (reading) {
+      event.preventDefault();
+      if (current.format !== 'pdf') enterDocument();
+    } else if (document.activeElement === document.body) {
+      event.preventDefault();
+      scroller.scrollBy({ top: event.key === 'ArrowDown' ? 40 : -40 });
+    }
+  }
 
   window.addEventListener('keydown', (event) => {
-    if (event.isComposing || anyModalOpen()) return;
-    if (event.key === 'Escape') {
-      if (dismissSwipe()) return;
-      if (event.target === searchInput || searchQuery) {
-        event.preventDefault();
-        closeSearch();
-        return;
-      }
-      if (projectFocus || focusTag) { leaveFocus(); return; }
-      hideToast();
-    }
-    if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      if (event.target?.matches('input, textarea, select, [contenteditable]')) return;
+    if (isComposing(event) || anyModalOpen()) return;
+    const typing = event.target === searchInput;
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (key === 'Escape') return onEscape(event);
+    if ((event.metaKey || event.ctrlKey) && key === 'z' && !event.shiftKey && !typing) {
       event.preventDefault();
-      searchInput.focus();
+      return undo();
     }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+      if (small.matches && !typing) return scrollWithKeys(event);
+      if (inTrash() || small.matches) return;
+      event.preventDefault();
+      return step(key === 'ArrowDown' ? 1 : -1, event.repeat);
+    }
+    if (typing) {
+      // Enter keeps the results and gives the keys back to the list.
+      if (key === 'Enter') searchInput.blur();
+      return;
+    }
+    const focused = document.activeElement;
+    if (key === 'Enter' && !small.matches && current
+      && (focused === document.body || focused === pane || focused.matches('.now a.row'))) {
+      event.preventDefault();
+      return enterDocument();
+    }
+    if (key === '/') {
+      event.preventDefault();
+      if (wide) setWide(false);
+      searchInput.focus();
+      return searchInput.select();
+    }
+    if (!Object.hasOwn(KEYS, key) || small.matches || !current || (inTrash() && key !== 'f')) return;
+    event.preventDefault();
+    KEYS[key](event);
+    // After Shift+Tab a button of the bar can have the focus. Enter now means the next document.
+    if ('jkm'.includes(key) && bar.contains(document.activeElement)) pane.focus({ preventScroll: true });
   });
+
+  // A press inside the document moves the keyboard there. Coming back over the list or bar brings it home.
+  let pointer = null;
+  let restedAt = null; // the pointer when the document took the focus
+  for (const type of ['pointerover', 'pointermove', 'pointerdown']) {
+    window.addEventListener(type, ({ clientX, clientY }) => { pointer = { clientX, clientY }; }, true);
+  }
+  const leaveFrame = ({ clientX, clientY }) => {
+    if (document.activeElement?.tagName !== 'IFRAME') return;
+    // The pointer can still lie on the row that was opened, and a closing menu puts a resting one on the list.
+    // A nudge is not a wish to come back.
+    if (restedAt && Math.hypot(clientX - restedAt.clientX, clientY - restedAt.clientY) < 3) return;
+    document.activeElement.blur();
+    window.focus();
+  };
+  for (const element of [listEl, bar]) {
+    for (const type of ['pointerenter', 'pointermove']) element.addEventListener(type, leaveFrame);
+  }
+
+  // A document that was pressed once can take the focus later on. Do not let it read along when it is
+  // hidden or behind a dialog, or in the middle of a search.
+  let homeFocus = null;
+  let leftSearchAt = -1e4;
+  searchInput.addEventListener('blur', () => { leftSearchAt = performance.now(); });
+  document.addEventListener('focusin', ({ target }) => {
+    if (target.tagName !== 'IFRAME') homeFocus = target;
+  });
+  function takeFocusBack(target = homeFocus?.isConnected ? homeFocus : pane) {
+    document.activeElement?.blur();
+    window.focus();
+    target.focus({ preventScroll: true });
+  }
+  window.addEventListener('blur', () => {
+    const frame = document.activeElement;
+    if (frame?.tagName !== 'IFRAME') return;
+    restedAt = pointer;
+    // The keys follow only a change made after this event.
+    if (frame.closest('[inert]') || anyModalOpen()) return setTimeout(takeFocusBack);
+    // Without scripts a document gets the focus only from the reader.
+    const isSuspect = performance.now() - leftSearchAt < 100
+      && sandboxOf(frames.get(current?.id))?.sandbox.contains('allow-scripts');
+    if (!isSuspect) {
+      picked = true;
+      return;
+    }
+    // This page never hears of a press inside the document. The document's own notice follows in a moment.
+    setTimeout(() => {
+      if (document.activeElement !== frame) return;
+      if (performance.now() - pressedAt < 400) picked = true;
+      else takeFocusBack();
+    }, 100);
+  });
+
+  // ── Returning to this page ──
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      loadDocuments({ revalidate: true });
-    }
+    if (document.visibilityState === 'visible') return loadDocuments({ revalidate: true });
+    // A phone can end the page from here on without another word.
+    saveView();
+    finishSaving();
   });
+  window.addEventListener('pagehide', saveView);
 
-  const READER_KEY = 'my-library:reader';
-  tilesEl.addEventListener('click', (event) => {
-    const link = event.target.closest('a.row');
-    if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const row = link.closest('.row-wrap');
-    const rows = [...tilesEl.querySelectorAll('.row-wrap')];
-    const index = rows.indexOf(row);
-    const point = {
-      id: row.dataset.docId,
-      next: rows[index + 1]?.dataset.docId,
-      previous: rows[index - 1]?.dataset.docId,
-      top: row.getBoundingClientRect().top,
-      activeFilter, byProject, projectFocus, focusTag, depth: pages.depth(list), searchQuery, expandedDocId,
-      expandedProjects: [...expandedProjects],
+  function saveView() {
+    // Until the list is there, what was saved before is still the place to return to.
+    if (arrival?.isRestoring) return;
+    // Lists and documents stay out of the browser's storage. Only the way to ask for them again is kept.
+    const strip = (from) => from && {
+      view: from.view, depth: from.depth, top: from.top, anchor: from.anchor, id: from.id, picked: from.picked,
+      kept: from.kept && { id: from.kept.id }, isSought: from.isSought,
     };
-    history.replaceState({ ...history.state, reader: point }, '');
-    try {
-      sessionStorage.setItem(READER_KEY, JSON.stringify(point));
-    } catch {
-      // Browsers can disable storage. History back still has its own copy.
-    }
-  });
-
-  function readerReturn() {
-    const match = location.hash.match(/^#(read|from)=([a-z0-9_-]{6,64})$/i);
-    if (!match) {
-      if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward') return history.state?.reader;
-      return;
-    }
-    history.replaceState(null, '', location.pathname + location.search);
-    try {
-      const saved = sessionStorage.getItem(READER_KEY);
-      sessionStorage.removeItem(READER_KEY);
-      if (!saved) return;
-      const point = JSON.parse(saved);
-      if (point?.id === match[2] && Array.isArray(point.expandedProjects) && typeof point.searchQuery === 'string') {
-        return { ...point, markedRead: match[1] === 'read' };
-      }
-    } catch {
-      return;
-    }
+    const { before, after } = afterCurrent();
+    writeStorage('sessionStorage', VIEW_KEY, JSON.stringify({
+      ...strip(place()), expanded: [...expandedProjects], reading, wide, seen: [...seen].slice(-SEEN_LIMIT),
+      // The open row can be gone on return, e.g. once its document was read on its own page.
+      next: after[0]?.dataset.docId, previous: before.at(-1)?.dataset.docId,
+      places: Object.fromEntries(Object.entries(places).map(([name, from]) => [name, strip(from)])),
+    }));
   }
 
-  function restoreReaderPosition(point) {
-    const row = rowFor(point.id) ?? (point.next && rowFor(point.next)) ?? (point.previous && rowFor(point.previous));
-    if (row) {
-      row.querySelector('a.row').focus({ preventScroll: true });
-      window.scrollBy({ top: row.getBoundingClientRect().top - point.top, behavior: 'instant' });
-    } else {
-      $('list-title').focus();
-    }
-    if (!point.markedRead) return;
-    const doc = list.returnDocument ?? list.documents.find((item) => item.id === point.id);
-    if (doc?.isRead) {
-      showToast('既読にしました', { label: '元に戻す', onClick: () => patchDocState(doc, { isRead: false }, true) });
-    } else if (doc) {
-      showToast('最新版は未読です。内容を確認してください');
-    }
+  function savedView() {
+    const text = readStorage('sessionStorage', VIEW_KEY);
+    if (!text) return null;
+    const saved = JSON.parse(text);
+    return typeof saved?.view?.query === 'string' && Array.isArray(saved.expanded) ? saved : null;
   }
 
-  let returnPoint = readerReturn();
-  if (returnPoint) {
-    activeFilter = returnPoint.activeFilter;
-    setView(returnPoint.byProject);
-    projectFocus = returnPoint.projectFocus;
-    focusTag = returnPoint.focusTag;
-    expandedDocId = returnPoint.expandedDocId;
-    for (const id of returnPoint.expandedProjects) expandedProjects.add(id);
-    searchQuery = returnPoint.searchQuery;
-    searchInput.value = searchQuery;
-    if (searchQuery.trim()) setSearching(true);
+  /** The first screen: the newest unread document that can be read right here, else the one left open last time. */
+  function openFirst() {
+    if (small.matches) return;
+    const all = rows().map(rowDoc).filter(opensByItself);
+    const unread = all.filter(isUnread);
+    const last = opensByItself(list.returnDocument) ? list.returnDocument : null;
+    const doc = unread.find((item) => item.format !== 'pdf') ?? last ?? unread[0] ?? all[0];
+    if (doc) openDoc(doc, { stay: true });
   }
-  loadDocuments();
+
+  function start() {
+    const visited = location.hash.match(/^#(read|from)=([a-z0-9_-]{6,64})$/i);
+    const { type } = performance.getEntriesByType('navigation')[0] ?? {};
+    const saved = visited || type === 'reload' || type === 'back_forward' ? savedView() : null;
+    if (visited) history.replaceState(history.state, '', location.pathname + location.search);
+    if (saved) {
+      Object.assign(view, saved.view);
+      Object.assign(places, saved.places);
+      for (const id of saved.expanded) expandedProjects.add(id);
+      for (const [id, updatedAt] of saved.seen ?? []) noteSeen(id, updatedAt);
+      picked = saved.picked;
+      searchInput.value = view.query;
+      setWide(saved.wide);
+    }
+    const lastOpen = readStorage('localStorage', LAST_OPEN_KEY);
+    const id = visited?.[2] ?? saved?.id;
+    if (!visited && saved?.isSought) sought = id;
+    arrival = {
+      isRestoring: Boolean(saved),
+      place: saved && { depth: saved.depth, top: saved.top, anchor: saved.anchor, id },
+      depth: saved?.depth,
+      returnId: id ?? (/^[a-z0-9_-]{6,64}$/i.test(lastOpen ?? '') ? lastOpen : null),
+      run() {
+        if (saved) returnToTop(saved);
+        const held = list.documents.find((item) => frozen.has(item.id));
+        if (held) showToast(`前回「${held.title}」を開いたときに画面が止まったため、自動では開いていません`);
+        const doc = id && !frozen.has(id) && findDoc(id);
+        const near = doc && saved?.id === id && !rowFor(id) ? rowFor(saved.next ?? '') ?? rowFor(saved.previous ?? '') : null;
+        if (near) {
+          currentIndex = rows().indexOf(near) + Number(near.dataset.docId !== saved.next);
+          around = [];
+        }
+        if (!doc) {
+          openFirst();
+        } else if (!small.matches) {
+          openDoc(doc, { stay: Boolean(saved) && !visited });
+        } else if (visited) {
+          current = doc;
+          showRow(mark() ?? near);
+        } else if (saved.reading) {
+          withoutSliding(() => openDoc(doc));
+        } else {
+          current = doc;
+          mark();
+        }
+        if (doc && sought === id) reachRow(doc, { top: scroller.scrollTop, anchor: anchorRow() });
+        if (visited?.[1] !== 'read' || !doc) return;
+        if (doc.isRead) {
+          showToast('既読にしました', noteUndo(createUndo((retry) => patchDocState(doc, { isRead: false }, retry))));
+        }
+        else showToast('最新版は未読です。内容を確認してください');
+      },
+    };
+    applyReading(false);
+    applyPaper(DEFAULT_PAPER);
+    loadDocuments();
+  }
+  start();
 })();

@@ -1,26 +1,16 @@
 /* Derived from HTML共有くん (https://github.com/minorun365/html-share), Apache License 2.0.
    Copyright 2026 Minoru Onda
-   Modified for My Library (2026): reading list surfaces and control states. */
+   Modified for My Library (2026): hover states of the list, the reading bar and the menus. */
 html, body { background: var(--t-base); color: var(--ink); }
-.theme {
-  background: var(--panel); border-radius: 19px; overflow: hidden;
-  box-shadow: 0 5px 16px #17385d08, 0 1px 3px #17385d0d;
-}
-.chip.on {
-  color: var(--accent); background: var(--panel);
-  box-shadow: 0 2px 6px #16375b10, 0 1px 2px #16375b07;
-}
-.chip[data-filter="unread"] svg { color: var(--accent); }
-.chip[data-filter="favorite"] svg, .star.on { color: var(--gold); }
-.star.on svg { fill: currentColor; }
 @media (hover: hover) {
-  .chip:not(.on):hover, .icon-btn:not(.on):hover, .menu-item:hover, .more:hover {
-    color: var(--ink); background: var(--soft);
-  }
-  .row-surface:has(.row:hover) { background: color-mix(in srgb, var(--panel) 63%, var(--soft)); }
-  .read-toggle:hover .dot { box-shadow: 0 0 0 5px var(--accent-soft); }
-  .tag-btn:hover, .proj-badge:is(button):hover, .focus-back:hover, .tname-btn:hover {
-    color: var(--accent); text-decoration: underline; text-underline-offset: .25em;
-  }
-  #upload-open:hover { filter: brightness(1.1); }
+  .home:hover, .chips button:hover, .dhead button:hover, .th button:hover { color: var(--ink); }
+  .ib:hover, .restore:hover { background: var(--well); }
+  .dhead button:hover svg, .th button:hover svg { opacity: .7; }
+  .row-wrap:hover { --over: var(--hover); background: var(--over); }
+  .more:hover, .timeline-more:hover:not(:disabled) { color: var(--ink); }
+  .bar .ib:hover, .read.done:hover { background: color-mix(in srgb, var(--paper-ink) 9%, transparent); }
+  .read:hover { background: color-mix(in srgb, var(--paper-ink) 16%, transparent); }
+  .go-pdf:hover { background: color-mix(in srgb, var(--paper-ink) 86%, var(--paper)); }
+  .menu-item:hover { background: var(--soft); }
+  #toast button:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
 }

@@ -1,9 +1,11 @@
 import { expect } from '@playwright/test';
 import type { DocumentSummary } from '../../src/shared/types.js';
 import { test } from './fixtures.js';
-import { ADMIN_ORIGIN, documentRow } from './helpers.js';
+import {
+  ADMIN_ORIGIN, chooseInRowMenu, chooseScope, documentRow, favoriteMark, scrollListToEnd, unreadMark,
+} from './helpers.js';
 
-test('search, viewer return and filters keep a continuous list after a change on another page', async ({ ownerPage: page }) => {
+test('search, viewer return and filters keep a continuous list after a change on another page', async ({ ownerPage: page, isMobile }) => {
   const endpoint = `${ADMIN_ORIGIN}/api/owner/documents`;
   const headers = { 'x-my-library-client': 'console', origin: ADMIN_ORIGIN, 'sec-fetch-site': 'same-origin' };
   const suffix = crypto.randomUUID();
@@ -22,7 +24,7 @@ test('search, viewer return and filters keep a continuous list after a change on
   docs.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
   const items = page.locator('.row-wrap');
   const ids = () => items.evaluateAll(rows => rows.map(row => row.getAttribute('data-doc-id')));
-  const scrollToEnd = () => page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  const scrollToEnd = () => scrollListToEnd(page);
   await page.goto(ADMIN_ORIGIN);
   await expect(items).toHaveCount(50);
   await page.locator('#q').fill(keyword);
@@ -44,11 +46,10 @@ test('search, viewer return and filters keep a continuous list after a change on
   const row = documentRow(page, target.id);
   await row.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
   const top = await row.evaluate(el => el.getBoundingClientRect().top);
-  await row.locator('a.row').click();
-  await page.waitForURL(target.viewerUrl);
+  await page.goto(target.viewerUrl);
   await page.locator('a.home-btn').click();
   await expect(page.locator('#q')).toHaveValue(keyword);
-  await expect(row.locator('a.row')).toBeFocused();
+  await expect(row.locator('a.row')).toHaveAttribute('aria-current', 'true');
   expect(Math.abs(await row.evaluate(el => el.getBoundingClientRect().top) - top)).toBeLessThanOrEqual(2);
 
   // A failed continuation must leave the loaded rows and the same cursor available for retry.
@@ -61,9 +62,9 @@ test('search, viewer return and filters keep a continuous list after a change on
   await retry.click();
   await expect(items).toHaveCount(docs.length);
   expect(await ids()).toEqual(docs.map(doc => doc.id));
-  await expect(documentRow(page, oldest.id).locator('.star')).toHaveAttribute('aria-pressed', 'true');
+  await expect(favoriteMark(documentRow(page, oldest.id))).toBeVisible();
 
-  await row.locator('.tag-btn').click();
+  await chooseScope(page, '#目印');
   const tagged = docs.filter(doc => doc.tags.length);
   await expect(page.locator('#list-count')).toHaveText(`${tagged.length}件`);
   await expect(items).toHaveCount(50);
@@ -74,26 +75,33 @@ test('search, viewer return and filters keep a continuous list after a change on
   await page.locator('[data-filter=favorite]').click();
   await expect(documentRow(page, oldest.id)).toBeVisible();
   await expect(row).toHaveCount(0);
+  await page.locator('#search-clear').click();
+  await expect(page.locator('#q')).toHaveValue('');
+  await page.locator('#scope-clear').click();
+  await expect(page.locator('#scope-clear')).toBeHidden();
 
-  // Returning to page two after marking a document read focuses its neighbor. Undo must restore its exact slot.
+  // Returning to page two after marking a document read goes on from its neighbor. Undo must restore its exact slot.
   await page.locator('[data-filter=unread]').click();
   await expect(items).toHaveCount(50);
   await scrollToEnd();
   await expect(items).toHaveCount(100);
   await row.locator('a.row').click();
-  await page.waitForURL(target.viewerUrl);
+  await expect(page.locator('#reader-name b')).toHaveText(target.title);
+  await page.goto(target.viewerUrl);
   await page.getByRole('button', { name: '既読にして戻る' }).click();
   const next = documentRow(page, docs[docs.indexOf(target) + 1].id);
-  await expect(next.locator('a.row')).toBeFocused();
   await expect(next).toBeInViewport();
+  if (isMobile) await expect(next.locator('a.row')).toBeFocused();
   expect(await ids()).toEqual(docs.filter(doc => doc.id !== target.id).slice(0, 100).map(doc => doc.id));
   await page.locator('#toast').getByRole('button', { name: '元に戻す' }).click();
-  await expect(row.getByRole('img', { name: '未読' })).toBeVisible();
+  await expect(unreadMark(row)).toBeVisible();
   expect(await ids()).toEqual(docs.slice(0, 100).map(doc => doc.id));
 
+  // The chosen document stays open, so the list loads on until its row is there.
   await page.locator('[data-filter=all]').click();
-  await expect(items).toHaveCount(50);
-  await page.locator('#view-projects').click();
+  await expect(items).toHaveCount(100);
+  await expect(row).toBeInViewport();
+  await chooseScope(page, 'プロジェクト別');
   const group = page.locator(`.theme[data-project-name="${project}"]`);
   await expect(group.locator('.tcount')).toHaveText('105件');
   await expect(group.locator('.row-wrap')).toHaveCount(5);
@@ -140,7 +148,8 @@ for (const [scenario, conflicts, toggleDuringRefresh] of [
       }
       return route.fulfill({ json: {
         projects: [{ id: 'project1', name: '検証' }], documents: docs.slice(start, start + 50), trash: [],
-        days: { '2026-05-01': docs.length }, total: docs.length,
+        days: { '2026-05-01': docs.length }, total: docs.length, unread: docs.filter(d => d.isUnread).length,
+        counts: { all: docs.length, unread: docs.filter(d => d.isUnread).length, favorite: 0, trash: 0 },
         nextCursor: start + 50 < docs.length ? String(start + 50) : null,
       } });
     });
@@ -157,12 +166,12 @@ for (const [scenario, conflicts, toggleDuringRefresh] of [
     await page.goto(ADMIN_ORIGIN);
     const items = page.locator('.row-wrap');
     await expect(items).toHaveCount(50);
-    const read = documentRow(page, marked.id).locator('[data-action=read]');
-    await read.press('Enter');
-    await expect(read).toHaveAttribute('aria-label', /未読に戻す/);
+    const read = documentRow(page, marked.id);
+    await chooseInRowMenu(read, 'read-toggle');
+    await expect(unreadMark(read)).toHaveCount(0);
 
-    const star = documentRow(page, anchor.id).locator('[data-action=favorite]');
-    const top = await star.evaluate(el => {
+    const control = documentRow(page, anchor.id).locator('[data-action=menu]');
+    const top = await control.evaluate(el => {
       el.focus({ preventScroll: true });
       el.scrollIntoView({ block: 'center', behavior: 'instant' });
       return el.getBoundingClientRect().top;
@@ -170,9 +179,9 @@ for (const [scenario, conflicts, toggleDuringRefresh] of [
     if (toggleDuringRefresh) {
       try {
         await expect.poll(() => refreshHeld).toBe(true);
-        await star.press('Enter');
+        await chooseInRowMenu(documentRow(page, anchor.id), 'favorite');
         await expect(items).toHaveCount(100);
-        await expect(star).toHaveAttribute('aria-pressed', 'true');
+        await expect(favoriteMark(documentRow(page, anchor.id))).toBeVisible();
       } finally {
         release.resolve();
       }
@@ -181,7 +190,7 @@ for (const [scenario, conflicts, toggleDuringRefresh] of [
       const retry = page.getByRole('button', { name: '続きを再読み込み' });
       await expect(retry).toBeVisible();
       await expect(items).toHaveCount(50);
-      await expect(star).toBeFocused();
+      await expect(control).toBeFocused();
       await retry.press('Enter');
       if (conflicts === 5) {
         await expect.poll(() => rejected).toBe(5);
@@ -193,12 +202,12 @@ for (const [scenario, conflicts, toggleDuringRefresh] of [
     await expect(items).toHaveCount(100);
     expect(rejected).toBe(conflicts);
     if (conflicts === 1) {
-      await expect(star).toBeFocused();
-      expect(Math.abs(await star.evaluate(el => el.getBoundingClientRect().top) - top)).toBeLessThanOrEqual(2);
+      await expect(control).toBeFocused();
+      expect(Math.abs(await control.evaluate(el => el.getBoundingClientRect().top) - top)).toBeLessThanOrEqual(2);
     } else {
       await expect(documentRow(page, next.id).locator('a.row')).toBeFocused();
     }
     await expect(items.locator('.t')).toHaveText(docs.slice(0, 100).map(d => d.title));
-    await expect(read).toHaveAttribute('aria-label', /未読に戻す/);
+    await expect(unreadMark(read)).toHaveCount(0);
   });
 }

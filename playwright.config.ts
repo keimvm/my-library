@@ -17,6 +17,8 @@ export default defineConfig({
       use: {
         browserName: 'chromium',
         viewport: { width: 1280, height: 820 },
+        // Chrome runs a sandboxed document in a process of its own. The bundled Chromium does so only on request.
+        launchOptions: { args: ['--site-per-process'] },
       },
     },
     {
