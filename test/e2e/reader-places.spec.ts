@@ -17,7 +17,8 @@ interface Doc { id: string; title: string }
 async function publishMany(page: Page, name: string, count: number, project = `${name}-${crypto.randomUUID().slice(0, 8)}`) {
   const docs: Doc[] = [];
   for (let i = 0; i < count; i++) {
-    const title = `${name} ${String(i).padStart(2, '0')}`;
+    // A bare number can also match the random suffix of the project name.
+    const title = `${name} 第${String(i).padStart(2, '0')}`;
     const response = await page.request.post(`${ADMIN_ORIGIN}/api/owner/documents`, {
       headers: ownerHeaders, data: { project, title, html: sampleDocumentHtml(title, `${title}の本文`) },
     });
@@ -41,7 +42,125 @@ async function openDeep(page: Page, isMobile: boolean, { id, title }: Doc) {
   return row;
 }
 
+/** Hold one request across a change of view. The new view should cancel it. */
+async function holdList(page: Page, match: string | ((url: URL) => boolean) = listRequests) {
+  const [requested, release] = [gate(), gate()];
+  await page.route(match, async (route) => {
+    requested.open();
+    await release.passed;
+    await route.abort();
+  }, { times: 1 });
+  return { requested: requested.passed, release: release.open };
+}
+
+async function checkSelection(page: Page, isMobile: boolean, chosen: Doc, next: Doc) {
+  await listed(page);
+  const row = documentRow(page, chosen.id);
+  await expect(row).toHaveClass(/now/);
+  await expect(row).toBeInViewport({ ratio: .95 });
+  if (isMobile) await page.setViewportSize({ width: 844, height: 390 });
+  await onScreen(page, chosen.title);
+  await page.locator('#q').press('Enter');
+  await page.keyboard.press('j');
+  await onScreen(page, next.title);
+}
+
 test.describe('The place in the list', () => {
+  for (const from of ['search', 'project', 'trash'] as const) {
+    test(`leaving ${from} before the restored list arrives keeps the chosen row`, async ({ ownerPage: page, isMobile }) => {
+      const { project, docs } = await publishMany(page, '復元中の選択', 21);
+      await page.goto(ADMIN_ORIGIN);
+      await openDeep(page, isMobile, docs[0]);
+      if (from === 'project') await chooseScope(page, project);
+      else await page.locator('#q').fill(project);
+      await listed(page);
+      await openDeep(page, isMobile, docs[17]);
+      const list = await holdList(page);
+      await page.reload();
+      await list.requested;
+      if (from === 'trash') {
+        await openTrash(page);
+        await page.locator('#trash-close').click();
+      } else {
+        await page.locator(from === 'search' ? '#search-clear' : '#scope-clear').click();
+      }
+      list.release();
+      await checkSelection(page, isMobile, docs[17], docs[18]);
+    });
+  }
+
+  test('ending a search after the restored list fails keeps the chosen row', async ({ ownerPage: page, isMobile }) => {
+    const { project, docs } = await publishMany(page, '復元失敗の選択', 20);
+    await page.goto(ADMIN_ORIGIN);
+    await openDeep(page, isMobile, docs[0]);
+    await page.locator('#q').fill(project);
+    await listed(page);
+    await openDeep(page, isMobile, docs[17]);
+    await page.route(listRequests, (route) => route.abort(), { times: 1 });
+    await page.reload();
+    await expect(page.locator('#tiles').getByRole('button', { name: '再読み込み' })).toBeVisible();
+    await page.locator('#search-clear').click();
+    await checkSelection(page, isMobile, docs[17], docs[18]);
+  });
+
+  test('a search started in the trash keeps its choice on a second visit to the trash', async ({ ownerPage: page, isMobile }) => {
+    const { project, docs } = await publishMany(page, 'ゴミ箱からの検索', 21);
+    await page.goto(ADMIN_ORIGIN);
+    await openDeep(page, isMobile, docs[0]);
+    await openTrash(page);
+    await listed(page);
+    await page.locator('#q').fill(project);
+    await listed(page);
+    await openDeep(page, isMobile, docs[17]);
+    await openTrash(page);
+    await listed(page);
+    await page.locator('#trash-close').click();
+    await checkSelection(page, isMobile, docs[17], docs[18]);
+  });
+
+  test('a second tab shows its selection and heading before the list arrives', async ({ ownerPage: page }) => {
+    await page.goto(ADMIN_ORIGIN);
+    await listed(page);
+    const list = await holdList(page, (url) => url.searchParams.get('filter') === 'unread');
+    const second = await holdList(page, (url) => url.searchParams.get('filter') === 'favorite');
+    await page.locator('[data-filter="unread"]').click();
+    await list.requested;
+    const favorite = page.locator('[data-filter="favorite"]');
+    await favorite.click();
+    await second.requested;
+    try {
+      await expect(favorite).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.locator('#list-title')).toHaveText('お気に入り');
+      await expect(page.locator('#tiles')).toHaveAttribute('aria-busy', 'true');
+    } finally {
+      list.release();
+      second.release();
+    }
+  });
+
+  test('a second search and reload while seeking a later page still reach the chosen row', async ({ ownerPage: page, isMobile }) => {
+    const { project, docs } = await publishMany(page, '再検索の途中', 57);
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    await page.locator('#q').fill(docs[54].title);
+    await expect(page.locator('.row-wrap')).toHaveCount(1);
+    await openDeep(page, isMobile, docs[54]);
+    const further = await holdList(page, (url) => url.searchParams.has('cursor'));
+    await page.locator('#q').fill('');
+    await further.requested;
+    await page.locator('#q').fill(docs[1].title);
+    further.release();
+    await expect(page.locator('.row-wrap')).toHaveCount(1);
+    const again = await holdList(page, (url) => url.searchParams.has('cursor'));
+    await page.locator('#search-clear').click();
+    await again.requested;
+    // Reload can cancel the second request just before the browser asks the page to save its place.
+    await page.reload();
+    again.release();
+    await expect(page.locator('#q')).toHaveValue('');
+    await checkSelection(page, isMobile, docs[54], docs[55]);
+  });
+
   test('failed and interrupted requests for the list do not lose it', async ({ ownerPage: page, isMobile }) => {
     const { project, docs } = await publishMany(page, '途切れる回線', 56);
     await page.goto(ADMIN_ORIGIN);
@@ -145,7 +264,7 @@ test.describe('The place in the list', () => {
     const row = await openDeep(page, isMobile, docs[52]);
     const top = await rowTop(row);
     // After a removal the list from before cannot be shown again, so the end of the search has to ask for it.
-    await page.locator('#q').fill('戻る途中 5');
+    await page.locator('#q').fill('戻る途中 第5');
     await expect(documentRow(page, docs[52].id)).toHaveCount(0);
     await listed(page);
     if (!isMobile) await expect(openTitle(page)).toHaveText(docs[0].title);
@@ -288,6 +407,65 @@ test.describe('On a Mac', () => {
 
 test.describe('On an iPhone', () => {
   test.use(mobile);
+
+  test('retrying the list after reading ahead reveals the row left behind the document', async ({ ownerPage: page }) => {
+    const { project, docs } = await publishMany(page, '読み進めて再試行', 24);
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    await openRow(page, docs[0].id);
+    for (let i = 0; i < 20; i++) await page.locator('#reader-next').click();
+    await onScreen(page, docs[20].title);
+    await page.route(listRequests, (route) => route.abort(), { times: 1 });
+    await returnToPage(page);
+    const retry = page.locator('#tiles button');
+    await expect(retry).toHaveText('再読み込み');
+    await leaveReader(page);
+    await retry.click();
+    await checkSelection(page, true, docs[20], docs[21]);
+  });
+
+  test('choosing a tab during phone restoration retires the reading history entry', async ({ ownerPage: page }) => {
+    const { docs } = await publishMany(page, '復元を中止', 3);
+    await page.goto(`${ADMIN_ORIGIN}/favicon.ico`);
+    await page.goto(ADMIN_ORIGIN);
+    await openRow(page, docs[1].id);
+    await onScreen(page, docs[1].title);
+    const list = await holdList(page);
+    await page.reload();
+    await list.requested;
+    await page.locator('[data-filter="unread"]').click();
+    list.release();
+    await listed(page);
+    await expect.poll(() => page.evaluate(() => Boolean(history.state?.reading))).toBe(false);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await onScreen(page, docs[0].title);
+    await page.setViewportSize(mobile.viewport);
+    await expect(page.locator('#list')).toHaveJSProperty('inert', false);
+    await expect(page.locator('body')).not.toHaveClass(/reading/);
+    await page.goBack();
+    await expect(page).toHaveURL(`${ADMIN_ORIGIN}/favicon.ico`);
+  });
+
+  test('going back during phone restoration cancels the return to the reader', async ({ ownerPage: page }) => {
+    const { docs } = await publishMany(page, '復元中に戻る', 3);
+    await page.goto(ADMIN_ORIGIN);
+    await openRow(page, docs[1].id);
+    await onScreen(page, docs[1].title);
+    const [requested, reply] = [gate(), gate()];
+    await page.route(listRequests, async (route) => {
+      requested.open();
+      await reply.passed;
+      await route.continue();
+    }, { times: 1 });
+    await page.reload();
+    await requested.passed;
+    await page.goBack();
+    reply.open();
+    await listed(page);
+    await expect(documentRow(page, docs[1].id)).toHaveClass(/now/);
+    await expect(page.locator('body')).not.toHaveClass(/reading/);
+    await expect(page.locator('#list')).toHaveJSProperty('inert', false);
+  });
 
   test('going back while the next unread document is looked for stays in the list', async ({ ownerPage: page }) => {
     const { project, docs } = await publishMany(page, '遠い未読', 52);

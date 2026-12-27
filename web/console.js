@@ -10,6 +10,7 @@
  * - Run undo requests in order per document, keeping the last saved state even after its row disappears.
  * - Leaving the plain list for a search, project, tag or the trash remembers the place to return to.
  * - Preserve the requested pages, visible rows and keyboard focus through concurrent updates.
+ * - Carry the chosen row across interrupted reloads, nested searches and failed background refreshes.
  * - Load filtered pages from D1 and restore the view after a reload or a visit to a document's own page.
  * - Split page loading, rows, dates, search, menus, uploads, moves, trash and swipes by responsibility.
  * - Mark only the version on screen as read, and send each document's state changes in order.
@@ -268,7 +269,7 @@
     pendingList = request;
     const usable = sameList && !waitingForList && !listError;
     const keepView = usable && (continuation || revalidate);
-    if (!sameList && !waitingForList) {
+    if (!sameList || waitingForList) {
       waitingForList = true;
       render();
     }
@@ -326,12 +327,15 @@
       // The message takes the place of the list. A second try goes back to where the reader was.
       if (usable) {
         const { top, anchor } = place();
+        const covered = reading;
         const then = arrival?.run;
         arrival = {
           ...arrival, place: { ...arrival?.place, top, anchor },
           run() {
             returnToTop({ top, anchor });
             then?.();
+            // Back could not show the row while the retry button stood in for the list.
+            if (covered && !reading && small.matches) showRow(currentRow());
           },
         };
       }
@@ -368,6 +372,12 @@
     const target = arrival;
     arrival = null;
     target?.run();
+  }
+
+  /** A new list cancels the pending return to the reader, including its step in the phone's history. */
+  function changeDestination(target) {
+    if (arrival?.isRestoring && !reading && history.state?.reading) history.back();
+    arrival = target;
   }
 
   // ── Read and favorite: shown at once, sent in order, taken back when the server refuses ──
@@ -732,7 +742,7 @@
     button.addEventListener('click', () => {
       Object.assign(view, { filter: 'all', project: null, tag: null });
       places.search = { ...places.search, view: { ...view, query: '' }, list: null, depth: null, top: 0 };
-      arrival = { run: openBestMatch };
+      changeDestination({ run: openBestMatch });
       loadDocuments();
     });
     box.querySelector('p').after(button);
@@ -1675,7 +1685,7 @@
       // While a message stands in for the list, the place is the one it leads to.
       ...arrival?.place,
     };
-    return { ...here, isSought: Boolean(sought) && sought === here.id };
+    return { ...here, isSought: Boolean(sought) && sought === here.id && !rowFor(sought) };
   }
 
   const offsetOf = (row) => row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
@@ -1696,12 +1706,12 @@
   /** A changed view starts at its top, with something from it open. */
   function look() {
     sought = null;
-    arrival = {
+    changeDestination({
       run() {
         scroller.scrollTop = 0;
         settle();
       },
-    };
+    });
     return loadDocuments();
   }
 
@@ -1714,21 +1724,31 @@
     if (doc) openDoc(doc);
   }
 
-  /** The document the reader chose, which stays open when a search or filter ends. */
-  const chosenDoc = () => picked && current && !current.deletedAt ? current : null;
+  /** Before a reload finishes only the id of the chosen document is known. Never reopen a trash preview. */
+  function chosenDoc() {
+    if (!picked) return null;
+    if (current) return current.deletedAt ? null : current;
+    const id = arrival?.place?.id;
+    return id && !inTrash() && !frozen.has(id) ? { id } : null;
+  }
 
   /** Returns to a remembered place. A document chosen on the way stays open, and its row comes into view. */
-  function comeBack(to) {
+  function comeBack(to, kept = chosenDoc()) {
     Object.assign(view, to.view);
-    const kept = chosenDoc();
-    if (!kept) picked = Boolean(to.picked);
+    if (kept && !kept.version) {
+      // Ask for the selection even if it is outside the first page of the destination.
+      to = { ...to, list: null, doc: undefined, id: kept.id, picked: true, isSought: true };
+      kept = null;
+    }
+    picked = Boolean(kept || to.picked);
+    if (kept && kept.id !== current?.id) openDoc(kept, { quiet: true, stay: true });
     sought = kept?.id ?? (to.isSought ? to.id : null);
     const openAgain = () => {
       // A fresh answer also tells whether the document is still there.
       const doc = findDoc(to.id) ?? (to.list ? to.doc : null);
       if (small.matches) {
         // A preview from the trash ends with it.
-        if (current?.deletedAt || to.isSought) {
+        if (!current || current.deletedAt || to.isSought) {
           current = doc ?? null;
           mark();
           renderBar();
@@ -1753,11 +1773,11 @@
     const find = () => sought && current?.id === sought && reachRow(current, left);
     if (!to.list) {
       const { depth, top, anchor, id, doc } = to;
-      const staysOpen = kept || (small.matches && !current?.deletedAt && !to.isSought);
-      arrival = {
+      const staysOpen = kept || (small.matches && current && !current.deletedAt && !to.isSought);
+      changeDestination({
         depth, returnId: id, place: { depth, top, anchor, ...(!staysOpen && { id, doc }) },
         run: () => { run(); find(); },
-      };
+      });
     } else {
       pendingList?.controller.abort();
       clearTimeout(searchTimer);
@@ -1766,7 +1786,7 @@
       list = to.list;
       render();
       run();
-      arrival = { run: find };
+      changeDestination({ run: find });
     }
     return loadDocuments({ revalidate: Boolean(to.list) });
   }
@@ -1786,16 +1806,22 @@
       const group = list.groups.find((item) => item.projectId === projectId);
       return matchesFilter(current) && (!group?.expanded || !isOlder(group.documents.at(-1)));
     };
+    let interrupted = false;
     while (isHere() && !currentRow() && isBelow()) {
       const drawn = cards;
-      if (await (grouped ? cards?.moreOf(projectId) : cards?.more()) || cards !== drawn) continue;
-      if (!pendingList) break;
+      const loaded = await (grouped ? cards?.moreOf(projectId) : cards?.more());
+      if (loaded || cards !== drawn) continue;
+      if (!pendingList) {
+        // A reload can cancel the request before pagehide. Only a real end of the list rules out the row.
+        interrupted = loaded === false;
+        break;
+      }
       // A change saved meanwhile asked for the list again. Carry on from there.
       arrival ??= { run: () => reachRow(doc, left) };
       return;
     }
-    if (sought === id) sought = null;
     if (!isHere()) return;
+    if (!interrupted && sought === id) sought = null;
     const row = currentRow();
     if (row) {
       const anchor = left.anchor && rowFor(left.anchor.id);
@@ -1865,7 +1891,7 @@
     sought = null;
     view.query = query;
     pendingList?.controller.abort();
-    arrival = { run: openBestMatch };
+    changeDestination({ run: openBestMatch });
     waitingForList = true;
     render();
     clearTimeout(searchTimer);
@@ -1897,12 +1923,15 @@
       searchInput.value = '';
     }
     // The search had started in the trash.
-    if (from.view.filter === 'trash') from = leaveTrash();
+    if (from.view.filter === 'trash') {
+      const original = leaveTrash();
+      from = { ...original, kept: from.kept ?? original.kept };
+    }
     places.trash = from;
     picked = false;
     sought = null;
     Object.assign(view, from.view, { filter: 'trash' });
-    arrival = { run: () => { scroller.scrollTop = 0; } };
+    changeDestination({ run: () => { scroller.scrollTop = 0; } });
     loadDocuments();
   }
 
@@ -1914,16 +1943,9 @@
   }
 
   function closeTrash() {
-    const to = leaveTrash();
-    const { kept } = to;
     // A document opened and restored in the trash was chosen last.
-    if (kept && !chosenDoc()) {
-      // After a reload only its id is known, and the list has to bring it along.
-      if (!kept.version) return comeBack({ ...to, list: null, doc: undefined, id: kept.id, picked: true, isSought: true });
-      picked = true;
-      openDoc(kept, { quiet: true, stay: true });
-    }
-    return comeBack(to);
+    const kept = chosenDoc() ?? places.trash?.kept ?? null;
+    return comeBack(leaveTrash(), kept);
   }
 
   // ── Dialogs and menus ──
@@ -2006,7 +2028,7 @@
       if (view.filter !== 'unread') view.filter = 'all';
     }
     picked = true;
-    arrival = null;
+    changeDestination(null);
     dropFrame(doc.id);
     // The reader made this version.
     noteSeen(doc.id, doc.updatedAt);
@@ -2380,10 +2402,12 @@
           around = [];
         }
         if (!doc) {
+          if (saved?.reading && history.state?.reading) history.back();
           openFirst();
         } else if (!small.matches) {
           openDoc(doc, { stay: Boolean(saved) && !visited });
-        } else if (visited) {
+        } else if (visited || (saved.reading && !history.state?.reading)) {
+          // Back can arrive while the list is still on its way.
           current = doc;
           showRow(mark() ?? near);
         } else if (saved.reading) {
