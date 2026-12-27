@@ -167,26 +167,45 @@ test.describe('On a Mac', () => {
     });
   }
 
-  test('a document can be marked as read once it has appeared, not before', async ({ ownerPage: page, browserName }) => {
-    test.skip(browserName === 'webkit', 'Safari runs the document on the thread of this page, which then waits with it');
+  test('a document can be marked as read once it has appeared, not before', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('遅く現れる', ['待たせる資料'], (title) => `<!doctype html><title>${title}</title>
       <script>const start = performance.now(); while (performance.now() - start < 2500);</script><h1>${title}</h1>`);
-    // The newest document can start automatically while the project menu is still opening.
-    const start = gate();
-    await page.route(`${ADMIN_ORIGIN}/d/${doc.document_id}?embed=1`, async (route) => {
-      await start.passed;
-      await route.continue();
-    });
+    // Hold the real frame empty until both presses. A busy document can block WebKit's page
+    // thread and Playwright's snapshots in Chrome, leaving no time to observe the empty frame.
+    await page.addInitScript((id) => {
+      if (location.pathname !== '/d/' + id || location.search !== '?embed=1') return;
+      // Observe the real load after the slow script ran, before the shell tells the bar.
+      document.addEventListener('load', (event) => {
+        const frame = event.target;
+        if (frame instanceof HTMLIFrameElement && frame.hasAttribute('srcdoc')) {
+          frame.dataset.busyAtLoad = parent.document.getElementById('reader-read')?.getAttribute('aria-busy') ?? '';
+        }
+      }, true);
+      const set = HTMLIFrameElement.prototype.setAttribute;
+      HTMLIFrameElement.prototype.setAttribute = function (name, value) {
+        if (this.id !== 'document-sandbox' || name !== 'srcdoc') return set.call(this, name, value);
+        this.addEventListener('supply-document', () => {
+          this.removeAttribute('data-waiting');
+          set.call(this, name, value);
+        }, { once: true });
+        return set.call(this, 'data-waiting', '');
+      };
+    }, doc.document_id);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    start.open();
     // The empty frame does not hold up the pane.
     await expect(page.locator('#stage iframe.on')).toHaveCount(1);
+    const frame = page.frameLocator('#stage iframe.on').locator('#document-sandbox');
+    await expect(frame).toBeVisible();
+    await expect(frame).toHaveAttribute('data-waiting', '');
+    await expect(frame).not.toHaveAttribute('srcdoc', /.*/);
     await expect(page.locator('#reader-read')).toHaveAttribute('aria-busy', 'true');
     await afterDoublePressGuard(page);
     await page.keyboard.press('m');
     await page.locator('#reader-read').click();
     await expect(unreadMark(documentRow(page, doc.document_id))).toHaveCount(1);
+    await frame.evaluate((el) => el.dispatchEvent(new Event('supply-document')));
+    await expect(frame).toHaveAttribute('data-busy-at-load', 'true');
     await onScreen(page, doc.title);
     await page.keyboard.press('m');
     await expect(unreadMark(documentRow(page, doc.document_id))).toHaveCount(0);
