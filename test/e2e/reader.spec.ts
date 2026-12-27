@@ -1263,9 +1263,10 @@ test.describe('On an iPhone', () => {
     await expect(page.locator('body')).not.toHaveClass(/reading/);
   });
 
-  for (const interruption of ['reload', 'search', 'read and undo']) {
+  for (const interruption of ['reload', 'search', 'read and undo', 'trash and undo', 'trash preview']) {
     test(`a sideways choice survives a ${interruption} before the phone turns upright`, async ({ ownerPage: page }) => {
       const { project, docs } = await publishProject('横向きの続き', ['縦でも読む資料', '検索で出る資料']);
+      if (interruption === 'trash preview') await trashElsewhere(page, docs[0].document_id);
       const upright = page.viewportSize()!;
       await page.setViewportSize({ width: upright.height, height: upright.width });
       await page.goto(ADMIN_ORIGIN);
@@ -1278,6 +1279,15 @@ test.describe('On an iPhone', () => {
         await readButton(page).click();
         await expect(openTitle(page)).toHaveText(docs[0].title);
         await toast(page).getByRole('button', { name: '元に戻す' }).click();
+      } else if (interruption === 'trash and undo') {
+        await chooseInBarMenu(page, 'delete');
+        await expect(openTitle(page)).toHaveText(docs[0].title);
+        await toast(page).getByRole('button', { name: '元に戻す' }).click();
+      } else if (interruption === 'trash preview') {
+        await openTrash(page);
+        await openRow(page, docs[0].document_id);
+        await expect(readerFrame(page).locator('h1')).toHaveText(docs[0].title);
+        await page.locator('#trash-close').click();
       } else {
         await page.locator('#q').fill(docs[0].title);
         await expect(readerFrame(page).locator('h1')).toHaveText(docs[0].title);
@@ -1291,6 +1301,50 @@ test.describe('On an iPhone', () => {
       await expect(documentRow(page, docs[1].document_id).locator('a.row')).toBeFocused();
     });
   }
+
+  for (const first of ['upright', 'sideways']) {
+    test(`an automatic search preview does not replace a document chosen ${first} on a turn`, async ({ ownerPage: page }) => {
+      const { project, docs: [preview, chosen] } = await publishProject('回転中の検索', ['元の資料', '自動で出る検索結果']);
+      const upright = page.viewportSize()!;
+      const sideways = { width: upright.height, height: upright.width };
+      if (first === 'sideways') await page.setViewportSize(sideways);
+      await page.goto(`${ADMIN_ORIGIN}/favicon.ico`);
+      await page.goto(ADMIN_ORIGIN);
+      await chooseScope(page, project);
+      await openRow(page, chosen.document_id);
+      await expect(readerFrame(page).locator('h1')).toHaveText(chosen.title);
+      await page.setViewportSize(sideways);
+      await expect(page.locator('#list')).toHaveJSProperty('inert', false);
+      await page.locator('#q').fill(preview.title);
+      await expect(readerFrame(page).locator('h1')).toHaveText(preview.title);
+      await page.setViewportSize(upright);
+      await expect(page.locator('#pane')).toHaveJSProperty('inert', true);
+      await expect.poll(() => page.evaluate(() => Boolean(history.state?.reading))).toBe(false);
+      await page.locator('#search-clear').click();
+      await expect(documentRow(page, chosen.document_id)).toHaveClass(/now/);
+      await page.setViewportSize(sideways);
+      await expect(readerFrame(page).locator('h1')).toHaveText(chosen.title);
+      await page.goBack();
+      await expect(page).toHaveURL(`${ADMIN_ORIGIN}/favicon.ico`);
+    });
+  }
+
+  test('the automatic neighbor after trashing sideways does not cover the list upright', async ({ ownerPage: page }) => {
+    const { project, docs } = await publishProject('横向きで整理', ['隣にあった資料', '片付ける資料']);
+    const upright = page.viewportSize()!;
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
+    await expect(readerFrame(page).locator('h1')).toHaveText(docs[0].title);
+    await page.setViewportSize({ width: upright.height, height: upright.width });
+    await expect(page.locator('#list')).toHaveJSProperty('inert', false);
+    await chooseInBarMenu(page, 'delete');
+    await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
+    await page.setViewportSize(upright);
+    await expect(page.locator('#pane')).toHaveJSProperty('inert', true);
+    await expect.poll(() => page.evaluate(() => Boolean(history.state?.reading))).toBe(false);
+    await expect(documentRow(page, docs[1].document_id)).toBeVisible();
+  });
 
   for (const first of ['upright', 'sideways']) {
     test(`a document opened ${first} and left sideways resumes upright with a single step back`, async ({ ownerPage: page }) => {

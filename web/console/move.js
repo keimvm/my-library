@@ -7,6 +7,7 @@
  * - Keep project moves and their asynchronous responses bound to a single dialog opening.
  * - Offer to undo a move, and to try again when that fails.
  * - Identify retries explicitly so the document's undo queue can discard superseded destinations.
+ * - Mention a cancelled removal in the notice for the move it was waiting for.
  */
 function setupProjectMoves({ $, api, isRefused, replaceDocInState, showToast, perform, noteUndo, getProjects }) {
   const moveBackdrop = $('move-modal-backdrop');
@@ -40,15 +41,19 @@ function setupProjectMoves({ $, api, isRefused, replaceDocInState, showToast, pe
     body: JSON.stringify(payload),
   });
 
-  async function moveBack({ id, title, projectId, projectName }, action) {
+  async function moveBack({ id, title, projectId, projectName }, step) {
     try {
       const { document: updated } = await moveTo(id, { projectId });
       await replaceDocInState(updated);
       showToast(`「${projectName}」に戻しました`);
     } catch (error) {
-      const message = `「${title}」を「${projectName}」に戻せませんでした（${error instanceof Error ? error.message : '不明なエラー'}）`;
-      if (isRefused(error)) return showToast(message);
-      showToast(message, { label: '再試行', onClick: () => perform(action, true) });
+      const reason = error instanceof Error ? error.message : '不明なエラー';
+      const message = `「${title}」を「${projectName}」に戻せませんでした（${reason}）` + (step.outcome ? `。${step.outcome}` : '');
+      if (isRefused(error)) {
+        showToast(message);
+        return null;
+      }
+      showToast(message, { label: '再試行', onClick: () => perform(step.action, true) });
       return false;
     }
   }
@@ -73,7 +78,7 @@ function setupProjectMoves({ $, api, isRefused, replaceDocInState, showToast, pe
       const { document: updated } = await moveTo(session.id, payload);
       if (moveSession === session) closeMoveModal();
       const action = updated.projectId === session.projectId ? null
-        : noteUndo({ id: session.id, kind: 'move', label: '元に戻す', onClick: () => moveBack(session, action) });
+        : noteUndo({ id: session.id, kind: 'move', label: '元に戻す', onClick: (_, step) => moveBack(session, step) });
       showToast(`「${updated.projectName}」へ移動しました`, action);
       await replaceDocInState(updated);
     } catch (error) {

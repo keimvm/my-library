@@ -478,26 +478,33 @@ test.describe('On an iPhone', () => {
     });
   }
 
-  test('going back during phone restoration cancels the return to the reader', async ({ ownerPage: page }) => {
-    const { docs } = await publishMany(page, '復元中に戻る', 3);
-    await page.goto(ADMIN_ORIGIN);
-    await openRow(page, docs[1].id);
-    await onScreen(page, docs[1].title);
-    const [requested, reply] = [gate(), gate()];
-    await page.route(listRequests, async (route) => {
-      requested.open();
-      await reply.passed;
-      await route.continue();
-    }, { times: 1 });
-    await page.reload();
-    await requested.passed;
-    await page.goBack();
-    reply.open();
-    await listed(page);
-    await expect(documentRow(page, docs[1].id)).toHaveClass(/now/);
-    await expect(page.locator('body')).not.toHaveClass(/reading/);
-    await expect(page.locator('#list')).toHaveJSProperty('inert', false);
-  });
+  for (const turn of ['portrait', 'sideways']) {
+    test(`going back during phone restoration cancels the return to the reader after a ${turn} reload`, async ({ ownerPage: page }) => {
+      const { docs } = await publishMany(page, '復元中に戻る', 3);
+      await page.goto(ADMIN_ORIGIN);
+      await openRow(page, docs[1].id);
+      await onScreen(page, docs[1].title);
+      if (turn === 'sideways') {
+        await page.setViewportSize({ width: 844, height: 390 });
+        await expect(page.locator('#list')).toHaveJSProperty('inert', false);
+      }
+      const [requested, reply] = [gate(), gate()];
+      await page.route(listRequests, async (route) => {
+        requested.open();
+        await reply.passed;
+        await route.continue();
+      }, { times: 1 });
+      await page.reload();
+      await requested.passed;
+      await page.goBack();
+      if (turn === 'sideways') await page.setViewportSize(mobile.viewport);
+      reply.open();
+      await listed(page);
+      await expect(documentRow(page, docs[1].id)).toHaveClass(/now/);
+      await expect(page.locator('body')).not.toHaveClass(/reading/);
+      await expect(page.locator('#list')).toHaveJSProperty('inert', false);
+    });
+  }
 
   test('going back while the next unread document is looked for stays in the list', async ({ ownerPage: page }) => {
     const { project, docs } = await publishMany(page, '遠い未読', 52);

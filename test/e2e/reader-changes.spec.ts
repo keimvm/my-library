@@ -248,6 +248,36 @@ test.describe('On a Mac', () => {
     expect(sent).toEqual(['move', 'state', 'trash', 'restore']);
   });
 
+  for (const status of [503, 409]) {
+    test(`a failed move undo explains that trash was cancelled after a ${status} response`, async ({ ownerPage: page }) => {
+      const { project, docs: [doc] } = await publishProject('削除を中止', ['移動した資料']);
+      await page.goto(ADMIN_ORIGIN);
+      await onScreen(page, doc.title);
+      await moveFromBar(page, `移動先-${project}`);
+      const [started, refuse] = [gate(), gate()];
+      await page.route(`${ADMIN_ORIGIN}/api/owner/documents/${doc.document_id}/move`, async (route) => {
+        started.open();
+        await refuse.passed;
+        await route.fulfill({ status, json: { error: status === 503 ? '混み合っています' : '資料が更新されました' } });
+      }, { times: 1 });
+      await undoKey(page);
+      await started.passed;
+      await chooseInBarMenu(page, 'delete');
+      refuse.open();
+      await expect(toast(page)).toContainText(`「${project}」に戻せませんでした`);
+      await expect(toast(page)).toContainText('ゴミ箱には移動していません');
+      const retry = toast(page).getByRole('button', { name: '再試行' });
+      if (status === 409) {
+        await expect(retry).toHaveCount(0);
+        expect(await stored(page, doc.document_id)).toMatchObject({ deletedAt: null, projectName: `移動先-${project}` });
+        return;
+      }
+      await retry.click();
+      await expect(page.locator('#reader-name span')).toHaveText(project);
+      expect(await stored(page, doc.document_id)).toMatchObject({ deletedAt: null, projectName: project });
+    });
+  }
+
   test('a queued undo of reading does not pull the reader back after moving on', async ({ ownerPage: page }) => {
     const { project, docs: [doc, next] } = await publishProject('先に進む', ['次に読みたい資料', '読み終えた資料']);
     await page.goto(ADMIN_ORIGIN);

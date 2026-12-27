@@ -9,6 +9,7 @@
  * - Read one unread document after the other from the bar or the keyboard, with undo for each step.
  * - Run undo requests in order per document, keeping the last saved state even after its row disappears.
  * - Register consecutive marks for pagehide and keep removals behind outstanding undo requests.
+ * - Report a cancelled removal with a failed move and keep explicit choices across trash previews.
  * - Leaving the plain list for a search, project, tag or the trash remembers the place to return to.
  * - Preserve the requested pages, visible rows and keyboard focus through concurrent updates.
  * - Carry the chosen row across interrupted reloads, nested searches and failed background refreshes.
@@ -188,7 +189,10 @@
         }
       }
       step.savingMark = isMark(action);
-      if (await action.onClick(isRetry || !stillHere()) !== false) return true;
+      const result = await action.onClick(isRetry || !stillHere(), step);
+      // A refused move cannot be retried, but still cancels a removal waiting for it.
+      if (action.kind === 'move' && result === null) return false;
+      if (result !== false) return true;
       // A second undo of the same kind has a different destination. Never offer the interim one.
       if (action.kind !== 'trash' && queue.some((other) => other !== step && other.action.kind === action.kind)) return true;
       // A notice can still offer this retry after twenty newer actions have pushed it out of the history.
@@ -509,6 +513,8 @@
     // A mark queued behind a move has yet to reach stateQueues. Take a snapshot now: waiting for an
     // undo of the removal itself would leave each request waiting for the other.
     const pending = [...undoQueues.get(doc.id) ?? []];
+    const move = pending.findLast(({ action }) => action.kind === 'move');
+    if (move) move.outcome = outcome;
     // The reader knew of what had failed before.
     const known = [...stateQueues.get(doc.id)?.values() ?? []].filter((change) => change.isDone);
     // Another change can be made in the meantime. What counts is the last one of each kind.
@@ -1339,8 +1345,7 @@
 
   function selectDoc(doc, options) {
     picked = true;
-    // A document already covering the list has a step back of its own, also while the phone is sideways.
-    chosenBeside = !small.matches && !history.state?.reading ? doc.id : null;
+    chosenBeside = small.matches ? null : doc.id;
     openDoc(doc, options);
   }
 
@@ -1441,6 +1446,11 @@
     stepBack(history.length);
   }
 
+  function forgetSidewaysChoice() {
+    chosenBeside = null;
+    if (places.trash) places.trash.chosenBeside = null;
+  }
+
   window.addEventListener('popstate', (event) => {
     // After a reload with a frame's own history, WebKit can report the list in the event but leave
     // the reader in history.state. Stop here, before leaveReading steps out of the library.
@@ -1450,6 +1460,8 @@
       if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
     }
     const on = Boolean(event.state?.reading && current);
+    if (!event.state?.reading) forgetSidewaysChoice();
+    else if (on && !small.matches) chosenBeside = current.id;
     if (on === reading || (on && !small.matches)) return;
     const change = () => {
       if (on) dropOlder(current);
@@ -1461,27 +1473,31 @@
     else change();
   });
 
-  // Turning the phone and back keeps the document open and the list in its place. The history tells whether
-  // a document covers the list: "back" can come before the event that reports the turn.
+  // A step in history can belong to the document that was open before an automatic preview.
+  // Only a choice that is still on screen should cover the list on a turn back to portrait.
   small.addEventListener('change', async () => {
     dismissSwipe();
     stage.querySelectorAll('.go-pdf').forEach(setPdfTarget);
     frames.forEach(tellPlace);
     if (!small.matches) {
+      if (reading && history.state?.reading) chosenBeside = current?.id ?? null;
       if (current && !reading) dropOlder(current);
       applyReading(false);
       if (current) show(current);
       else if (!waitingForList && !listError && !inTrash()) openFirst();
     } else {
-      // Finish any history step inside the figure before putting the reader above the list.
-      const selected = chosenBeside === current?.id && frames.get(chosenBeside);
-      if (selected) await closeFigure(selected);
+      // Finish a figure's history step before adding or removing the reader's step.
+      const entry = current && frames.get(current.id);
+      if (entry && (chosenBeside === current.id) !== Boolean(history.state?.reading)) await closeFigure(entry);
       if (!small.matches) return;
       withoutSliding(() => {
         if (chosenBeside && chosenBeside === current?.id) setReading(true);
-        else applyReading(Boolean(history.state?.reading && current));
+        else {
+          applyReading(false);
+          if (!arrival?.isRestoring && history.state?.reading) leaveReading();
+        }
       });
-      chosenBeside = null;
+      forgetSidewaysChoice();
       // The next step back belongs to the list in front.
       if (!reading) frames.forEach(closeFigure);
     }
@@ -1813,12 +1829,10 @@
       // A fresh answer also tells whether the document is still there.
       const doc = findDoc(to.id) ?? (to.list ? to.doc : null);
       if (small.matches) {
-        // A preview from the trash ends with it.
-        if (!current || current.deletedAt || to.isSought) {
-          current = doc ?? null;
-          mark();
-          renderBar();
-        }
+        // A preview shown beside the list before a turn is not a choice to keep.
+        current = doc ?? null;
+        mark();
+        renderBar();
       } else if (doc) {
         openDoc(doc, { stay: true });
       } else {
@@ -1839,9 +1853,8 @@
     const find = () => sought && current?.id === sought && reachRow(current, left);
     if (!to.list) {
       const { depth, top, anchor, id, doc } = to;
-      const staysOpen = kept || (small.matches && current && !current.deletedAt && !to.isSought);
       changeDestination({
-        depth, returnId: id, place: { depth, top, anchor, ...(!staysOpen && { id, doc }) },
+        depth, returnId: id, place: { depth, top, anchor, ...(!kept && { id, doc }) },
         run: () => { run(); find(); },
       });
     } else {
@@ -1988,12 +2001,14 @@
       places.search = null;
       searchInput.value = '';
     }
-    // The search had started in the trash.
+    // A choice inside the trash lasts only until the preview ends, unless it is restored.
+    let choice = chosenBeside;
     if (from.view.filter === 'trash') {
       const original = leaveTrash();
+      if (!from.kept) choice = original.chosenBeside;
       from = { ...original, kept: from.kept ?? original.kept };
     }
-    places.trash = from;
+    places.trash = { ...from, chosenBeside: choice };
     picked = false;
     sought = null;
     Object.assign(view, from.view, { filter: 'trash' });
@@ -2010,8 +2025,10 @@
 
   function closeTrash() {
     // A document opened and restored in the trash was chosen last.
-    const kept = chosenDoc() ?? places.trash?.kept ?? null;
-    return comeBack(leaveTrash(), kept);
+    const chosen = chosenDoc();
+    const from = leaveTrash();
+    if (!chosen && !small.matches) chosenBeside = from.chosenBeside ?? null;
+    return comeBack(from, chosen ?? from.kept ?? null);
   }
 
   // ── Dialogs and menus ──
@@ -2036,6 +2053,7 @@
   /** The open document can be the one that goes to the trash, comes back or is deleted. */
   function beforeRemoval(doc) {
     let wasOpen = false;
+    let wasChosen = false;
     let replacement;
     const all = rows().map((row) => row.dataset.docId);
     const index = all.indexOf(doc.id);
@@ -2046,7 +2064,8 @@
         await dropFrame(doc.id);
         // The reader can have opened or left it while the request ran.
         wasOpen = current?.id === doc.id;
-        if (chosenBeside === doc.id) chosenBeside = null;
+        wasChosen = chosenBeside === doc.id;
+        if (wasChosen) chosenBeside = null;
         forgetUnsaved(...kindsOf(doc.id));
         trail = trail.filter((item) => item.id !== doc.id);
         for (const target of Object.values(places)) {
@@ -2054,6 +2073,7 @@
           target.list = null;
           if (target.id === doc.id) target.id = target.doc = undefined;
           if (target.kept?.id === doc.id) target.kept = null;
+          if (target.chosenBeside === doc.id) target.chosenBeside = null;
         }
         if (!wasOpen) return;
         // What takes its place was not chosen by the reader.
@@ -2072,7 +2092,9 @@
       },
       undone(live) {
         // Unless the reader opened another one since.
-        if (wasOpen && !reading && current?.id === replacement) openDoc(findDoc(live.id) ?? live, { quiet: true, back: true });
+        if (!wasOpen || reading || current?.id !== replacement) return;
+        const reopen = wasChosen ? selectDoc : openDoc;
+        reopen(findDoc(live.id) ?? live, { quiet: true, back: true });
       },
       restored(live) {
         if (current?.id !== live.id) return;
@@ -2407,11 +2429,14 @@
     // Lists and documents stay out of the browser's storage. Only the way to ask for them again is kept.
     const strip = (from) => from && {
       view: from.view, depth: from.depth, top: from.top, anchor: from.anchor, id: from.id, picked: from.picked,
-      kept: from.kept && { id: from.kept.id }, isSought: from.isSought,
+      kept: from.kept && { id: from.kept.id }, isSought: from.isSought, chosenBeside: from.chosenBeside,
     };
     const { before, after } = afterCurrent();
+    // While sideways, Back can still dismiss a reader opened in portrait, even during a reload.
+    const hasReadingStep = Boolean(history.state?.reading && chosenBeside === current?.id);
     writeStorage('sessionStorage', VIEW_KEY, JSON.stringify({
-      ...strip(place()), expanded: [...expandedProjects], reading, wide, chosenBeside, seen: [...seen].slice(-SEEN_LIMIT),
+      ...strip(place()), expanded: [...expandedProjects], reading: reading || hasReadingStep, wide, chosenBeside,
+      seen: [...seen].slice(-SEEN_LIMIT),
       // The open row can be gone on return, e.g. once its document was read on its own page.
       next: after[0]?.dataset.docId, previous: before.at(-1)?.dataset.docId,
       places: Object.fromEntries(Object.entries(places).map(([name, from]) => [name, strip(from)])),
@@ -2446,7 +2471,7 @@
       for (const id of saved.expanded) expandedProjects.add(id);
       for (const [id, updatedAt] of saved.seen ?? []) noteSeen(id, updatedAt);
       picked = saved.picked;
-      if (!visited && !small.matches) chosenBeside = saved.chosenBeside ?? null;
+      if (!visited && !small.matches && !saved.reading) chosenBeside = saved.chosenBeside ?? null;
       searchInput.value = view.query;
       setWide(saved.wide);
     }
@@ -2472,15 +2497,17 @@
           if (saved && history.state?.reading) leaveReading();
           openFirst();
         } else if (!small.matches) {
+          if (!visited && saved?.reading && history.state?.reading) chosenBeside = id;
           openDoc(doc, { stay: Boolean(saved) && !visited });
         } else if (visited || (saved.reading && !history.state?.reading)) {
           // Back can arrive while the list is still on its way.
           current = doc;
           showRow(mark() ?? near);
-        } else if (history.state?.reading || saved.chosenBeside === id) {
+        } else if (saved.reading || saved.chosenBeside === id) {
           // The page may have been discarded sideways and restarted upright. Reuse an existing step.
           withoutSliding(() => openDoc(doc));
         } else {
+          if (history.state?.reading) leaveReading();
           current = doc;
           mark();
         }
