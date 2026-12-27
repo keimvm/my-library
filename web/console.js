@@ -7,6 +7,7 @@
  * - Rebuilt the console as a list beside the open document. Documents load from the console origin
  *   into frames that start when the reader opens them and stay alive while moving between them.
  * - Read one unread document after the other from the bar or the keyboard, with undo for each step.
+ * - Run undo requests in order per document, keeping the last saved state even after its row disappears.
  * - Leaving the plain list for a search, project, tag or the trash remembers the place to return to.
  * - Preserve the requested pages, visible rows and keyboard focus through concurrent updates.
  * - Load filtered pages from D1 and restore the view after a reload or a visit to a document's own page.
@@ -137,6 +138,7 @@
 
   const UNDO_LIMIT = 20;
   const undos = [];
+  const undoQueues = new Map();
   let steps = 0;
   let toastTimer = null;
   let toastAction = null;
@@ -148,13 +150,42 @@
 
   /** Does what a notice offers. `isRetry`: it has been tried before, so the reader can be elsewhere by now. */
   function perform(action, isRetry = false) {
-    forgetUndo(action);
     hideToast();
-    action.onClick(isRetry);
+    if (!action.step) action.onClick(isRetry);
+    else if (canUndo(action)) {
+      // Reserve the step at the keypress, even when another undo is still waiting for the server.
+      forgetUndo(action);
+      const queue = undoQueues.get(action.id) ?? [];
+      queue.push({ action, isRetry });
+      if (queue.length === 1) runUndos(action.id, queue);
+    }
     // A notice about unsaved changes that lay under this one gets its turn, unless another follows.
     if (toastEl.hidden && unsaved.size) showUnsaved();
   }
   const undo = () => undos.length && perform(undos.at(-1));
+
+  /** Other documents remain responsive. Changes to this one must wait until it is out of the trash. */
+  async function runUndos(id, queue) {
+    undoQueues.set(id, queue);
+    try {
+      while (queue.length) {
+        const { action, isRetry } = queue[0];
+        const result = await action.onClick(isRetry);
+        queue.shift();
+        if (result !== false) continue;
+        if (action.kind === 'trash') {
+          // Nothing behind a failed restore can be saved. Keep all the steps in their original order.
+          returnUndo(action);
+          for (const waiting of queue) returnUndo(waiting.action);
+          break;
+        }
+        // A second undo of the same kind already has a different destination. Never offer the interim one.
+        if (!queue.some((waiting) => waiting.action.kind === action.kind)) returnUndo(action);
+      }
+    } finally {
+      undoQueues.delete(id);
+    }
+  }
 
   /** Noted as soon as a change is made, not once it is saved: ⌘Z takes changes back in their order. */
   function noteUndo(action) {
@@ -472,7 +503,7 @@
   }
 
   /**
-   * Resolves to true when the change took effect, to false when it could not be saved, and to null when a
+   * Resolves to the saved document when the change took effect, to false when it could not be saved, and to null when a
    * later change took its place, the document is gone or the server knows a newer version. A notice tells
    * about it and offers to `retry`, which takes the same steps as the first time.
    */
@@ -528,7 +559,7 @@
       await replaceDocInState(updated);
       const isStale = Boolean(body.isRead && updated.isUnread);
       if (latest && isStale) showToast(`${about(doc, 'は') || '資料が'}更新されていたため既読にしませんでした。最新版を確認してください`);
-      return isStale ? null : true;
+      return isStale ? null : updated;
     });
     const change = { saved: next, isDone: false };
     queue.delete(kind);
@@ -545,14 +576,13 @@
   const about = (doc, particle) => current?.id === doc.id ? '' : `「${doc.title}」${particle}`;
 
   /** The way back, for the notice and for ⌘Z. `revert` sends the change and gets the way to try it again. */
-  function createUndo(revert) {
+  function createUndo(doc, kind, revert) {
     const action = {
-      label: '元に戻す',
-      async onClick(isRetry) {
+      id: doc.id, kind, label: '元に戻す',
+      onClick(isRetry) {
         const undone = revert(() => perform(action, true), isRetry);
         showToast('元に戻しました');
-        // The change is still there, so ⌘Z must not go on to the one before.
-        if (await undone === false) returnUndo(action);
+        return undone;
       },
     };
     return action;
@@ -560,7 +590,7 @@
 
   /** Announces a change at once. When it is not saved, there is nothing to undo until it is tried again. */
   function change(doc, patch, back, message) {
-    const action = createUndo((retry) => patchDocState(doc, back, retry));
+    const action = createUndo(doc, 'isFavorite' in patch ? 'favorite' : 'read', (retry) => patchDocState(doc, back, retry));
     async function make(isRetry) {
       const saved = patchDocState(doc, patch, () => make(true));
       showToast((isRetry ? about(doc, 'を') : '') + message, noteUndo(action));
@@ -1478,9 +1508,10 @@
       return;
     }
     const mark = readMark(doc);
-    const action = createUndo((retry, isRetry) => {
+    let recorded = doc;
+    const action = createUndo(doc, 'read', (retry, isRetry) => {
       const undone = patchDocState(doc, { isRead: false }, retry);
-      if (!isRetry && current?.id !== doc.id) openDoc(findDoc(doc.id) ?? doc, { quiet: !reading, back: true });
+      if (!isRetry && current?.id !== doc.id) openDoc(findDoc(doc.id) ?? recorded, { quiet: !reading, back: true });
       return undone;
     });
     const announceRead = () => {
@@ -1493,7 +1524,11 @@
         announceRead();
       });
       noteUndo(action);
-      if (await saved) return true;
+      const updated = await saved;
+      if (updated) {
+        recorded = updated;
+        return true;
+      }
       forgetUndo(action);
       return false;
     }
@@ -1983,7 +2018,7 @@
     small, onHold: (row) => openRowMenu(rowDoc(row), row.querySelector('.row-more')),
   });
   const actions = {
-    $, api, isRefused, loadDocuments, loadLatest, showToast, perform, noteUndo, returnUndo, canUndo, forgetUndo,
+    $, api, isRefused, loadDocuments, loadLatest, showToast, perform, noteUndo, canUndo, forgetUndo,
     getProjects: () => list.projects,
   };
   const openUploadForReplacement = setupUploads({ ...actions, showSaved, anyModalOpen, getProjectId: () => view.project?.id });
@@ -2360,7 +2395,7 @@
         if (doc && sought === id) reachRow(doc, { top: scroller.scrollTop, anchor: anchorRow() });
         if (visited?.[1] !== 'read' || !doc) return;
         if (doc.isRead) {
-          showToast('既読にしました', noteUndo(createUndo((retry) => patchDocState(doc, { isRead: false }, retry))));
+          showToast('既読にしました', noteUndo(createUndo(doc, 'read', (retry) => patchDocState(doc, { isRead: false }, retry))));
         }
         else showToast('最新版は未読です。内容を確認してください');
       },

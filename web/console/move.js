@@ -6,8 +6,9 @@
  * Modifications for My Library (2026):
  * - Keep project moves and their asynchronous responses bound to a single dialog opening.
  * - Offer to undo a move, and to try again when that fails.
+ * - Let the document's undo queue decide whether a failed move still needs a retry.
  */
-function setupProjectMoves({ $, api, isRefused, replaceDocInState, showToast, perform, noteUndo, returnUndo, getProjects }) {
+function setupProjectMoves({ $, api, isRefused, replaceDocInState, showToast, perform, noteUndo, getProjects }) {
   const moveBackdrop = $('move-modal-backdrop');
   const moveSelect = $('move-project-select');
   const moveNewInput = $('move-project-new');
@@ -47,8 +48,8 @@ function setupProjectMoves({ $, api, isRefused, replaceDocInState, showToast, pe
     } catch (error) {
       const message = `「${title}」を「${projectName}」に戻せませんでした（${error instanceof Error ? error.message : '不明なエラー'}）`;
       if (isRefused(error)) return showToast(message);
-      returnUndo(action);
       showToast(message, { label: '再試行', onClick: () => perform(action) });
+      return false;
     }
   }
 
@@ -72,7 +73,7 @@ function setupProjectMoves({ $, api, isRefused, replaceDocInState, showToast, pe
       const { document: updated } = await moveTo(session.id, payload);
       if (moveSession === session) closeMoveModal();
       const action = updated.projectId === session.projectId ? null
-        : noteUndo({ label: '元に戻す', onClick: () => moveBack(session, action) });
+        : noteUndo({ id: session.id, kind: 'move', label: '元に戻す', onClick: () => moveBack(session, action) });
       showToast(`「${updated.projectName}」へ移動しました`, action);
       await replaceDocInState(updated);
     } catch (error) {
