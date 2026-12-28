@@ -30,7 +30,7 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 
 「＋」で PDF を選び、プロジェクトとタイトルを確認して「登録する」を押します。Mac では一覧にファイルをドロップできます（資料の上に直接落とすと登録できません）。PDF は 50 MiB までです。タイトルにはファイル名が入ります。概要やタグも追加すると後で検索できます。
 
-一覧の「PDF」付きの行を押し、「PDF を開く」を選ぶとブラウザーの PDF ビューアで開きます。Mac では新しいタブに開きます。iPhone ではブラウザーの「戻る」でこの表示に、もう一度「戻る」で一覧に戻ります。ホーム画面から起動した場合は、左上の「×」で閉じます。閲覧用ホストでログインを求められる場合があります。
+一覧の「PDF」付きの行を押し、「PDF を開く」を選ぶとブラウザーの PDF ビューアで開きます。Mac では新しいタブに開きます（Chrome にアプリとしてインストールしているときは、アプリのウィンドウで開くことがあります）。iPhone ではブラウザーの「戻る」でこの表示に、もう一度「戻る」で一覧に戻ります。PDF は管理画面と同じホストから開くので、閲覧用ホストに接続できないネットワークでも読めます。iPhone や iPad のホーム画面から起動した場合だけは閲覧用ホストで開き、左上の「×」で閉じます。このとき、もう一度ログインを求められることがあります。
 
 開くだけでは既読になりません。読み終えたら、一覧の横に戻って「既読にして次へ」を押します。「…」から原本をダウンロードしたり、別の PDF に差し替えたりできます。差し替えると URL とお気に入りを保ったまま未読に戻ります。
 
@@ -153,7 +153,7 @@ JS
 ![ブラウザーは Admin と Viewer に、AI は MCP Server Portal を経て MCP Worker に接続。3 つの Worker は D1 と非公開の R2 を共有する](docs/images/architecture.svg)
 
 - **登録・検索**　Admin は HTML と PDF、MCP は HTML を受け取ります。原本は非公開の R2 に、形式・タイトル・検索用データは D1 に保存します。
-- **閲覧**　Viewer は資料 ID をもとに D1 から保存先を調べ、R2 の HTML を sandbox 付きの iframe に隔離して表示します。ホームで一覧の横に資料を出すときと、ホーム画面アプリでは、Admin が同じ HTML 閲覧処理を使います。PDF は Viewer が認証後に原本を直接配信します。
+- **閲覧**　Viewer は資料 ID をもとに D1 から保存先を調べ、R2 の HTML を sandbox 付きの iframe に隔離して表示します。ホームで一覧の横に資料を出すときと、ホーム画面アプリでは、Admin が同じ HTML 閲覧処理を使います。PDF は認証後に原本を直接配信します。ブラウザーの管理画面から開いたときは Admin が、閲覧 URL とホーム画面アプリでは Viewer が配信します。
 - **更新**　新しい原本を R2 に保存し、D1 の参照先を切り替えます。資料 ID が変わらないので、以前の URL から最新版を開けます。
 
 <details>
@@ -167,7 +167,7 @@ Web の AI は OAuth と GitHub SSO、ローカルのエージェントはクラ
 
 | コンポーネント | パス / リソース | 役割 |
 | --- | --- | --- |
-| **管理用 Worker** | `src/workers/admin/` (`my-library-admin`) | 管理画面、プロジェクト別一覧、全文・タグ検索、未読/お気に入り同期、プロジェクト移動、HTML と PDF の登録・差し替え・ダウンロード、HTML の「AIに質問する…」、一覧の横での HTML の隔離表示（`/d/<id>?embed=1`。同じオリジンからの埋め込みだけを許可）、ゴミ箱（移動・復元・タイトル確認つき完全削除）、日次 Cron Trigger による 30 日経過分の自動完全削除。iPhone のホーム画面から起動したときは、HTML を Viewer と同じ処理（`handleDocumentRequest`）で Admin オリジンの `/d/<id>` に表示（iOS は別オリジンを Safari View Controller で開くため） |
+| **管理用 Worker** | `src/workers/admin/` (`my-library-admin`) | 管理画面、プロジェクト別一覧、全文・タグ検索、未読/お気に入り同期、プロジェクト移動、HTML と PDF の登録・差し替え・ダウンロード、HTML の「AIに質問する…」、一覧の横での HTML の隔離表示（`/d/<id>?embed=1`。同じオリジンからの埋め込みだけを許可）、管理画面から開いた PDF の配信（`/d/<id>`）、ゴミ箱（移動・復元・タイトル確認つき完全削除）、日次 Cron Trigger による 30 日経過分の自動完全削除。iPhone のホーム画面から起動したときは、HTML を Viewer と同じ処理（`handleDocumentRequest`）で Admin オリジンの `/d/<id>` に表示（iOS は別オリジンを Safari View Controller で開くため）。PDF には戻る操作がないため、このときは「×」で閉じられる Viewer オリジンで開く |
 | **閲覧用 Worker** | `src/workers/viewer/` (`my-library-view`) | `/d/<id>` で PDF を直接配信し、HTML を隔離表示。HTML のスクリプトは自動で実行し、通信・WebRTC・動的実行・難読化・入れ子フレームを使う資料だけスクリプト無効で開いて右上の稲妻アイコン（質問アイコンの左隣）で有効化（その表示中のみ、押すとアイコンは消える）。既読ボタン左隣の質問アイコンで ChatGPT・Gemini・Claude から質問先を選択（ゴミ箱内の資料では非表示）。「既読にして戻る」（`POST /d/<id>/read`、同一オリジンのみ受付）で表示した版を既読にして一覧に戻る。開くだけでは未読のまま。ゴミ箱内の資料は既読ボタンの代わりに「ゴミ箱」表示を出して読み取り専用でプレビュー |
 | **MCP Worker** | `src/workers/mcp/` (`my-library-mcp`) | ステートレスなリモート MCP サーバー（`agents/mcp/server` の `createMcpHandler` + `@modelcontextprotocol/server` v2 + `zod` v4 + Streamable HTTP）。5 ツール＋設計ガイド 1 リソースを提供し、Rate Limiting と Access JWT 検証を強制 |
 | **D1** | `migrations/0001_initial.sql` 〜 `0012_document_pages.sql` | プロジェクト、資料メタデータ（`format` / `summary` / `tags_json` / `source`）、タグ索引（`document_tags`）、NFKC 正規化済み検索索引、状態同期、一覧の変更番号、ゴミ箱（`deleted_at`）、冪等性キー、R2 後片付けキュー |
@@ -667,6 +667,7 @@ npm run backup
 | 認証は通るがツール呼び出しで `401` / `403` が返る | Portal 経由の場合は、`portal:apply` の出力で `sync` が `status: ready` か、`MCP_PORTAL_TOKEN`（Workers Secret と Portal の上流認証情報）と Origin 専用 Service Token が一致しているか確認します（更新手順は [docs/mcp-portal-operations.md](docs/mcp-portal-operations.md) の 5-3 節）。直結の場合は、`src/workers/mcp/wrangler.production.jsonc` の `MCP_ACCESS_AUD` が `apply-access.mjs` 出力の `mcpOwnerAud` と一致しているか、`OWNER_EMAIL` が GitHub アカウントのプライマリ（確認済み）メールアドレスと完全一致しているか確認してください。 |
 | `publish_html` で `payload_too_large`（413）になる | UTF-8 の HTML 原本と、JSON に変換した後の送信サイズを確認してください。[サイズ上限](#セキュリティ制限値)を超える場合は、埋め込み画像の解像度や数を下げてください。 |
 | `get_document` で `document_too_large` になる | 既定の取得上限は UTF-16 で 200,000 コード単位です。`chunk_example` に従って分割取得し、続きには `chunk.next_offset` と同じ `expected_version` を使ってください。 |
+| 閲覧 URL や、HTML の「新しいタブで開く」が `ERR_CONNECTION_RESET` などの接続エラーになる | エラーになったタブの URL が閲覧用ホスト（`*.workers.dev`）なら、使っている端末かネットワークからそのホストに接続できていない可能性があります。スマートフォンのテザリングなど、別の回線で開けるかを試してください。開けた場合は、元の回線・セキュリティソフト・DNS フィルター・VPN が `workers.dev` への接続を止めていないかを確認します。一覧の横に出る資料と、ブラウザーで開く PDF は、管理画面と同じホストを使うため影響を受けません。 |
 | グラフや試算が動かない | 通信（`fetch` 等）・WebRTC・`eval`・難読化・`<iframe>` などを使う資料はスクリプトを止めて開きます。右上に稲妻アイコン（「この資料を信頼して操作を有効にする」）が出ていれば、信頼できる資料の場合のみタップしてください（その表示中のみ有効、再読み込みで再確認）。外部通信・外部画像・入れ子フレーム・WebRTC はどの場合も使えないため、それらに依存する資料は動きません。 |
 | 自動実行で問題が起きた | `npx wrangler rollback --config src/workers/viewer/wrangler.production.jsonc` で閲覧用 Worker を直前の版へ戻せます（`npx wrangler deployments list --config src/workers/viewer/wrangler.production.jsonc` で版を確認）。 |
 | `429 Rate limit exceeded` が返る | Workers Rate Limiting（全体 60 req/60s・書き込み 20 req/60s）に達しています。1 分ほど待って再試行してください。 |

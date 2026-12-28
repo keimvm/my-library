@@ -7,7 +7,8 @@
  * - Append fixed-size document pages to date sections, project previews and the trash.
  * - Keep existing rows connected while loading, and discard responses for closed views.
  * - Preserve the visible document and keyboard focus across fresh snapshots and retries.
- * - Draw compact rows whose whole surface opens the document in the reading pane.
+ * - Draw rows like those of a mail app, with the project, the date, the title and the summary. The whole
+ *   surface opens the document in the reading pane.
  * - Load further rows on request, so "next unread" and the period menu can go past the loaded pages.
  */
 function renderAtCurrentRow({ tilesEl, scroller, rowFor, render }) {
@@ -43,14 +44,20 @@ function renderAtCurrentRow({ tilesEl, scroller, rowFor, render }) {
   }
 }
 
-/** Titles keep two lines. One that would lose its end is set solid first, then gets a third line. */
+/**
+ * Titles keep two lines. One that would lose its end is set solid first, then gets a third line.
+ * The summary takes what a title leaves of three lines, so that the rows are equally high.
+ */
 function fitTitles(rows) {
-  let titles = rows.map((row) => row.querySelector('.t'));
-  for (const title of titles) title.classList.remove('long', 'longer');
+  const titles = rows.map((row) => row.querySelector('.t'));
+  for (const title of titles) title.classList.remove('short', 'long', 'longer');
+  let cut = titles;
   for (const name of ['long', 'longer']) {
-    titles = titles.filter((title) => title.scrollHeight > title.clientHeight + 2);
-    for (const title of titles) title.classList.add(name);
+    cut = cut.filter((title) => title.scrollHeight > title.clientHeight + 2);
+    for (const title of cut) title.classList.add(name);
   }
+  const short = titles.filter((title) => title.clientHeight < parseFloat(getComputedStyle(title).lineHeight) * 1.5);
+  for (const title of short) title.classList.add('short');
 }
 
 function createRows({
@@ -68,25 +75,29 @@ function createRows({
     return days >= 1 ? `あと${days}日で完全削除` : 'まもなく完全削除';
   }
 
+  /** The top line: the project on the left, the date on the right. */
   function createMeta(doc) {
     const meta = span('meta');
     const time = document.createElement('time');
-    meta.append(time);
+    const marks = span('marks');
+    if (doc.format === 'pdf') marks.append(span('pdf', 'PDF'));
     if (trashed) {
       time.className = 'purge-in';
       time.dateTime = doc.purgeAt;
       time.textContent = purgeLabel(doc);
       time.title = `削除 ${dates.fmtDateTime(doc.deletedAt)}\n完全削除予定 ${dates.fmtDateTime(doc.purgeAt)}`;
+      meta.append(time, marks);
       return meta;
     }
     time.dateTime = doc.updatedAt;
     time.textContent = dates.shortTime(doc.updatedAt, today, byProject);
     time.title = `更新 ${dates.fmtDateTime(doc.updatedAt)}${doc.source ? `\n登録元: ${doc.source}` : ''}`;
+    marks.append(time);
     const project = span('proj');
     meta.append(project);
-    // Inside one project its name says nothing new. Its tags do.
+    // Inside one project its tags say more than its name. A document without tags still shows the name.
     if (!query && (projectFocus || byProject)) {
-      project.textContent = tags(doc).map((tag) => `#${tag}`).join(' ');
+      project.textContent = tags(doc).map((tag) => `#${tag}`).join(' ') || doc.projectName;
     } else {
       highlight(project, doc.projectName);
     }
@@ -98,7 +109,21 @@ function createRows({
       highlight(tag, `#${found}`);
       meta.append(tag);
     }
+    meta.append(marks);
     return meta;
+  }
+
+  /** Where a mail shows how it begins: the summary, or in a search the words around the match. */
+  function createPreview(doc) {
+    if (query && doc.snippet) {
+      const snippet = span('snippet');
+      highlight(snippet, doc.snippet);
+      shortenLead(snippet);
+      return [snippet];
+    }
+    // Two lines hold little more than this. The document information has all of it.
+    const { summary } = doc;
+    return summary ? [span('gist', summary.length > 200 ? `${summary.slice(0, 200)}…` : summary)] : [];
   }
 
   function createRow(doc) {
@@ -116,24 +141,9 @@ function createRows({
     const title = span('t');
     highlight(title, doc.title);
     setPhrases(title);
-    text.append(title);
-    if (query && doc.snippet) {
-      const snippet = span('snippet');
-      highlight(snippet, doc.snippet);
-      shortenLead(snippet);
-      text.append(snippet);
-    }
-    text.append(createMeta(doc));
+    // A screen reader hears the title first and the summary last. The style sheet puts the top line above both.
+    text.append(title, createMeta(doc), ...createPreview(doc));
     anchor.append(text);
-    if (doc.format === 'pdf') {
-      const sheet = span('sheet');
-      const paper = document.createElement('i');
-      const label = document.createElement('b');
-      label.textContent = 'PDF';
-      paper.append(label);
-      sheet.append(paper);
-      anchor.append(sheet);
-    }
     const more = document.createElement('button');
     more.type = 'button';
     more.className = 'row-more';
@@ -179,15 +189,16 @@ function createRows({
       dot.setAttribute('aria-label', '未読');
       wrap.querySelector('.t').before(dot);
     }
-    const meta = wrap.querySelector('.meta');
-    meta.querySelector('.star')?.remove();
+    wrap.querySelector('.star')?.remove();
     if (isFavorite(doc)) {
       const star = createIcon('star', 'star on');
       star.removeAttribute('aria-hidden');
       star.setAttribute('role', 'img');
       star.setAttribute('aria-label', 'お気に入り');
-      meta.append(star);
+      wrap.querySelector('.marks').prepend(star);
     }
+    // Bold letters are wider, so a title can turn elsewhere now.
+    if (wrap.isConnected) fitTitles([wrap]);
   }
 
   return { createRow, updateRow };

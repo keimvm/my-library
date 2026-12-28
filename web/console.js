@@ -23,6 +23,8 @@
  *   can drop \x27unsafe-inline\x27 from script-src.
  * - Revalidate the open list on return, and replace the list with a retry prompt when loading it fails.
  * - Upload and replace PDFs as binary files, and reject non-UTF-8 HTML.
+ * - Open PDFs from the console origin, except in an iPhone or iPad home-screen app.
+ * - Keep the row and the bar of an open document readable on any color it brings.
  */
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -43,10 +45,13 @@
   const { trashRetentionDays } = document.documentElement.dataset;
   const OWNER_HEADER = { 'x-my-library-client': 'console' };
   const small = matchMedia('(max-width: 759px)');
+  const phone = matchMedia('(max-width: 759px) and (hover: none)');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   // The server rewrites this query to the display mode chosen here (src/shared/theme.ts).
   const isDark = matchMedia('(prefers-color-scheme: dark)').matches;
-  const isStandaloneApp = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  // An iPhone or iPad gives a home-screen app no controls of its own, not even a way back.
+  const isHomeScreenApp = navigator.standalone === true;
+  const isStandaloneApp = isHomeScreenApp || matchMedia('(display-mode: standalone)').matches;
 
   const FILTER_STORAGE_KEY = 'my-library:active-filter';
   const LAST_OPEN_KEY = 'my-library:last-open';
@@ -906,18 +911,24 @@
     return .2126 * r + .7152 * g + .0722 * b;
   }
   const isLight = (color) => luminance(color) > .3;
+  /** The first of these inks that can be read on this color. */
+  const readable = (color, ...inks) => inks.find((ink) => {
+    const [low, high] = [luminance(ink), luminance(color)].sort((a, b) => a - b);
+    return (high + .05) / (low + .05) >= 4.5;
+  });
   const isDimmed = (paper) => isDark && isLight(paper);
 
   function applyPaper(paper) {
     const color = isDimmed(paper)
       ? `#${channels(paper).map((value) => Math.round(value * DIM).toString(16).padStart(2, '0')).join('')}` : paper;
     const light = isLight(color);
+    const ink = readable(color, light ? '#1b1b19' : '#f2f2ee', '#ffffff', '#1b1b19', '#000000');
     const base = channels(isDark ? '#232322' : '#eaeae8');
     const isNearList = channels(color).reduce((sum, value, index) => sum + Math.abs(value - base[index]), 0) < 16;
     const colors = {
       '--paper': color,
-      '--paper-ink': light ? '#1b1b19' : '#f2f2ee',
-      '--paper-sub': light ? (luminance(color) > .8 ? '#62625d' : '#4a4a46') : '#acaca6',
+      '--paper-ink': ink,
+      '--paper-sub': readable(color, light ? (luminance(color) > .8 ? '#62625d' : '#4a4a46') : '#acaca6', '#3a3a37', ink),
       '--paper-dot': light ? (isDark ? '#b93610' : '#d9481f') : '#ff7d55',
       '--paper-line': isNearList ? (isDark ? '#ffffff24' : '#0000001f') : 'transparent',
     };
@@ -939,8 +950,15 @@
   const frames = new Map();
   let showTurn = 0;
 
-  // Home-screen apps show other origins in an in-app browser, so stay on this origin for HTML there.
-  const documentHref = (doc) => isStandaloneApp && doc.format === 'html' ? `/d/${encodeURIComponent(doc.id)}` : doc.viewerUrl;
+  /**
+   * Where a document opens outside the pane. A PDF comes from this origin: the reader is signed in here, and a
+   * network can block the viewer's host. An app shows other origins in an in-app browser, so HTML stays here, too.
+   * In a home-screen app a PDF needs that browser, because nothing else there leads back from it.
+   */
+  function documentHref(doc) {
+    const isHere = doc.format === 'pdf' ? !isHomeScreenApp : isStandaloneApp;
+    return isHere ? `/d/${encodeURIComponent(doc.id)}` : doc.viewerUrl;
+  }
 
   const isNewer = (doc, entry) => Date.parse(doc.updatedAt) > Date.parse(entry.updatedAt);
   const isOnScreen = (doc) => Boolean(frames.get(doc.id)?.element.classList.contains('on'));
@@ -996,7 +1014,7 @@
     leaf.append(text);
     const link = document.createElement('a');
     link.className = 'go-pdf';
-    link.href = doc.viewerUrl;
+    link.href = documentHref(doc);
     link.rel = 'noopener noreferrer';
     link.textContent = 'PDF を開く';
     setPdfTarget(link);
@@ -1005,9 +1023,12 @@
     return sheet;
   }
 
-  /** On a phone a PDF replaces this page, and going back restores it. */
+  /**
+   * On a phone a PDF replaces this page, and going back restores it. On a Mac it gets a tab or a window of its own,
+   * however narrow this one is: an app's window has nothing to go back with.
+   */
   function setPdfTarget(link) {
-    link.target = small.matches || isStandaloneApp ? '' : '_blank';
+    link.target = phone.matches || isHomeScreenApp ? '' : '_blank';
   }
 
   /** A link to a PDF was followed, wherever it is. */

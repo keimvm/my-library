@@ -1,5 +1,5 @@
 /** What the tests of the reading pane share. */
-import { expect, type Page } from '@playwright/test';
+import { expect, type BrowserContext, type Page } from '@playwright/test';
 import { samplePdf } from '../pdf.js';
 import {
   ADMIN_ORIGIN, documentRow, pressMenuItem, readerFrame, sampleDocumentHtml, writeDocument, type RowMenuItem,
@@ -65,6 +65,11 @@ export const linkedDocument = (title: string) => `<!doctype html><title>${title}
 export const addPdf = (page: Page, title: string, project: string) => savePdf(page, 1, 'POST', '', {
   title, project, idempotencyKey: `console:${crypto.randomUUID()}`,
 });
+/** Where a browser opens a PDF: on the host of the console, not of the viewer. */
+export const pdfUrl = (id: string) => `${ADMIN_ORIGIN}/d/${id}`;
+/** The test browsers have no PDF viewer and would download the file instead of showing a page. */
+export const stubPdf = (context: BrowserContext, id: string) => context.route(pdfUrl(id),
+  (route) => route.fulfill({ body: '<title>pdf</title>', contentType: 'text/html' }));
 
 /** Leaves the page, changes something elsewhere and comes back once the list knows. */
 export async function whileAway(page: Page, change: () => Promise<unknown>) {
@@ -97,6 +102,8 @@ export const slowDown = (page: Page, url: string, ms: number) => page.route(url,
 export async function onScreen(page: Page, title: string) {
   await expect(readerFrame(page).locator('h1')).toHaveText(title);
   await expect(readButton(page)).toHaveAttribute('aria-busy', 'false');
+  // On a phone the document slides in. A press on the way would miss what it aims at.
+  await expect(page.locator('#pane')).toHaveCSS('transform', 'none');
 }
 export const revise = (id: string, title: string) => writeDocument('update_document', {
   document_id: id, title, html: sampleDocumentHtml(title, '改訂した本文'),

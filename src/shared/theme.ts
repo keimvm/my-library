@@ -92,6 +92,8 @@ function opaqueColor(value: string): string | null {
         const k = (n + hue / 30) % 12;
         return 255 * (lightness - chroma * Math.max(-1, Math.min(k - 3, 9 - k, 1)));
       });
+      // An endless hue or lightness leaves no number to write.
+      if (channels.some(Number.isNaN)) continue;
     }
     return `#${channels.map((n) => Math.round(Math.min(255, Math.max(0, n))).toString(16).padStart(2, '0')).join('')}`;
   }

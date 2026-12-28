@@ -41,8 +41,8 @@ test('upload, manage, replace and download a private PDF without exposing it as 
   const { document: { id, viewerUrl } } = await response.json();
   const row = documentRow(page, id);
   const menu = row.locator('[data-action=menu]');
-  await expect(row.locator('.sheet b')).toHaveText('PDF');
-  await expect(row.locator('a.row')).toHaveAttribute('href', viewerUrl);
+  await expect(row.locator('.pdf')).toHaveText('PDF');
+  await expect(row.locator('a.row')).toHaveAttribute('href', `/d/${id}`);
   for (const origin of [ADMIN_ORIGIN, VIEWER_ORIGIN]) {
     for (const suffix of ['', '/download']) {
       const url = `${origin}/d/${id}${suffix}`;
@@ -126,7 +126,7 @@ test('upload, manage, replace and download a private PDF without exposing it as 
   await chooseInRowMenu(row, 'delete');
   await expect(row).toHaveCount(0);
   await openTrash(page);
-  await expect(row.locator('.sheet b')).toHaveText('PDF');
+  await expect(row.locator('.pdf')).toHaveText('PDF');
   expect((await page.request.get(viewerUrl + '/download')).status()).toBe(404);
   expect((await page.request.get(viewerUrl + '/download', { headers: { Range: 'bytes=0-9' } })).status()).toBe(404);
   expect(await (await page.request.get(viewerUrl)).body()).toEqual(replacement);
