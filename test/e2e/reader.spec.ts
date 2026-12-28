@@ -143,6 +143,49 @@ test.describe('Reading beside the list', () => {
     expect(onViewer.headers()['content-security-policy']).toContain("frame-ancestors 'none'");
   });
 
+  test('the list button widens the open document without reloading it', async ({ ownerPage: page, isMobile }) => {
+    const { project, docs: [doc] } = await publishProject('一覧の開閉', ['入力'], () => inputDocument());
+    const upright = page.viewportSize()!;
+    const sideways = { width: upright.height, height: upright.width };
+    if (isMobile) await page.setViewportSize(sideways);
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    await onScreen(page, doc.title);
+
+    const list = page.locator('#list');
+    const collapse = page.getByRole('button', { name: '一覧を折りたたむ', expanded: true });
+    const expand = page.getByRole('button', { name: '一覧を表示', expanded: false });
+    await expect(collapse).toHaveAttribute('aria-controls', 'list');
+    const field = readerFrame(page).getByRole('textbox');
+    await field.fill('読みかけ');
+    const width = () => readerFrame(page).locator('html').evaluate(() => innerWidth);
+    const before = await width();
+    await collapse.click();
+    await expect(list).toBeHidden();
+    await expect(list).toHaveAttribute('inert', '');
+    await expect.poll(width).toBe(page.viewportSize()!.width);
+    await expect(field).toHaveValue('読みかけ');
+
+    if (isMobile) {
+      // An automatic preview gives way to the list upright. The wider layout remembers the toggle.
+      await page.setViewportSize(upright);
+      await expect(list).not.toHaveAttribute('inert', '');
+      await expect(page.locator('#reader-wide')).toBeHidden();
+      await page.setViewportSize(sideways);
+      await expect(list).toHaveAttribute('inert', '');
+    }
+    // The second press lands where the logo has just appeared.
+    await expand.dblclick();
+    await expect(page.locator('#app-menu')).toBeHidden();
+    await expect(collapse).toBeVisible();
+    await expect(list).not.toHaveAttribute('inert', '');
+    await expect(documentRow(page, doc.document_id)).toBeVisible();
+    await expect.poll(width).toBe(before);
+    await expect(field).toHaveValue('読みかけ');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#stage iframe.on')).toBeFocused();
+  });
+
   test('a document that calls the network runs its scripts only after consent', async ({ ownerPage: page, request }) => {
     const title = `同意が要る資料-${crypto.randomUUID()}`;
     const doc = await writeDocument('publish_html', {
@@ -1353,6 +1396,24 @@ test.describe('On a Mac', () => {
     await expect(latest).toHaveCount(0);
     await mark();
     await expect(unreadMark(row)).toHaveCount(0);
+  });
+
+  test('a collapsed list stays out of the way on reload until search brings it back', async ({ ownerPage: page }) => {
+    const { project, docs: [doc] } = await publishProject('長いプロジェクト名'.repeat(8), ['開いた資料']);
+    await page.setViewportSize({ width: 760, height: 480 });
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    await onScreen(page, doc.title);
+    await page.keyboard.press('f');
+    await page.reload();
+    await onScreen(page, doc.title);
+    await expect(page.getByRole('button', { name: '一覧を表示', expanded: false })).toBeVisible();
+    await expect(page.locator('#list')).toHaveAttribute('inert', '');
+    const name = await page.locator('#reader-name span').boundingBox();
+    expect(name!.x + name!.width).toBeLessThan((await readButton(page).boundingBox())!.x);
+    await page.keyboard.press('/');
+    await expect(page.locator('#q')).toBeFocused();
+    await expect(page.getByRole('button', { name: '一覧を折りたたむ', expanded: true })).toBeVisible();
   });
 
   test('a reload in full view shows the list when the document is gone', async ({ ownerPage: page }) => {
