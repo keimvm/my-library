@@ -87,6 +87,9 @@ test('documentPaperColor returns only #rrggbb and stays fast on hostile styles',
   for (const html of [
     `<style>${'{'.repeat(4e6)}`, `<style>${'body{'.repeat(1e6)}`, `<style>body{background:${'var('.repeat(1e6)}`,
     `<meta ${'name=color-scheme '.repeat(3e5)}`, '<style '.repeat(7e5), `<body ${'style='.repeat(8e5)}`,
-  ]) assert.match(documentPaperColor(html, 'dark'), /^#[0-9a-f]{6}$/);
+    // Numbers that overflow, as written or on the way to a color.
+    ...['hsl(1e309 50% 50%)', 'hsl(90 1e309% 50%)', 'hsl(0 50% 1e309%)', 'hsl(90 1e308% 1e308%)', 'rgb(1e309 -1e309 0)']
+      .map((color) => `<style>body{background:${color}}</style>`),
+  ]) assert.match(documentPaperColor(html, 'dark'), /^#[0-9a-f]{6}$/, html.slice(0, 80));
   assert.ok(performance.now() - started < 3000);
 });
