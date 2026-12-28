@@ -1,12 +1,16 @@
 /* Derived from HTML共有くん (https://github.com/minorun365/html-share), Apache License 2.0.
    Copyright 2026 Minoru Onda
-   Modified for My Library (2026): hover states of the list, the reading bar and the menus. */
+   Modified for My Library (2026): hover states of the list and of the lines between its rows, of the
+   reading bar and of the menus. */
 html, body { background: var(--t-base); color: var(--ink); }
 @media (hover: hover) {
   .home:hover, .chips button:hover, .dhead button:hover, .th button:hover { color: var(--ink); }
   .ib:hover, .restore:hover { background: var(--well); }
   .dhead button:hover svg, .th button:hover svg { opacity: .7; }
   .row-wrap:hover { --over: var(--hover); background: var(--over); }
+  @media (min-width: 760px) {
+    .row-wrap:hover .row::after, .row-wrap:hover + .row-wrap .row::after { visibility: hidden; }
+  }
   .more:hover, .timeline-more:hover:not(:disabled) { color: var(--ink); }
   .bar .ib:hover, .read.done:hover { background: color-mix(in srgb, var(--paper-ink) 9%, transparent); }
   .read:hover { background: color-mix(in srgb, var(--paper-ink) 16%, transparent); }

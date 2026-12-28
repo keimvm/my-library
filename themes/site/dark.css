@@ -21,8 +21,6 @@
   }
   /* A document without a dark version is dimmed like its bar and row. Same factor as DIM in console.js. */
   .stage iframe.dim { filter: brightness(.76); }
-  .sheet i { background: #cfcfca; }
-  .sheet i::before { background: #93938e; }
   .leaf > span { background: #d6d6d1; }
   .leaf :is(em, small) { color: #4a4a46; }
   .leaf::after { background: #a5a5a0; }

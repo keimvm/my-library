@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { samplePdf } from '../pdf.js';
 import { desktop, mobile, test } from './fixtures.js';
 import {
@@ -7,8 +7,8 @@ import {
 } from './helpers.js';
 import {
   addPdf, afterDoublePressGuard, chooseInBarMenu, gate, inputDocument, linkedDocument, newerButton, onScreen, openRow, openTitle,
-  ownerHeaders, patchState, publishProject,
-  readButton, returnToPage, savePdf, setVisible, stepBack, toast, trashElsewhere,
+  ownerHeaders, patchState, pdfUrl, publishProject,
+  readButton, returnToPage, savePdf, setVisible, stepBack, stubPdf, toast, trashElsewhere,
 } from './reader-helpers.js';
 
 /** The other tests share the library. This one sees a single document in it. */
@@ -65,6 +65,40 @@ test.describe('Reading beside the list', () => {
     await info.getByRole('button', { name: '閉じる' }).click();
     await expect(info).toBeHidden();
     await expect(openTitle(page)).toHaveText(pdf.title);
+  });
+
+  test('the keyboard finds the menu of a row where the date was, and a phone keeps the date', async ({ ownerPage: page, isMobile }) => {
+    const { docs: [{ document_id: id }] } = await publishProject('行の操作', ['一行には収まらない長さの題名で、日付のすぐ下まで文字が届く資料']);
+    await page.goto(ADMIN_ORIGIN);
+    if (!isMobile) await openRow(page, id);
+    const row = documentRow(page, id);
+    const button = row.locator('.row-more');
+    const focusButton = async () => {
+      await row.locator('a.row').focus();
+      await page.keyboard.press('Tab');
+      await expect(button).toBeFocused();
+    };
+    await focusButton();
+    if (isMobile) {
+      await expect(row.locator('time')).toBeVisible();
+      return;
+    }
+    await expect(row.locator('time')).toBeHidden();
+    await expect(button).toHaveCSS('opacity', '1');
+    // Its ring is drawn inside it, so the title below stays clear of both.
+    const ringBottom = await button.evaluate((el) => {
+      const { outlineOffset, outlineWidth } = getComputedStyle(el);
+      return el.getBoundingClientRect().bottom + Math.max(0, parseFloat(outlineOffset) + parseFloat(outlineWidth));
+    });
+    expect(ringBottom - (await row.locator('.t').boundingBox())!.y).toBeLessThanOrEqual(2);
+
+    // It shows in a narrow window, too. Only a touch screen keeps it out of sight.
+    await page.setViewportSize({ width: 600, height: 820 });
+    await leaveReader(page);
+    await focusButton();
+    await expect(row.locator('time')).toBeHidden();
+    await expect(button).toHaveCSS('opacity', '1');
+    expect((await button.boundingBox())!.width).toBeGreaterThan(20);
   });
 
   test('a document opens inside its sandbox beside the list and knows its width while it loads', async ({ ownerPage: page, isMobile }) => {
@@ -229,14 +263,111 @@ test.describe('Reading beside the list', () => {
     await page.locator('#upload-summary-input').fill('売上の集計');
     await page.locator('#upload-submit').click();
     await expect(openTitle(page)).toHaveText(title);
-    const leaf = page.locator('#stage .leaf');
+    const leaf = page.locator('#stage .paper:not([hidden]) .leaf');
     await expect(leaf).toContainText(title);
     await expect(leaf).toContainText('売上の集計');
     const link = page.getByRole('link', { name: 'PDF を開く' });
     const row = page.locator('.row-wrap').filter({ hasText: title });
-    await expect(link).toHaveAttribute('href', `${VIEWER_ORIGIN}/d/${await row.getAttribute('data-doc-id')}`);
-    if (isMobile) await expect(link).not.toHaveAttribute('target', '_blank');
-    else await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('href', `/d/${await row.getAttribute('data-doc-id')}`);
+    await expect(link).toHaveAttribute('target', isMobile ? '' : '_blank');
+    if (isMobile) return;
+    // On a Mac the PDF never takes the place of the list, however narrow the window is.
+    await page.setViewportSize({ width: 600, height: 820 });
+    await expect(page.locator('#reader-back')).toBeVisible();
+    await expect(link).toHaveAttribute('target', '_blank');
+  });
+
+  test('a PDF opens in a network that blocks the viewer host', async ({ ownerPage: page, context, isMobile }) => {
+    const title = `遮断-${crypto.randomUUID().slice(0, 8)}`;
+    const { id } = await addPdf(page, title, title);
+    await context.route((url) => url.origin === VIEWER_ORIGIN, (route) => route.abort('connectionreset'));
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, title);
+    const row = documentRow(page, id);
+    if (isMobile) await openRow(page, id);
+    const [response] = await Promise.all([
+      context.waitForEvent('response', (answer) => new URL(answer.url()).pathname === `/d/${id}`),
+      isMobile ? null : context.waitForEvent('page'),
+      page.getByRole('link', { name: 'PDF を開く' }).click(),
+    ]);
+    expect(response.url()).toBe(pdfUrl(id));
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toBe('application/pdf');
+    if (isMobile) return;
+
+    // The other ways lead to the same address.
+    await stubPdf(context, id);
+    for (const press of [
+      () => row.locator('a.row').click({ modifiers: ['ControlOrMeta'] }),
+      async () => {
+        await row.locator('a.row').click({ button: 'right' });
+        await pressMenuItem(page.locator('#menu-open-tab'));
+      },
+    ]) {
+      const [tab] = await Promise.all([context.waitForEvent('page'), press()]);
+      await expect(tab).toHaveURL(pdfUrl(id));
+    }
+  });
+
+  test('an app opens a PDF from the console host on a Mac, and from the viewer host on an iPhone', async ({ ownerPage: page, isMobile }) => {
+    const title = `アプリ-${crypto.randomUUID().slice(0, 8)}`;
+    const { id, viewerUrl } = await addPdf(page, title, title);
+    // Every system tells an app by its display mode, and only iOS by navigator.standalone, too.
+    await page.addInitScript((isHomeScreen) => {
+      const match = window.matchMedia.bind(window);
+      window.matchMedia = (query) => match(query === '(display-mode: standalone)' ? 'all' : query);
+      if (isHomeScreen) Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true });
+    }, isMobile);
+    await page.goto(ADMIN_ORIGIN);
+    await openRow(page, id);
+    const link = page.getByRole('link', { name: 'PDF を開く' });
+    for (const way of [link, documentRow(page, id).locator('a.row')]) {
+      await expect(way).toHaveAttribute('href', isMobile ? viewerUrl : `/d/${id}`);
+    }
+    // iOS lays the other host over the app, with a button to close it. On a Mac the PDF gets a window of its own.
+    await expect(link).toHaveAttribute('target', isMobile ? '' : '_blank');
+  });
+
+  test('a document of a strong color leaves its row and the bar readable', async ({ ownerPage: page, isMobile }) => {
+    const project = `地の色-${crypto.randomUUID().slice(0, 8)}`;
+    const contrast = (text: Locator, ground: string) => text.evaluate((el, selector) => {
+      const luminance = (color: string) => {
+        const [r, g, b] = color.match(/\d+/g)!.map((value) => Number(value) / 255)
+          .map((value) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+        return .2126 * r + .7152 * g + .0722 * b;
+      };
+      const [low, high] = [getComputedStyle(el).color, getComputedStyle(el.closest(selector)!).backgroundColor]
+        .map(luminance).sort((a, b) => a - b);
+      return (high + .05) / (low + .05);
+    }, ground);
+    // Neither the usual dark ink nor the usual light one can be read on the first. On the second only the gray cannot.
+    const docs = [];
+    for (const [name, color] of [['紫', 'rgb(102, 126, 234)'], ['青緑', 'rgb(15, 118, 110)']]) {
+      const { document_id: id } = await writeDocument('publish_html', {
+        project, title: `${name}の資料`, summary: '濃い色の上でも読める概要。',
+        html: `<!doctype html><title>${name}</title><style>body{background:${color};color:#fff}</style><h1>${name}</h1>`,
+      });
+      docs.push({ id, color });
+    }
+    await page.goto(ADMIN_ORIGIN);
+    for (const { id, color } of docs) {
+      await openRow(page, id);
+      // The previous document keeps its color until this one is there, and the colors change gradually.
+      await expect(page.locator('#pane')).toHaveCSS('background-color', color);
+      // A phone has no room for the title in the bar.
+      const onBar = isMobile ? page.locator('#reader-menu') : openTitle(page);
+      await expect(onBar).toBeVisible();
+      await expect.poll(() => contrast(onBar, '#pane')).toBeGreaterThanOrEqual(4.5);
+      if (isMobile) {
+        await leaveReader(page);
+        continue;
+      }
+      const row = documentRow(page, id);
+      await expect(row.locator('a.row')).toHaveAttribute('aria-current', 'true');
+      for (const part of ['.t', '.proj', 'time', '.gist']) {
+        await expect.poll(() => contrast(row.locator(part), '.row-wrap')).toBeGreaterThanOrEqual(4.5);
+      }
+    }
   });
 
   test('a document moved to the trash from the bar makes way for its neighbor, and undo brings it back', async ({ ownerPage: page, isMobile }) => {
@@ -495,10 +626,10 @@ test.describe('Reading beside the list', () => {
     if (isMobile) await openRow(page, v1.id);
     const link = page.getByRole('link', { name: 'PDF を開く' });
     await expect(link).toBeVisible();
-    await context.route(v1.viewerUrl, (route) => route.fulfill({ body: '<title>pdf</title>', contentType: 'text/html' }));
+    await stubPdf(context, v1.id);
     if (isMobile) {
       await link.click();
-      await expect(page).toHaveURL(v1.viewerUrl);
+      await expect(page).toHaveURL(pdfUrl(v1.id));
     } else {
       const popup = page.waitForEvent('popup');
       await link.click();
@@ -1124,7 +1255,7 @@ test.describe('On a Mac', () => {
   test('a PDF opened many documents ago is still known by its version', async ({ ownerPage: page, context }) => {
     const { project } = await publishProject('間の資料', Array.from({ length: 21 }, (_, i) => `間 ${i}`));
     const pdf = await addPdf(page, '最初の時刻表', project);
-    await context.route(pdf.viewerUrl, (route) => route.fulfill({ body: '<title>pdf</title>', contentType: 'text/html' }));
+    await stubPdf(context, pdf.id);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
     await openRow(page, pdf.id);
@@ -1186,7 +1317,7 @@ test.describe('On a Mac', () => {
   test('a PDF counts as read in the version that was opened, whichever way', async ({ ownerPage: page, context }) => {
     const title = `二つの開き方-${crypto.randomUUID().slice(0, 8)}`;
     const pdf = await addPdf(page, title, title);
-    await context.route(pdf.viewerUrl, (route) => route.fulfill({ body: '<title>pdf</title>', contentType: 'text/html' }));
+    await stubPdf(context, pdf.id);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, title);
     const row = documentRow(page, pdf.id);

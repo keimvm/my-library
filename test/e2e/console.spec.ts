@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect, type Locator } from '@playwright/test';
 import { test } from './fixtures.js';
 import {
   ADMIN_ORIGIN, VIEWER_ORIGIN, chooseInRowMenu, chooseScope, documentRow, favoriteMark, openTrash, sampleDocumentHtml,
@@ -233,7 +233,9 @@ test.describe('Console timeline, search and state changes', () => {
       expect(created.status()).toBe(201);
       return (await created.json()).document;
     };
-    await publish({ title: '別の設計メモ', tags: [tag] });
+    const crowded = documentRow(page, (await publish({
+      title: '別の設計メモ', tags: [tag], project: '名前の長いプロジェクトの、窓口で聞いた話と集めた資料をまとめる場所',
+    })).id);
     const doc = await publish({ title: '設計メモ', summary, tags: ['設計', tag] });
     await page.goto(`${ADMIN_ORIGIN}/`);
     const row = documentRow(page, doc.id);
@@ -244,12 +246,23 @@ test.describe('Console timeline, search and state changes', () => {
     await page.locator('#q').fill(keyword);
     await expect(excerpt).toHaveText(keyword);
     await expect(excerpt).toBeVisible();
+    await expect(excerpt).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     // The match is inside the two lines a row has room for, not cut off below them.
     expect(await excerpt.evaluate((mark) => mark.getBoundingClientRect().bottom
       <= mark.closest('.snippet')!.getBoundingClientRect().bottom + 1)).toBe(true);
     await page.locator('#q').fill(tag);
     await expect(row.locator('.tag')).toHaveText(`#${tag}`);
     await expect(row.locator('.tag mark')).toHaveText(tag);
+    // A long project name makes way for the tag, which tells why the document is here.
+    await expect(crowded.locator('.tag')).toHaveText(`#${tag}`);
+    // Losing a fraction of a pixel is enough for an ellipsis, so each is compared with an uncut copy.
+    expect(await Promise.all(['.proj', '.tag'].map((part) => crowded.locator(part).evaluate((el) => {
+      const whole = el.parentElement!.appendChild(el.cloneNode(true) as HTMLElement);
+      whole.style.cssText = 'position: absolute; width: max-content;';
+      const isCut = el.getBoundingClientRect().width < whole.getBoundingClientRect().width;
+      whole.remove();
+      return isCut;
+    })))).toEqual([true, false]);
     await page.locator('#search-clear').click();
     await expect(row).toBeVisible();
     await expect(row.locator('.snippet, .tag')).toHaveCount(0);
@@ -258,6 +271,74 @@ test.describe('Console timeline, search and state changes', () => {
     await expect(page.locator('.row-wrap')).toHaveCount(2);
     await expect(row).toBeVisible();
     await expect(page.locator('#scope-open span')).toHaveText(`#${tag}`);
+  });
+
+  test('a row reads like a mail, and rows with a summary are equally high whatever their title', async ({ ownerPage: page }) => {
+    const project = `一覧の形-${Date.now().toString(36)}`;
+    const summary = '対象の範囲と、設計で先に決めておくことを整理します。'.repeat(8);
+    const publish = async (title: string, data: Record<string, unknown> = {}) => {
+      const response = await page.request.post(`${ADMIN_ORIGIN}/api/owner/documents`, {
+        headers: { 'x-my-library-client': 'console', origin: ADMIN_ORIGIN, 'sec-fetch-site': 'same-origin' },
+        data: { project, title, html: '<p>本文</p>', ...data },
+      });
+      expect(response.status()).toBe(201);
+      return documentRow(page, (await response.json()).document.id);
+    };
+    const bare = await publish('概要のない資料');
+    const longest = await publish('三行に折り返す題名です。'.repeat(5), { summary });
+    const long = await publish('二行に折り返す題名です。'.repeat(3), { summary });
+    const short = await publish('短い題名', { summary, tags: ['分類'] });
+    await page.goto(ADMIN_ORIGIN);
+    await expect(short).toBeVisible();
+    const box = async (part: Locator) => {
+      const { x, y, width, height } = (await part.boundingBox())!;
+      return { left: x, right: x + width, top: y, bottom: y + height, middle: y + height / 2, height };
+    };
+
+    // The project and the date share the top line. The title and the summary follow.
+    const [name, time, title, gist] = await Promise.all(['.proj', 'time', '.t', '.gist'].map((part) => box(short.locator(part))));
+    await expect(short.locator('.proj')).toHaveText(project);
+    expect(Math.abs(name.middle - time.middle)).toBeLessThanOrEqual(1);
+    expect(time.left).toBeGreaterThan(name.right);
+    expect(title.top).toBeGreaterThanOrEqual(name.bottom);
+    expect(gist.top).toBeGreaterThanOrEqual(title.bottom);
+    expect(gist.left).toBe(title.left);
+    // A screen reader hears the title first, and the summary after everything that tells one row from another.
+    await expect(short.locator('a.row')).toHaveAccessibleName(new RegExp(`^未読\\s*短い題名\\s*${project}\\s*[\\d:]+\\s*対象の範囲と`));
+
+    const heights = await Promise.all([short, long, longest].map(async (row) => (await box(row)).height));
+    expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(4);
+    await expect(long.locator('.gist')).toBeVisible();
+    await expect(longest.locator('.gist')).toBeHidden();
+    await expect(bare.locator('.gist')).toHaveCount(0);
+    expect((await box(bare)).height).toBeLessThan(heights[0]);
+    // The row holds less than the whole summary, and says so at any width.
+    await expect(short.locator('.gist')).toHaveText(/…$/);
+
+    // The bold letters of many fonts are wider, and here those of any font. A title that needs two lines for them
+    // gives one back to the summary once it is read.
+    await page.addInitScript(() => {
+      const wide = new CSSStyleSheet();
+      wide.replaceSync('.is-unread .t { letter-spacing: 1em; }');
+      document.adoptedStyleSheets = [wide];
+    });
+    const letters = await short.locator('.t')
+      .evaluate((el) => Math.floor(el.clientWidth / parseFloat(getComputedStyle(el).fontSize)) - 1);
+    const full = await publish('文'.repeat(letters), { summary });
+    await page.reload();
+    const lines = () => full.evaluate((row) => ['.t', '.gist'].map((part) => {
+      const el = row.querySelector(part)!;
+      return Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight));
+    }));
+    await expect.poll(lines).toEqual([2, 1]);
+    await chooseInRowMenu(full, 'read-toggle');
+    await expect.poll(lines).toEqual([1, 2]);
+
+    // Inside its project a row shows the tags instead of the name. Without any it keeps the name, and its shape.
+    await chooseScope(page, project);
+    await expect(short.locator('.proj')).toHaveText('#分類');
+    await expect(bare.locator('.proj')).toHaveText(project);
+    expect((await box(bare.locator('.t'))).top).toBeGreaterThanOrEqual((await box(bare.locator('time'))).bottom);
   });
 
   test('state changes, expansion and unchanged refreshes keep the other rows intact', async ({ ownerPage: page, context }) => {

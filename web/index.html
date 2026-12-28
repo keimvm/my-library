@@ -9,6 +9,7 @@
   - Supply the upload limits and trash retention period from the shared document settings.
   - Show the list and the open document side by side like a mail app, and one above the other on a
     phone. The document stays in its own sandboxed frame.
+  - Lay out each row like a mail: project and date, title, summary, and a line between the rows.
   - Keep views, search, the current project or tag and all actions in the list column, with one
     menu per document shared by right click, long press and the reading bar.
   - Adapted console dashboard for Cloudflare Workers + D1 + R2 backend (/api/owner/*).
@@ -27,8 +28,8 @@
   - Added a download link for the original HTML to the row menu.
   - Adds a light / dark toggle shared with the viewer, with light as the default.
   - Uses the same versioned app icon links as the viewer.
-  - Links documents through the console origin's /d/<id> when launched from the iOS home screen,
-    which shows other origins in an in-app browser.
+  - Links HTML documents through the console origin's /d/<id> when launched from the iOS home screen,
+    which shows other origins in an in-app browser. PDFs open from the console origin everywhere else.
   - Moved inline console script into /console.js so ADMIN_CSP requires no 'unsafe-inline' script-src.
   - Dropped web/page-list.js (its date helpers moved into /console.js) and styles for elements this
     console never renders.
@@ -155,51 +156,63 @@ svg.i.on { fill: currentColor; }
 .theme + .theme { margin-top: 14px; }
 
 .row-wrap { --over: var(--t-base); position: relative; margin-left: 4px; border-radius: 9px 0 0 9px; }
+.row-wrap + .row-wrap .row::after {
+  content: ""; position: absolute; inset: 0 0 auto calc(var(--edge) - 4px); border-top: 1px solid var(--line);
+}
 .row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 14px;
-  min-height: 58px; padding: 6px 14px 6px calc(var(--edge) - 4px); border-radius: inherit;
+  display: grid; align-items: center; min-height: 58px; padding: 12px 16px 12px calc(var(--edge) - 4px); border-radius: inherit;
   color: inherit; text-decoration: none;
 }
 .row:focus-visible { outline-offset: -3px; }
-.txt { position: relative; display: block; min-width: 0; }
-.dot { position: absolute; left: -14px; top: 6.5px; width: 7px; height: 7px; border-radius: 50%; background: var(--dot); }
+/* Laid out like a mail: the project where the sender would be, the date at the far end, the title, the summary. */
+.txt {
+  --top-line: 16px; --title-line: 21px; --dot-size: 7px;
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0;
+}
+.dot {
+  position: absolute; left: -14px; top: calc((var(--top-line) - var(--dot-size)) / 2); width: var(--dot-size); height: var(--dot-size);
+  border-radius: 50%; background: var(--dot);
+}
+.meta {
+  grid-row: 1; display: flex; align-items: center; gap: 8px; min-width: 0;
+  font-size: 12px; line-height: var(--top-line); color: var(--sub); white-space: nowrap;
+}
+.meta :is(.proj, .tag) { overflow: hidden; text-overflow: ellipsis; }
+/* A long project name makes way for the tag beside it, which tells why the document is in this list.
+   A smaller number would take a fraction of a pixel from the tag, and Safari would drop its last letter. */
+.meta .proj { flex-shrink: 1e6; min-width: 1em; }
+.marks { flex: none; display: flex; align-items: center; gap: 6px; margin-left: auto; font-variant-numeric: tabular-nums; }
+.marks svg { width: 12px; height: 12px; }
+.pdf { padding: 0 3px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--line-strong); font: 700 10px/14px var(--sans); }
 .t {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
-  font-size: 14px; line-height: 20px; word-break: auto-phrase; text-wrap: balance; overflow-wrap: anywhere; line-break: strict;
+  font-size: 14px; line-height: var(--title-line); word-break: auto-phrase; text-wrap: balance; overflow-wrap: anywhere; line-break: strict;
 }
 .is-unread .t { font-weight: 700; }
 /* A title that would lose its end is set solid, then gets a third line. */
 .t.long { word-break: normal; text-wrap: wrap; }
-.t.longer { -webkit-line-clamp: 3; }
+.t.longer { -webkit-line-clamp: 3; text-wrap: balance; }
 .phrase :is(.t:not(.long), .leaf b) { word-break: keep-all; }
-.snippet {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 1px;
-  font-size: 12px; line-height: 18px; color: var(--sub); overflow-wrap: anywhere; word-break: auto-phrase;
+.gist, .snippet {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  font-size: 12px; line-height: 18px; color: var(--sub); overflow-wrap: anywhere; line-break: strict;
 }
-.meta { display: flex; align-items: center; gap: 8px; margin-top: 1px; font-size: 12px; line-height: 17px; color: var(--sub); white-space: nowrap; }
-.meta time { flex: none; min-width: 34px; font-variant-numeric: tabular-nums; }
-.meta .proj { overflow: hidden; text-overflow: ellipsis; }
-.meta svg { width: 12px; height: 12px; }
+.snippet { word-break: auto-phrase; }
+/* The title and the summary have three lines between them. */
+.t:not(.short) ~ .gist { -webkit-line-clamp: 1; }
+.t.longer ~ .gist { display: none; }
 mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mark); color: var(--mark-ink); }
-.sheet { position: relative; display: block; width: 46px; height: 46px; }
-.sheet i {
-  position: absolute; right: 0; top: 50%; height: 88%; aspect-ratio: 1 / 1.3; transform: translateY(-50%);
-  background: #fff; clip-path: polygon(0 0, 68% 0, 100% 25%, 100% 100%, 0 100%);
-}
-.sheet i::before {
-  content: ""; position: absolute; right: 0; top: 0; width: 32%; height: 25%; background: #c4c4bf;
-  clip-path: polygon(0 0, 100% 100%, 0 100%);
-}
-.sheet b { position: absolute; left: 0; right: 0; bottom: 15%; font: 700 11px/1 var(--sans); text-align: center; color: #3c3c39; }
-/* The same menu opens on right click, on a long press and from the bar. This one is for the keyboard. */
+/* The same menu opens on right click, on a long press and from the bar. This one is for the keyboard.
+   It stands in the top line, where the date was, or in the trash the mark of a PDF. */
 .row-more {
-  position: absolute; right: 8px; top: 50%; display: grid; place-items: center; width: 28px; height: 28px; margin-top: -14px;
-  border-radius: 7px; background: var(--over); box-shadow: -6px 0 8px 2px var(--over); opacity: 0; pointer-events: none;
+  position: absolute; right: 8px; top: 8px; display: grid; place-items: center; width: 28px; height: 24px;
+  border-radius: 7px; background: var(--over); opacity: 0; pointer-events: none;
 }
-.row-more:focus-visible { opacity: 1; }
-.row-wrap:has(.sheet) .row-more { right: 66px; }
+.row-more:focus-visible { opacity: 1; outline-offset: -2px; }
+.row-wrap:has(.row-more:focus-visible) .marks time, .trashed:has(.row-more:focus-visible) .marks { visibility: hidden; }
 .swipe-read { display: none; }
 .trashed .row { padding-right: 96px; }
+.trashed .row-more { right: 88px; }
 .restore {
   position: absolute; right: 8px; top: 50%; height: 32px; margin-top: -16px; padding: 0 10px; border-radius: 8px;
   font-size: 13px; font-weight: 700;
@@ -486,6 +499,9 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
   }
   .now.row-wrap:hover { --over: var(--paper); }
   .row-wrap:not(.now):has([aria-expanded="true"]) { --over: var(--hover); background: var(--over); }
+  /* A row with a color of its own needs no lines around it. */
+  .row-wrap:is(.now, :has([aria-expanded="true"])) .row::after,
+  .row-wrap:is(.now, :has([aria-expanded="true"])) + .row-wrap .row::after { visibility: hidden; }
   #row-menu h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 
@@ -505,13 +521,12 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
   .by:not(.set) :is(span, .wide-icon) { display: none; }
   .by:not(.set) #scope-open .narrow-icon { display: block; width: 16px; height: 16px; }
   .by.set { margin-right: 4px; }
-  .row { gap: 0 10px; padding: 6px 10px 6px 14px; }
-  .dot { left: -11.5px; width: 6px; height: 6px; }
-  .t { font-size: 13px; line-height: 19px; }
+  .row { padding: 11px 12px 11px 14px; }
+  .txt { --title-line: 20px; --dot-size: 6px; }
+  .dot { left: -11.5px; }
+  .t { font-size: 13px; }
   .meta { gap: 6px; }
-  .sheet { width: 40px; height: 40px; }
   .row-more { right: 4px; }
-  .row-wrap:has(.sheet) .row-more { right: 53px; }
   .trashed .row { padding-right: 84px; }
   .restore { right: 4px; }
   .bar { padding-left: 20px; }
@@ -574,7 +589,7 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
   :is(.dhead, .th) button::after { content: ""; position: absolute; inset: -8px -12px; }
   .row-wrap { margin-left: 0; border-radius: 0; overflow: hidden; background: none; }
   .row {
-    position: relative; gap: 0 16px; min-height: 60px; padding: 6px var(--edge); background: var(--t-base);
+    position: relative; min-height: 60px; padding: 13px 16px 13px var(--edge); background: var(--t-base);
     transition: transform .2s cubic-bezier(.2, .7, .2, 1); touch-action: pan-y pinch-zoom;
     -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
   }
@@ -588,13 +603,14 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
   .row-wrap.revealed .row { transform: translateX(112px); }
   .row-wrap.back .row { animation: seen .7s ease-out; }
   @keyframes seen { 0%, 30% { background: var(--hover); } }
-  .row-more { right: 0; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); box-shadow: none; }
-  .dot { top: 7px; width: 8px; height: 8px; }
-  .t { font-size: 16px; line-height: 23px; }
-  .meta { font-size: 13px; line-height: 18px; }
-  .meta svg { width: 13px; height: 13px; }
-  .snippet { font-size: 13px; line-height: 20px; }
-  .sheet { width: 48px; height: 48px; }
+  .row-more { top: 10px; }
+  .trashed .row-more { right: 96px; }
+  .row-wrap + .row-wrap .row::after { left: var(--edge); }
+  .txt { --top-line: 18px; --title-line: 24px; --dot-size: 8px; }
+  .t { font-size: 16px; }
+  .meta { font-size: 13px; }
+  .marks svg { width: 13px; height: 13px; }
+  .gist, .snippet { font-size: 14px; line-height: 21px; }
   .trashed .row { padding-right: 104px; }
   .restore { height: 44px; margin-top: -22px; font-size: 15px; }
   .more, .timeline-more { min-height: 44px; font-size: 15px; }
@@ -648,6 +664,11 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
   }
   .reading #toast { bottom: calc(68px + env(safe-area-inset-bottom)); }
   #toast button { min-height: 44px; margin-block: -6px; padding: 0 14px; }
+}
+/* A finger that explores a row must not find its menu button instead. Out of sight, it leaves the date where it is. */
+@media (max-width: 759px) and (hover: none) {
+  .row-more { right: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .row-wrap:has(.row-more:focus-visible) .marks time, .trashed:has(.row-more:focus-visible) .marks { visibility: visible; }
 }
 @media (max-width: 380px) {
   .chips { padding-inline: 15px; font-size: 14px; }
