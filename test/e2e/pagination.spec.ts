@@ -2,7 +2,7 @@ import { expect } from '@playwright/test';
 import type { DocumentSummary } from '../../src/shared/types.js';
 import { test } from './fixtures.js';
 import {
-  ADMIN_ORIGIN, chooseInRowMenu, chooseScope, documentRow, favoriteMark, scrollListToEnd, unreadMark,
+  ADMIN_ORIGIN, searchField, chooseInRowMenu, chooseScope, documentRow, favoriteMark, scrollListToEnd, unreadMark,
 } from './helpers.js';
 
 test('search, viewer return and filters keep a continuous list after a change on another page', async ({ ownerPage: page, isMobile }) => {
@@ -27,7 +27,7 @@ test('search, viewer return and filters keep a continuous list after a change on
   const scrollToEnd = () => scrollListToEnd(page);
   await page.goto(ADMIN_ORIGIN);
   await expect(items).toHaveCount(50);
-  await page.locator('#q').fill(keyword);
+  await (await searchField(page)).fill(keyword);
   await expect(page.locator('#list-count')).toHaveText('105件');
   await expect(items.first().locator('.snippet mark')).toHaveText(keyword);
   expect(await ids()).toEqual(docs.slice(0, 50).map(doc => doc.id));
@@ -77,8 +77,8 @@ test('search, viewer return and filters keep a continuous list after a change on
   await expect(row).toHaveCount(0);
   await page.locator('#search-clear').click();
   await expect(page.locator('#q')).toHaveValue('');
-  await page.locator('#scope-clear').click();
-  await expect(page.locator('#scope-clear')).toBeHidden();
+  await page.getByRole('button', { name: '絞り込みを解除' }).click();
+  await expect(page.getByRole('button', { name: '絞り込みを解除' })).toBeHidden();
 
   // Returning to page two after marking a document read goes on from its neighbor. Undo must restore its exact slot.
   await page.locator('[data-filter=unread]').click();

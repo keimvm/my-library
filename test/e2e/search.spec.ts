@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import { toolCall } from '../mcp.js';
 import { test } from './fixtures.js';
-import { ADMIN_ORIGIN, documentRow, mcpPost, writeDocument } from './helpers.js';
+import { ADMIN_ORIGIN, searchField, documentRow, mcpPost, writeDocument } from './helpers.js';
 
 test('console and MCP find a body after an implicit head end and keep its original case', async ({ ownerPage: page }) => {
   const word = `マグカップ${Date.now().toString(36)}`;
@@ -15,6 +15,6 @@ test('console and MCP find a body after an implicit head end and keep its origin
     structuredContent: { documents: [{ document_id: doc.document_id, snippet: `${word} CAFÉ ÉCOLE` }] },
   });
   await page.goto(ADMIN_ORIGIN);
-  await page.locator('#q').fill(query);
+  await (await searchField(page)).fill(query);
   await expect(documentRow(page, doc.document_id).locator('.snippet mark')).toHaveText([word, 'CAFÉ', 'ÉCOLE']);
 });

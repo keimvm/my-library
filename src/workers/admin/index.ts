@@ -34,6 +34,7 @@ import type {
 import type { BaseWorkerEnv } from '../../shared/worker-env.js';
 import { forceColorScheme, readThemePreference, themeCookieHeader } from '../../shared/theme.js';
 import { ADMIN_ASSETS } from '../../generated/admin-assets.js';
+import { ADMIN_FONTS } from '../../generated/admin-fonts.js';
 import { listOwnerDocuments, listOwnerScopes } from './listing.js';
 import { handleDocumentRequest } from '../viewer/index.js';
 
@@ -52,6 +53,19 @@ function serveAdminAsset(assetPath: string, request: Request, url: URL): Respons
   const { theme, fromQuery } = readThemePreference(request);
   if (isHtml && fromQuery) headers.append('Set-Cookie', themeCookieHeader(theme, url));
   return new Response(forceColorScheme(asset.content, theme), { status: 200, headers });
+}
+
+/** The page asks for a font by a URL that changes with its bytes, so the browser can keep it. */
+async function serveAdminFont(assetPath: string): Promise<Response | null> {
+  if (!Object.hasOwn(ADMIN_FONTS, assetPath)) return null;
+  const { default: data } = await ADMIN_FONTS[assetPath]();
+  return new Response(data, {
+    status: 200,
+    headers: baseSecurityHeaders(NON_DOCUMENT_CSP, {
+      'Content-Type': 'font/woff2',
+      'Cache-Control': 'private, max-age=31536000, immutable',
+    }),
+  });
 }
 
 async function readJsonObject(
@@ -318,7 +332,7 @@ export default {
           ? '/index.html'
           : pathname;
 
-      const assetResponse = serveAdminAsset(normalizedPath, request, url);
+      const assetResponse = serveAdminAsset(normalizedPath, request, url) ?? await serveAdminFont(normalizedPath);
       if (assetResponse) {
         return finish(
           request.method === 'HEAD'

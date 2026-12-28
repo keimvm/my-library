@@ -1,8 +1,8 @@
 import { expect } from '@playwright/test';
 import { mobile, test } from './fixtures.js';
-import { ADMIN_ORIGIN, chooseInRowMenu, documentRow, leaveReader, unreadMark, writeDocument } from './helpers.js';
+import { ADMIN_ORIGIN, searchField, chooseInRowMenu, documentRow, leaveReader, unreadMark, writeDocument } from './helpers.js';
 
-test("returning from a document's own page keeps the search and the position of its row", async ({ ownerPage: page, isMobile }) => {
+test("returning from a document's own page keeps the search and the position of its row", async ({ ownerPage: page }) => {
   const project = `再開-${Date.now()}`;
   const docs = [];
   for (let i = 0; i < 16; i++) {
@@ -12,7 +12,7 @@ test("returning from a document's own page keeps the search and the position of 
   }
   await page.goto(ADMIN_ORIGIN);
   await page.keyboard.press('/');
-  await page.locator('#q').fill(project);
+  await (await searchField(page)).fill(project);
   await expect(page.locator('.row-wrap')).toHaveCount(docs.length);
   const doc = docs[7];
   const row = documentRow(page, doc.document_id);
@@ -24,7 +24,7 @@ test("returning from a document's own page keeps the search and the position of 
   await page.waitForURL(`${ADMIN_ORIGIN}/`);
   await expect(page.locator('#q')).toHaveValue(project);
   await expect(row.locator('a.row')).toHaveAttribute('aria-current', 'true');
-  if (isMobile) await expect(row.locator('a.row')).toBeFocused();
+  await expect(row.locator('a.row')).toBeFocused();
   await expect(unreadMark(row)).toBeVisible();
   expect(Math.abs(await row.evaluate(el => el.getBoundingClientRect().top) - top)).toBeLessThanOrEqual(2);
 
@@ -39,13 +39,11 @@ test("returning from a document's own page keeps the search and the position of 
   await expect(row).toHaveCount(0);
   const next = documentRow(page, docs[6].document_id).locator('a.row');
   await expect(next).toBeInViewport();
-  if (isMobile) {
-    await expect(next).toBeFocused();
-  } else {
-    await expect(page.locator('#reader-name b')).toHaveText(doc.title);
-    await page.keyboard.press('j');
-    await expect(next).toHaveAttribute('aria-current', 'true');
-  }
+  await expect(next).toBeFocused();
+  await expect(page.locator('#pane')).toBeHidden();
+  await page.keyboard.press('Enter');
+  await expect(next).toHaveAttribute('aria-current', 'true');
+  await leaveReader(page);
   const undone = page.waitForResponse(`${ADMIN_ORIGIN}/api/owner/documents/${doc.document_id}/state`);
   await page.locator('#toast').getByRole('button', { name: '元に戻す' }).click();
   expect((await undone).ok()).toBe(true);
@@ -215,7 +213,7 @@ test('pending searches describe their scope and remove stale links', async ({ ow
     await route.continue();
   });
   try {
-    await page.locator('#q').fill(keyword);
+    await (await searchField(page)).fill(keyword);
     await expect(page.getByText(/検索中/).first()).toBeVisible();
     await expect(row.locator('a.row')).toBeHidden();
   } finally {

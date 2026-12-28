@@ -1,29 +1,26 @@
 @media (prefers-color-scheme: dark) {
   :root {
-    --t-base: #232322;
-    --panel: #30302e;
-    --ink: #ededea;
-    --sub: #a5a5a0;
-    --line: #3a3a38;
-    --soft: #3c3c39;
-    --well: #333331;
-    --hover: #2c2c2a;
-    --accent: #ededea;
-    --accent-soft: #ffffff29;
-    --primary: #ededea;
-    --on-primary: #1b1b19;
-    --dot: #ff7d55;
-    --mark: #66500f;
-    --mark-ink: #ffeebb;
+    --t-base: #111111;
+    --panel: #111;
+    --ink: #fff;
+    --sub: #a6a6a6;
+    --line: #333;
+    --line-strong: #5c5c5c;
+    --soft: #252525;
+    --well: #252525;
+    --hover: #1b1b1b;
+    --primary: #fff;
+    --on-primary: #111;
+    --accent: #ff8462;
+    --ku: #9ca3af;
+    --bird: #3a3a3a;
+    --bird-far: #2d2d2d;
+    --mark: #5a2a1c;
+    --mark-ink: #fff;
     --danger: #ff9988;
     --danger-soft: #3b1c1a;
-    --shadow: 0 0 0 1px #ffffff14, 0 16px 40px #00000080;
+    --shadow: 0 4px 10px #00000033, 0 16px 48px #0006;
   }
-  /* A document without a dark version is dimmed like its bar and row. Same factor as DIM in console.js. */
+  /* A document without a dark version is dimmed. Same factor as DIM in console.js. */
   .stage iframe.dim { filter: brightness(.76); }
-  .leaf > span { background: #d6d6d1; }
-  .leaf :is(em, small) { color: #4a4a46; }
-  .leaf::after { background: #a5a5a0; }
-  .menu hr { border-color: #4c4c49; }
-  #toast { background: var(--panel); color: var(--ink); box-shadow: var(--shadow); }
 }

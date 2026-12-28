@@ -179,7 +179,7 @@ test.describe('Remote MCP and shared library', () => {
       await expect(row).toBeVisible();
       await expect(row.locator('.proj')).toHaveText(project);
       await expect(unreadMark(row)).toBeVisible();
-      await expect(row.locator('.meta time')).toHaveAttribute('title', /登録元: chatgpt/);
+      await expect(row.locator('.foot time')).toHaveAttribute('title', /登録元: chatgpt/);
 
       // Inside its project a row shows the tags instead of the project name.
       await chooseScope(desktopPage, project);

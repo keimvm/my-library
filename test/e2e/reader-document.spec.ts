@@ -14,7 +14,7 @@ const linkedFigure = withBody(`<figure data-zoom>
   </figure><div style="height:2400px"></div><h2 id="end">目次</h2>`);
 
 test.describe('What a document does in the reading pane', () => {
-  test('consent before the first frame loads lets the replacement finish opening', async ({ ownerPage: page, isMobile }) => {
+  test('consent before the first frame loads lets the replacement finish opening', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('早い同意', ['大きい表'], withBody(`
       <table>${'<tr><td>項目</td></tr>'.repeat(500)}</table><p id="status">停止中</p>
       <script>function request() { return fetch('/'); }
@@ -32,7 +32,7 @@ test.describe('What a document does in the reading pane', () => {
     });
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await openRow(page, doc.document_id);
+    await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('#status')).toHaveText('動作中');
     await onScreen(page, doc.title);
     await afterDoublePressGuard(page);
@@ -41,11 +41,11 @@ test.describe('What a document does in the reading pane', () => {
   });
 
   for (const [what, href] of [['a relative link', 'other.html'], ['an empty link', '']]) {
-    test(`${what} does not leave a blank page without a word`, async ({ ownerPage: page, isMobile }) => {
+    test(`${what} does not leave a blank page without a word`, async ({ ownerPage: page }) => {
       const { project, docs: [doc] } = await publishProject('相対リンク', ['リンクのある資料'], withBody(`<a href="${href}">別のページ</a>`));
       await page.goto(ADMIN_ORIGIN);
       await chooseScope(page, project);
-      if (isMobile) await openRow(page, doc.document_id);
+      await openRow(page, doc.document_id);
       const heading = readerFrame(page).locator('h1');
       await onScreen(page, doc.title);
       await readerFrame(page).getByText('別のページ').click();
@@ -58,13 +58,13 @@ test.describe('What a document does in the reading pane', () => {
     });
   }
 
-  test('a document that loads itself again stays on screen', async ({ ownerPage: page, isMobile }) => {
+  test('a document that loads itself again stays on screen', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('読み直す資料', ['自分を読み直す'], withBody(`<p>0</p><script>
       document.querySelector('p').textContent = name || '初回';
       document.querySelector('h1').addEventListener('click', () => { name = '二回目'; location.reload(); });</script>`));
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await openRow(page, doc.document_id);
+    await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('p')).toHaveText('初回');
     await readerFrame(page).locator('h1').click();
     await page.waitForTimeout(1000);
@@ -72,7 +72,7 @@ test.describe('What a document does in the reading pane', () => {
     await expect(readerFrame(page).locator('h1')).toBeVisible();
   });
 
-  test('a document that takes very long to arrive appears once it is there', async ({ ownerPage: page, isMobile }) => {
+  test('a document that takes very long to arrive appears once it is there', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('遅い回線', ['遅れて届く資料']);
     const line = gate();
     await page.route(`${ADMIN_ORIGIN}/d/${doc.document_id}?embed=1`, async (route) => {
@@ -82,7 +82,7 @@ test.describe('What a document does in the reading pane', () => {
     await page.clock.install();
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await openRow(page, doc.document_id);
+    await openRow(page, doc.document_id);
     const notice = page.locator('#stage .notice');
     await expect(notice).toContainText('読み込み中');
     await page.clock.runFor(20_000);
@@ -114,6 +114,7 @@ test.describe('On a Mac', () => {
       const { project, docs: [doc] } = await publishProject('一覧横の拡大図', ['図から移る資料'], linkedFigure);
       await page.goto(ADMIN_ORIGIN);
       await chooseScope(page, project);
+      await openRow(page, doc.document_id);
       await onScreen(page, doc.title);
       const frame = readerFrame(page);
       await frame.locator('.mbz-hint').click();
@@ -130,10 +131,11 @@ test.describe('On a Mac', () => {
   }
 
   test('Shift+Tab leaves a document in its place', async ({ ownerPage: page }) => {
-    const { project } = await publishProject('戻るキー', ['後の資料', '目次のある資料'], withBody(`<a href="#end">末尾へ</a>
+    const { project, docs: [doc] } = await publishProject('戻るキー', ['後の資料', '目次のある資料'], withBody(`<a href="#end">末尾へ</a>
       <div style="height:4000px"></div><h2 id="end">末尾</h2><a href="#">先頭へ</a>`));
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await onScreen(page, '目次のある資料');
     await page.keyboard.press('Enter');
     const isInDocument = () => page.evaluate(() => document.activeElement?.tagName === 'IFRAME');
@@ -157,6 +159,7 @@ test.describe('On a Mac', () => {
         <div role="button" on${type}="event.preventDefault(); document.querySelector('input').focus()">編集</div>`));
       await page.goto(ADMIN_ORIGIN);
       await chooseScope(page, project);
+      await openRow(page, doc.document_id);
       await onScreen(page, doc.title);
       await afterDoublePressGuard(page);
       await readerFrame(page).getByText('編集').click();
@@ -193,6 +196,7 @@ test.describe('On a Mac', () => {
     }, doc.document_id);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     // The empty frame does not hold up the pane.
     await expect(page.locator('#stage iframe.on')).toHaveCount(1);
     const frame = page.frameLocator('#stage iframe.on').locator('#document-sandbox');
@@ -215,6 +219,7 @@ test.describe('On a Mac', () => {
     const { project, docs } = await publishProject('ゴミ箱の横', ['届かない資料', '先の資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await onScreen(page, docs[0].title);
     const line = gate();
     await page.route(`${ADMIN_ORIGIN}/d/${docs[1].document_id}?embed=1`, async (route) => {
@@ -243,6 +248,7 @@ test.describe('On a Mac', () => {
       ? figure(title) : withBody('<script>for (let i = 0; i < 3; i++) setTimeout(() => history.pushState({ i }, ""), i * 100);</script>')(title));
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await onScreen(page, docs[0].title);
     await readerFrame(page).getByRole('button', { name: /画面いっぱい/ }).click();
     await expect(readerFrame(page).locator('.mbz-over')).toHaveCount(1);
@@ -263,6 +269,7 @@ test.describe('On a Mac', () => {
       });</script>`));
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     await page.locator('#q').click();
     await readerFrame(page).getByRole('button').click();
@@ -274,6 +281,7 @@ test.describe('On a Mac', () => {
     const { project, docs: [doc] } = await publishProject('遅い検索', ['二番', '一番'], withBody('<input aria-label="欄">'));
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     const answer = gate();
     await page.route(/\/api\/owner\/documents\?.*q=/, async (route) => {
@@ -452,18 +460,20 @@ test.describe('On an iPhone', () => {
     await expect(page).toHaveURL(`${ADMIN_ORIGIN}/`);
   });
 
-  test('turning upright keeps an explicitly chosen document but retires its enlarged figure first', async ({ ownerPage: page }) => {
+  test('the enlarged figure of a chosen document stays open on rotation and closes before the reader', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('図と選択', ['自分で選ぶ資料'], figure);
     const upright = page.viewportSize()!;
     await page.setViewportSize({ width: upright.height, height: upright.width });
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    await onScreen(page, doc.title);
-    // Even the automatic preview becomes an explicit choice when its row is pressed.
     await openRow(page, doc.document_id);
+    await onScreen(page, doc.title);
+
     const frame = await enlarge(page);
     await page.setViewportSize(upright);
     await expect(page.locator('body')).toHaveClass(isReading);
+    await expect(frame.locator('.mbz-over')).toHaveCount(1);
+    await stepBack(page);
     await expect(frame.locator('.mbz-over')).toHaveCount(0);
     await expect(frame.locator('h1')).toHaveText(doc.title);
     await backToList(page);
@@ -503,23 +513,26 @@ test.describe('On an iPhone', () => {
     await expect(documentRow(page, doc.document_id).locator('a.row')).toBeFocused();
   });
 
-  test('turning the phone back to the list closes an enlarged figure', async ({ ownerPage: page }) => {
+  test('returning to the cards after rotation closes an enlarged figure', async ({ ownerPage: page }) => {
     const { project, docs } = await publishProject('図と回転', ['次の資料', '図のある資料'], figure);
     const upright = page.viewportSize()!;
     await page.setViewportSize({ width: upright.height, height: upright.width });
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await onScreen(page, docs[0].title);
     await readerFrame(page).getByRole('button', { name: /画面いっぱい/ }).click();
     await expect(readerFrame(page).locator('.mbz-over')).toHaveCount(1);
     await page.waitForTimeout(300);
     await page.setViewportSize(upright);
+    await expect(page.locator('body')).toHaveClass(isReading);
+    await page.locator('#reader-back').click();
     await expect(page.locator('body')).not.toHaveClass(isReading);
     await page.waitForTimeout(500);
     await openRow(page, docs[0].document_id);
     await onScreen(page, docs[0].title);
     await expect(readerFrame(page).locator('.mbz-over')).toHaveCount(0);
-    await page.locator('#reader-next').click();
+    await chooseInBarMenu(page, 'next');
     await onScreen(page, docs[1].title);
     await page.waitForTimeout(500);
     await expect(page.locator('body')).toHaveClass(isReading);
@@ -554,7 +567,7 @@ test.describe('On an iPhone', () => {
     await readerFrame(page).getByRole('button', { name: /画面いっぱい/ }).click();
     await expect(readerFrame(page).locator('.mbz-over')).toHaveCount(1);
     await page.waitForTimeout(300);
-    await page.locator('#reader-next').click();
+    await chooseInBarMenu(page, 'next');
     await onScreen(page, docs[1].title);
     await page.waitForTimeout(500);
     await expect(page.locator('body')).toHaveClass(isReading);

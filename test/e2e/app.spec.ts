@@ -3,7 +3,7 @@ import { expect } from '@playwright/test';
 import type { DocumentSummary } from '../../src/shared/types.js';
 import { test, desktop, mobile } from './fixtures.js';
 import {
-  ADMIN_ORIGIN, VIEWER_ORIGIN, chooseInRowMenu, documentRow, favoriteMark, openTrash, pressMenuItem, readerFrame,
+  ADMIN_ORIGIN, searchField, VIEWER_ORIGIN, chooseInRowMenu, documentRow, favoriteMark, openTrash, pressMenuItem, readerFrame,
   sampleDocumentHtml, unreadMark, writeDocument,
 } from './helpers.js';
 
@@ -147,8 +147,8 @@ test.describe('Document lifecycle and downloads', () => {
       const manifest = await manifestRes.json();
       expect(manifest.name).toBe('My Library');
       expect(manifest.display).toBe('standalone');
-      expect(manifest.theme_color).toBe('#eaeae8');
-      expect(manifest.background_color).toBe('#eaeae8');
+      expect(manifest.theme_color).toBe('#ffffff');
+      expect(manifest.background_color).toBe('#ffffff');
 
       await macPage.goto(`${ADMIN_ORIGIN}/`);
       await iphonePage.goto(`${ADMIN_ORIGIN}/`);
@@ -222,7 +222,7 @@ test.describe('Document lifecycle and downloads', () => {
       await macPage.locator('#search-clear').click();
 
       await iphonePage.goto(`${ADMIN_ORIGIN}/`);
-      await iphonePage.locator('#q').fill(titleV1);
+      await (await searchField(iphonePage)).fill(titleV1);
       await expect(iphoneDocument).toHaveCount(1);
       await iphonePage.locator('#search-clear').click();
     });

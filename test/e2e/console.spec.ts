@@ -1,7 +1,7 @@
 import { expect, type Locator } from '@playwright/test';
 import { test } from './fixtures.js';
 import {
-  ADMIN_ORIGIN, VIEWER_ORIGIN, chooseInRowMenu, chooseScope, documentRow, favoriteMark, openTrash, sampleDocumentHtml,
+  ADMIN_ORIGIN, searchField, VIEWER_ORIGIN, chooseInRowMenu, chooseScope, documentRow, favoriteMark, openTrash, sampleDocumentHtml,
   scrollListToEnd, unreadMark, writeDocument,
 } from './helpers.js';
 
@@ -63,7 +63,7 @@ test.describe('Console timeline, search and state changes', () => {
     await expect(unreadRow).toBeVisible();
 
     // Searching still finds read documents even while "未読" is active; clearing the search restores "未読".
-    await page.locator('#q').fill(readTitle);
+    await (await searchField(page)).fill(readTitle);
     await expect(readRow).toHaveCount(1);
     await page.locator('#search-clear').click();
     await expect(page.locator('#q')).toHaveValue('');
@@ -80,8 +80,8 @@ test.describe('Console timeline, search and state changes', () => {
     await expect(page.locator('.row-wrap')).toHaveCount(2);
     await page.locator('.chip[data-filter="unread"]').click();
     await expect(readRow).toHaveCount(0);
-    await page.locator('#scope-clear').click();
-    await expect(page.locator('#scope-clear')).toBeHidden();
+    await page.getByRole('button', { name: '絞り込みを解除' }).click();
+    await expect(page.getByRole('button', { name: '絞り込みを解除' })).toBeHidden();
     await expect(page.locator('.chip[data-filter="unread"]')).toHaveAttribute('aria-pressed', 'true');
     await expect(readRow).toHaveCount(0);
 
@@ -144,19 +144,21 @@ test.describe('Console timeline, search and state changes', () => {
 
     await chooseScope(page, 'B計画');
     await expect(titles).toHaveText(['新しい資料', '朝の資料', '前日の資料']);
-    await page.locator('#scope-clear').click();
+    await page.getByRole('button', { name: '絞り込みを解除' }).click();
     await expect(titles).toHaveText(order);
 
     await page.locator('[data-filter="favorite"]').click();
     await expect(titles).toHaveText(['新しい資料', '別の計画', '前日の資料']);
     await chooseScope(page, 'プロジェクト別');
     await expect(page.locator('#scope-open span')).toHaveText('プロジェクト別');
+    await expect(page.locator('.th').first()).toBeVisible();
     await expect(page.locator('.th')).toHaveText(['A計画1件', 'B計画2件']);
     await expect(page.locator('.theme[data-project-name="B計画"] .t')).toHaveText(['新しい資料', '前日の資料']);
     await expect(page.getByRole('heading', { name: /今日|昨日/ })).toHaveCount(0);
     await chooseScope(page, 'B計画');
     await expect(titles).toHaveText(['新しい資料', '前日の資料']);
     await page.keyboard.press('Escape');
+    await expect(page.locator('.th').first()).toBeVisible();
     await expect(page.locator('.th')).toHaveText(['A計画1件', 'B計画2件']);
     await expect(page.locator('[data-filter="favorite"]')).toHaveAttribute('aria-pressed', 'true');
     await chooseScope(page, '更新順');
@@ -212,8 +214,8 @@ test.describe('Console timeline, search and state changes', () => {
     expect(position).toBeGreaterThan(0);
     await chooseScope(page, projectName);
     await expect(page.getByRole('heading', { name: projectName })).toBeVisible();
-    await expect.poll(top).toBe(0);
-    await page.locator('#scope-clear').press('Enter');
+    await expect.poll(top).toBe(await page.locator('#band').evaluate(el => innerWidth < 760 ? 0 : el.getBoundingClientRect().height));
+    await page.getByRole('button', { name: '絞り込みを解除' }).press('Enter');
     await expect(page.locator('#scope-open')).toBeFocused();
     await expect(page.getByRole('heading', { name: 'すべての資料' })).toBeVisible();
     await expect(row).toBeInViewport();
@@ -243,14 +245,14 @@ test.describe('Console timeline, search and state changes', () => {
     await expect(row).toBeVisible();
     await expect(row.locator('.snippet, .tag')).toHaveCount(0);
 
-    await page.locator('#q').fill(keyword);
+    await (await searchField(page)).fill(keyword);
     await expect(excerpt).toHaveText(keyword);
     await expect(excerpt).toBeVisible();
     await expect(excerpt).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     // The match is inside the two lines a row has room for, not cut off below them.
     expect(await excerpt.evaluate((mark) => mark.getBoundingClientRect().bottom
       <= mark.closest('.snippet')!.getBoundingClientRect().bottom + 1)).toBe(true);
-    await page.locator('#q').fill(tag);
+    await (await searchField(page)).fill(tag);
     await expect(row.locator('.tag')).toHaveText(`#${tag}`);
     await expect(row.locator('.tag mark')).toHaveText(tag);
     // A long project name makes way for the tag, which tells why the document is here.
@@ -273,7 +275,7 @@ test.describe('Console timeline, search and state changes', () => {
     await expect(page.locator('#scope-open span')).toHaveText(`#${tag}`);
   });
 
-  test('a row reads like a mail, and rows with a summary are equally high whatever their title', async ({ ownerPage: page }) => {
+  test('cards have a project above the title, a two-line summary and a footer', async ({ ownerPage: page }) => {
     const project = `一覧の形-${Date.now().toString(36)}`;
     const summary = '対象の範囲と、設計で先に決めておくことを整理します。'.repeat(8);
     const publish = async (title: string, data: Record<string, unknown> = {}) => {
@@ -295,28 +297,34 @@ test.describe('Console timeline, search and state changes', () => {
       return { left: x, right: x + width, top: y, bottom: y + height, middle: y + height / 2, height };
     };
 
-    // The project and the date share the top line. The title and the summary follow.
+    // The project heads the card. Its time sits below the summary.
     const [name, time, title, gist] = await Promise.all(['.proj', 'time', '.t', '.gist'].map((part) => box(short.locator(part))));
     await expect(short.locator('.proj')).toHaveText(project);
-    expect(Math.abs(name.middle - time.middle)).toBeLessThanOrEqual(1);
-    expect(time.left).toBeGreaterThan(name.right);
+    expect(time.top).toBeGreaterThan(gist.bottom);
+    expect(time.left).toBe(title.left);
     expect(title.top).toBeGreaterThanOrEqual(name.bottom);
     expect(gist.top).toBeGreaterThanOrEqual(title.bottom);
     expect(gist.left).toBe(title.left);
-    // A screen reader hears the title first, and the summary after everything that tells one row from another.
-    await expect(short.locator('a.row')).toHaveAccessibleName(new RegExp(`^未読\\s*短い題名\\s*${project}\\s*[\\d:]+\\s*対象の範囲と`));
-
-    const heights = await Promise.all([short, long, longest].map(async (row) => (await box(row)).height));
-    expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(4);
-    await expect(long.locator('.gist')).toBeVisible();
-    await expect(longest.locator('.gist')).toBeHidden();
+    // The title comes first in the accessible name, then the state and the project.
+    await expect(short.locator('a.row')).toHaveAccessibleName(new RegExp(`^短い題名\\s*未読\\s*${project}\\s*対象の範囲と`));
+    const cards = await Promise.all([short, long, longest].map(box));
+    if (page.viewportSize()!.width >= 1180) {
+      expect(cards[0].right).toBeLessThan(cards[1].left);
+      expect(cards[1].right).toBeLessThan(cards[2].left);
+      expect(cards.map(card => card.height)).toEqual(Array(3).fill(cards[0].height));
+    } else {
+      expect(cards[1].top).toBeGreaterThan(cards[0].bottom);
+      expect((await box(bare)).height).toBeLessThan(cards[0].height);
+    }
+    for (const card of [short, long, longest]) {
+      await expect(card.locator('.gist')).toBeVisible();
+      await expect(card.locator('.gist')).toHaveCSS('-webkit-line-clamp', '2');
+      expect((await box(card.locator('time'))).top).toBeGreaterThan((await box(card.locator('.gist'))).bottom);
+    }
     await expect(bare.locator('.gist')).toHaveCount(0);
-    expect((await box(bare)).height).toBeLessThan(heights[0]);
-    // The row holds less than the whole summary, and says so at any width.
     await expect(short.locator('.gist')).toHaveText(/…$/);
 
-    // The bold letters of many fonts are wider, and here those of any font. A title that needs two lines for them
-    // gives one back to the summary once it is read.
+    // A change in the title's weight must leave the summary readable.
     await page.addInitScript(() => {
       const wide = new CSSStyleSheet();
       wide.replaceSync('.is-unread .t { letter-spacing: 1em; }');
@@ -330,7 +338,7 @@ test.describe('Console timeline, search and state changes', () => {
       const el = row.querySelector(part)!;
       return Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight));
     }));
-    await expect.poll(lines).toEqual([2, 1]);
+    await expect.poll(lines).toEqual([2, 2]);
     await chooseInRowMenu(full, 'read-toggle');
     await expect.poll(lines).toEqual([1, 2]);
 
@@ -338,7 +346,7 @@ test.describe('Console timeline, search and state changes', () => {
     await chooseScope(page, project);
     await expect(short.locator('.proj')).toHaveText('#分類');
     await expect(bare.locator('.proj')).toHaveText(project);
-    expect((await box(bare.locator('.t'))).top).toBeGreaterThanOrEqual((await box(bare.locator('time'))).bottom);
+    expect((await box(bare.locator('time'))).top).toBeGreaterThan((await box(bare.locator('.t'))).bottom);
   });
 
   test('state changes, expansion and unchanged refreshes keep the other rows intact', async ({ ownerPage: page, context }) => {
@@ -490,14 +498,14 @@ test.describe('Console timeline, search and state changes', () => {
 
     // A project picked during a search narrows the results to that project.
     const scope = page.locator('#scope-open span');
-    await page.locator('#q').fill(keyword);
+    await (await searchField(page)).fill(keyword);
     await expect(rowC).toHaveCount(0);
     await expect(rowB).toBeVisible();
     await chooseScope(page, projectA);
     await expect(rowB).toHaveCount(0);
     await expect(rowA).toBeVisible();
     await expect(scope).toHaveText(projectA);
-    await page.locator('#scope-clear').click();
+    await page.getByRole('button', { name: '絞り込みを解除' }).click();
     await expect(page.locator('#q')).toHaveValue(keyword);
     await expect(rowB).toBeVisible();
 
@@ -505,7 +513,7 @@ test.describe('Console timeline, search and state changes', () => {
     await page.locator('#q').press('Escape');
     await chooseScope(page, projectB);
     await expect(rowC).toBeVisible();
-    await page.locator('#q').fill(keyword);
+    await (await searchField(page)).fill(keyword);
     await expect(rowC).toHaveCount(0);
     await expect(rowB).toBeVisible();
     await expect(rowA).toHaveCount(0);
@@ -513,7 +521,7 @@ test.describe('Console timeline, search and state changes', () => {
     await expect(rowC).toBeVisible();
     await expect(rowA).toHaveCount(0);
     await expect(scope).toHaveText(projectB);
-    await page.locator('#scope-clear').click();
+    await page.getByRole('button', { name: '絞り込みを解除' }).click();
     await expect(rowA).toBeVisible();
 
     // Marking read from a list that predates a revision leaves the revision unread.
