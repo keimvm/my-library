@@ -184,14 +184,14 @@ html{background:var(--bg);color-scheme:light dark}body{margin:0;padding:80px 16p
     // Console: the dark site theme paints the page and the browser chrome.
     await page.goto(`${ADMIN_ORIGIN}/?theme=dark`);
     await expect(page.locator('.row-wrap').filter({ hasText: darkAware.title })).toBeVisible();
-    expect(await background(page.locator('html'))).toBe('rgb(35, 35, 34)');
-    expect(await background(page.locator('#mybriefs-pull-to-refresh'))).toBe('rgb(48, 48, 46)');
+    expect(await background(page.locator('html'))).toBe('rgb(17, 17, 17)');
+    expect(await background(page.locator('#mybriefs-pull-to-refresh'))).toBe('rgb(17, 17, 17)');
     // The page's own colors come first; the script then keeps the browser chrome in step with what is on screen.
     expect(await (await context.request.get(`${ADMIN_ORIGIN}/?theme=dark`)).text())
-      .toContain('<meta name="theme-color" content="#232322"');
+      .toContain('<meta name="theme-color" content="#111111"');
     const chrome = () => page.locator('meta[name="theme-color"]').evaluateAll((metas) => metas
       .filter((meta) => matchMedia(meta.getAttribute('media') ?? '').matches).map((meta) => meta.getAttribute('content')));
-    await expect.poll(chrome).toEqual(['rgb(35, 35, 34)']);
+    await expect.poll(chrome).toEqual(['rgb(17, 17, 17)']);
 
     // Viewer: the shell turns dark and the document's own dark palette applies inside the frame.
     await page.goto(`${darkAware.url}?theme=dark`);
@@ -234,11 +234,11 @@ html{background:var(--bg);color-scheme:light dark}</style></head>
     await expect(row).toBeVisible();
     await page.locator('#brand').click();
     await expect(toggle).toHaveText('ダーク表示にする');
-    expect(await background(page.locator('html'))).toBe('rgb(234, 234, 232)');
+    expect(await background(page.locator('html'))).toBe('rgb(255, 255, 255)');
     await page.emulateMedia({ colorScheme: 'light' });
     await pressMenuItem(toggle);
     await expect(toggle).toHaveText('ライト表示にする');
-    expect(await background(page.locator('html'))).toBe('rgb(35, 35, 34)');
+    expect(await background(page.locator('html'))).toBe('rgb(17, 17, 17)');
 
     // Beside the list the document follows the mode as well.
     await row.locator('a.row').click();
@@ -272,6 +272,6 @@ html{background:var(--bg);color-scheme:light dark}</style></head>
     await page.locator('.home-btn').click();
     await page.waitForURL(`${ADMIN_ORIGIN}/`);
     await expect(toggle).toHaveText('ダーク表示にする');
-    expect(await background(page.locator('html'))).toBe('rgb(234, 234, 232)');
+    expect(await background(page.locator('html'))).toBe('rgb(255, 255, 255)');
   });
 });

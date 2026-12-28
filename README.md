@@ -6,60 +6,65 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 
 [使い方](#使い方) · [AI 連携](#ai-から登録する) · [手元で試す](#ローカルで試す) · [構成図](#システム構成) · [開発とテスト](#ローカル開発とテスト) · [運用](#設定と運用)
 
-![左に更新順の一覧、右にハンドドリップの分量早見表を開いたホーム](docs/images/overview.png)
+![「今日」「昨日」「先週」の見出しごとに、資料のカードを更新順に並べたホーム](docs/images/overview.png)
 
 ## 使い方
+
+ホームには資料が新しい順に並びます。オレンジの矢印は未読、星はお気に入りの印です。カードを選ぶと、広い画面では左に一覧を残して右に本文が開きます。スマートフォンでは本文が画面いっぱいに開きます。「戻る」を押すと、読んでいたカードに戻れます。
 
 **コーヒーを 2 杯淹れるなら、豆は何グラム？**　[サンプルの分量早見表](docs/examples/coffee.html) で試してみましょう。
 
 サンプルだけ試すなら、リンク先から `coffee.html` をダウンロードしてブラウザーで開きます。書庫への登録も試す場合は、先に [ローカル環境を起動](#ローカルで試す) してください。
 
-1. **登録する**　検索欄の右の「＋」から `docs/examples/coffee.html` を選び、プロジェクト名に「おうちコーヒー」と入力して「登録する」を押します。
-2. **開いて使う**　Mac では一覧の右に、iPhone では一覧に重なって資料が開きます。「2 杯」を選ぶと、豆が **30 g**、お湯が **480 ml** に変わります。読み終えたら「既読にする」を押します。ほかに未読があるときは「既読にして次へ」に変わり、押すと次の未読が開きます。
+1. **登録する**　一覧の右上の「＋」から `docs/examples/coffee.html` を選び、プロジェクト名に「おうちコーヒー」と入力して「登録する」を押します。
+2. **開いて使う**　登録すると資料が開きます。「2 杯」を選ぶと、豆が **30 g**、お湯が **480 ml** に変わります。読み終えたら「既読にする」（iPhone は「既読にして戻る」）を押します。ほかに未読があるときは「既読にして次へ」に変わり、押すと次の未読が開きます。
 3. **更新する**　資料のバー（Mac は上、iPhone は下）の「…」→「HTMLを差し替え…」を選ぶと、同じ URL のまま更新できます。前の版も残したい場合は、先に「HTMLをダウンロード」で保存します。
 
 管理画面で登録・差し替えできる HTML は UTF-8 です。原本をダウンロードすると、先頭の BOM の有無や改行コードも含めて選択したファイルと一致します。UTF-8 として読み取れないファイルは送信前にお知らせします。
 
 <p align="center">
-  <img src="docs/images/upload.png" width="296" alt="登録画面で coffee.html を選び、プロジェクト名と任意の概要・タグを入力したところ">
-  <img src="docs/images/recipe.png" width="230" alt="閲覧画面で 2 杯を選ぶと、豆 30 g、お湯 480 ml と表示される">
-  <img src="docs/images/menu.png" width="216" alt="iPhone のダーク表示で、資料の情報、差し替え、ダウンロードを選べるメニューを開いたところ">
+  <img src="docs/images/phone-dark.png" width="192" alt="スマートフォンのダーク表示で、日付ごとに並ぶカードと画面下の絞り込み・検索">
+  <img src="docs/images/upload.png" width="210" alt="登録画面で coffee.html を選び、プロジェクト名と任意の概要・タグを入力したところ">
+  <img src="docs/images/recipe.png" width="192" alt="閲覧画面で 2 杯を選ぶと、豆 30 g、お湯 480 ml と表示される">
+  <img src="docs/images/menu.png" width="192" alt="iPhone のダーク表示で、資料の情報、差し替え、ダウンロードを選べるメニューを開いたところ">
 </p>
 
 ### PDF を保存して読む
 
 「＋」で PDF を選び、プロジェクトとタイトルを確認して「登録する」を押します。Mac では一覧にファイルをドロップできます（資料の上に直接落とすと登録できません）。PDF は 50 MiB までです。タイトルにはファイル名が入ります。概要やタグも追加すると後で検索できます。
 
-一覧の「PDF」付きの行を押し、「PDF を開く」を選ぶとブラウザーの PDF ビューアで開きます。Mac では新しいタブに開きます（Chrome にアプリとしてインストールしているときは、アプリのウィンドウで開くことがあります）。iPhone ではブラウザーの「戻る」でこの表示に、もう一度「戻る」で一覧に戻ります。PDF は管理画面と同じホストから開くので、閲覧用ホストに接続できないネットワークでも読めます。iPhone や iPad のホーム画面から起動した場合だけは閲覧用ホストで開き、左上の「×」で閉じます。このとき、もう一度ログインを求められることがあります。
+一覧の「PDF」付きのカードを押し、「PDF を開く」を選ぶとブラウザーの PDF ビューアで開きます。Mac では新しいタブに開きます（Chrome にアプリとしてインストールしているときは、アプリのウィンドウで開くことがあります）。iPhone ではブラウザーの「戻る」でこの表示に、もう一度「戻る」で一覧に戻ります。PDF は管理画面と同じホストから開くので、閲覧用ホストに接続できないネットワークでも読めます。iPhone や iPad のホーム画面から起動した場合だけは閲覧用ホストで開き、左上の「×」で閉じます。このとき、もう一度ログインを求められることがあります。
 
-開くだけでは既読になりません。読み終えたら、一覧の横に戻って「既読にして次へ」を押します。「…」から原本をダウンロードしたり、別の PDF に差し替えたりできます。差し替えると URL とお気に入りを保ったまま未読に戻ります。
+開くだけでは既読になりません。読み終えたら、資料のバーに戻って「既読にして次へ」を押します。「…」から原本をダウンロードしたり、別の PDF に差し替えたりできます。差し替えると URL とお気に入りを保ったまま未読に戻ります。
 
 PDF はタイトル・概要・タグ・プロジェクト名で検索できます。本文検索、AI への質問、MCP 操作は HTML のみです。
 
 ### HTML のタイトルを忘れても、本文から探せる
 
-検索欄に「**蒸らす**」と入力してみてください。本文の該当箇所が前後の文と一緒に表示されます。パソコンでは <kbd>/</kbd> で検索欄に移れます。「未読」から検索しても既読の資料が見つかります。検索語を消すと元の一覧に戻ります。
+スマートフォンでは一覧の右下の虫眼鏡を押します。検索欄に「**蒸らす**」と入力してみてください。本文の該当箇所が前後の文と一緒に表示されます。パソコンでは <kbd>/</kbd> で検索欄に移れます。「未読」から検索しても既読の資料が見つかります。検索語を消すと元の一覧に戻ります。
 
 ![「蒸らす」で検索し、分量早見表の本文「30 秒蒸らす」が一覧に、資料がその右に表示された結果](docs/images/find.png)
 
-- **一覧と本文が並んでいるとき**は、資料のバー左端の「☰」で一覧を折りたたむと、本文を広く読めます。もう一度押すと一覧が戻ります。
+- **一覧と本文が並んでいるとき**は、「戻る」の隣の「☰」で一覧を折りたたむと、本文を広く読めます。もう一度押すと一覧が戻ります。
 - **まとめて読みたいとき**は、「お気に入り」の隣のメニューからプロジェクトやタグを選びます。そのまま「既読にして次へ」を押していくと、そのプロジェクトの未読を読み切れます。一覧を「プロジェクト別」に並べることもできます。
-- **概要の続きやすべてのタグを見たいとき**は、一覧の行か資料のバーの「…」から「資料の情報」を開きます。別の資料の情報を見ても、読んでいた資料はそのままです。
-- **iPhone を横にして一覧と本文を並べたとき**は、選んだ資料を縦に戻しても読み続けられます。「戻る」で元の行に戻ります。自動で表示された資料を選ばずに縦に戻すと、一覧が出ます。
-- **あとで読みたいとき**は、別の資料へ移れば未読（行の左の点）のままです。星を付けた資料は、別の端末でも「お気に入り」から開けます。
-- **資料を整理するとき**は、Mac では行を右クリック、iPhone では長押しします。iPhone では、行を右へ払って現れるボタンでも既読と未読を切り替えられます。
+- **概要の続きやすべてのタグを見たいとき**は、カードや資料のバーの「…」から「資料の情報」を開きます。別の資料の情報を見ても、読んでいた資料はそのままです。
+- **iPhone で前後の資料に移るとき**は、画面下の「…」から「前の資料」「次の資料」を選びます。端末を回転しても同じ資料を読み続けられます。
+- **あとで読みたいとき**は、別の資料へ移れば未読のままです。星を付けた資料は、別の端末でも「お気に入り」から開けます。
+- **資料を整理するとき**は、Mac ではカードを右クリック、iPhone では長押しします。iPhone では、カードを右へ払って現れるボタンでも既読と未読を切り替えられます。
 - **間違えたとき**は、通知の「元に戻す」か <kbd>⌘</kbd><kbd>Z</kbd> で順に戻せます。
-- **間違えて削除したとき**は、左上のアイコンから「ゴミ箱」を開くと元に戻せます。ゴミ箱に移してから 30 日が経過した資料は、日次処理で完全に削除されます。
+- **背景の動きを止めたいとき**は、一覧の右上の「設定とゴミ箱」で「背景の動き」をオフにします。ライト・ダークの切り替えもここにあります。
+- **間違えて削除したとき**は、「設定とゴミ箱」から「ゴミ箱」を開くと元に戻せます。ゴミ箱に移してから 30 日が経過した資料は、日次処理で完全に削除されます。
 
 Mac ではキーボードだけでも読み進められます。
 
 | キー | 動作 |
 | --- | --- |
-| <kbd>J</kbd> / <kbd>K</kbd>（<kbd>↓</kbd> / <kbd>↑</kbd>） | 次の資料 / 前の資料 |
-| <kbd>M</kbd> | 既読にして次の未読へ |
+| <kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> | 一覧で上下左右のカードへ移動 |
+| <kbd>J</kbd> / <kbd>K</kbd> | 一覧では次 / 前のカードへ移動。閲覧中は次 / 前の資料を開く |
+| <kbd>M</kbd> | 選択したカードを既読にする。閲覧中は次の未読へ進む |
 | <kbd>S</kbd> | お気に入り |
 | <kbd>F</kbd> | 一覧を折りたたむ / 表示する |
-| <kbd>Enter</kbd> | 資料の中へ移る（矢印やスペースで資料をスクロール。<kbd>Shift</kbd><kbd>Tab</kbd> で戻る） |
+| <kbd>Enter</kbd> | 選択したカードを開く。閲覧中は資料の中へ移る（矢印やスペースで資料をスクロール。<kbd>Shift</kbd><kbd>Tab</kbd> で戻る） |
 | <kbd>/</kbd> | 検索 |
 | <kbd>Esc</kbd> | 一段戻る |
 
@@ -328,7 +333,7 @@ MCP は HTML 資料のみを扱います。全ツールに OAuth 認証前提の
 
 ### 資料について AI に質問する
 
-閲覧画面右上の質問アイコン、または管理画面の行メニュー「AIに質問する…」から、ChatGPT・Gemini・Claude のいずれかを選びます。選んだサービスが新しいタブで開き、資料名・プロジェクト名・閲覧 URL と、My Library の MCP ツール `get_document` で該当資料を取得する指示がクリップボードに入ります。Portal 経由での実際のツール名は `my-library_get_document` です。
+閲覧画面右上の質問アイコン、または管理画面のカードのメニュー「AIに質問する…」から、ChatGPT・Gemini・Claude のいずれかを選びます。選んだサービスが新しいタブで開き、資料名・プロジェクト名・閲覧 URL と、My Library の MCP ツール `get_document` で該当資料を取得する指示がクリップボードに入ります。Portal 経由での実際のツール名は `my-library_get_document` です。
 
 - **ChatGPT** は従来どおり `?prompt=` で質問文を下書きします。コネクタ名は `my-library-mcp` を使用してください。iPhone アプリなどで入力欄が空の場合は、コピーした文を貼り付けます。
 - **Claude** は新規チャットの URL（`https://claude.ai/new?q=...`）に下書きを渡します。質問文はコネクタ名 `my-library-mcp` を前提にしています。入力欄が空の場合はコピー済みの文を貼り付けてください。
@@ -425,7 +430,7 @@ Node.js 22.18 以降の 22 系、または 24.11 以上で、初回は `npm ci` 
 | 一覧のページ分けと再確認 | [管理 API のページ取得](src/workers/admin/listing.ts)、[D1 の変更番号](src/shared/listing-revision.ts)、[画面のページ取得](web/console/pages.js)、[カード表示](web/console/cards.js) | [同時刻の資料と絞り込み](test/unit/document-pages.test.ts)、[スクロールと復帰](test/e2e/pagination.spec.ts) |
 | 既読・移動・ゴミ箱・R2 の回収 | [書き込み処理](src/shared/db.ts)、[管理 API と日次処理](src/workers/admin/index.ts) | [管理 API](test/unit/admin-api.test.ts)、[ゴミ箱](test/unit/db-trash.test.ts)、[削除と復元の競合](test/unit/trash-purge.test.ts)、[別タブからの復元](test/e2e/app.spec.ts)、[保存失敗時の回収](test/unit/db-consistency.test.ts) |
 | バックアップと復旧 | [取得と照合](scripts/backup.mjs)、[検証と復元](scripts/restore.mjs)、[D1 取り込み用 SQL の生成](scripts/restore-sql.mjs) | [形式別の復元と異常時の中止](test/unit/backup.test.ts)、[長文を含むローカル D1 への復旧](test/e2e/restore.spec.ts) |
-| 管理画面・アップロード | [画面](web/index.html)、[画面の初期化](web/console.js)、[機能別の処理](web/console/)、[配色](themes/site/)、[アセット生成](scripts/build-assets.mjs) | [一覧操作](test/e2e/console.spec.ts)、[一覧の横での閲覧・続けて読む操作・キーボード](test/e2e/reader.spec.ts)、[変更の保存と取り消し](test/e2e/reader-changes.spec.ts)、[一覧の位置](test/e2e/reader-places.spec.ts)、[資料の中の動き](test/e2e/reader-document.spec.ts)、[状態の保存と閲覧後の復帰](test/e2e/reading-list.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
+| 管理画面・アップロード | [画面](web/index.html)、[画面の初期化](web/console.js)、[機能別の処理](web/console/)、[配色](themes/site/)、[アセット生成](scripts/build-assets.mjs) | [カードと閲覧の切り替え](test/e2e/cards.spec.ts)、[一覧操作](test/e2e/console.spec.ts)、[一覧の横での閲覧・続けて読む操作・キーボード](test/e2e/reader.spec.ts)、[変更の保存と取り消し](test/e2e/reader-changes.spec.ts)、[一覧の位置](test/e2e/reader-places.spec.ts)、[資料の中の動き](test/e2e/reader-document.spec.ts)、[状態の保存と閲覧後の復帰](test/e2e/reading-list.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
 | PDF の登録・配信 | [バイナリ受信と形式検証](src/shared/pdf.ts)、[管理 API](src/workers/admin/index.ts)、[原本配信](src/workers/viewer/index.ts) | [失敗時の保護と検索](test/unit/pdf.test.ts)、[部分取得](test/unit/viewer.test.ts)、[登録・管理・50 MiB の転送](test/e2e/pdf.spec.ts) |
 | 閲覧・資料の隔離 | [Viewer](src/workers/viewer/index.ts)、[本文の加工](src/shared/html.ts)、[CSP](src/shared/security.ts) | [閲覧](test/e2e/viewer.spec.ts)、[隔離](test/e2e/isolation.spec.ts) |
 | 手元の HTML の登録 | [共通スキル](.agents/skills/my-library/SKILL.md)、[原本と認証](.agents/skills/my-library/scripts/publish.mjs)、[Portal 通信](.agents/skills/my-library/scripts/portal.mjs) | [原本の転送、再送、応答の検証](test/unit/my-library-skill.test.ts) |
@@ -703,3 +708,5 @@ npm run backup
 [HTML共有くん](https://github.com/minorun365/html-share)（Apache License 2.0）の UI・light テーマ・モバイル対応を再利用しています。
 
 Apache License 2.0（[LICENSE](LICENSE) および [NOTICE](NOTICE) を参照してください）。
+
+管理画面のフォントは [Zen Maru Gothic](fonts/OFL-ZenMaruGothic.txt) と [Quicksand](fonts/OFL-Quicksand.txt) をもとにしたサブセットです（SIL Open Font License 1.1）。[生成手順](scripts/subset-fonts.py)で作成した WOFF2 を管理用 Worker から配信します。

@@ -1,20 +1,13 @@
 /* Derived from HTML共有くん (https://github.com/minorun365/html-share), Apache License 2.0.
    Copyright 2026 Minoru Onda
-   Modified for My Library (2026): hover states of the list and of the lines between its rows, of the
-   reading bar and of the menus. */
+   Modified for My Library (2026): hover states of the cards, the tools above them, the reading bar and
+   the menus. The frame and the arrow of what is chosen change their color together and at once. */
 html, body { background: var(--t-base); color: var(--ink); }
 @media (hover: hover) {
-  .home:hover, .chips button:hover, .dhead button:hover, .th button:hover { color: var(--ink); }
-  .ib:hover, .restore:hover { background: var(--well); }
-  .dhead button:hover svg, .th button:hover svg { opacity: .7; }
-  .row-wrap:hover { --over: var(--hover); background: var(--over); }
-  @media (min-width: 760px) {
-    .row-wrap:hover .row::after, .row-wrap:hover + .row-wrap .row::after { visibility: hidden; }
-  }
-  .more:hover, .timeline-more:hover:not(:disabled) { color: var(--ink); }
-  .bar .ib:hover, .read.done:hover { background: color-mix(in srgb, var(--paper-ink) 9%, transparent); }
-  .read:hover { background: color-mix(in srgb, var(--paper-ink) 16%, transparent); }
-  .go-pdf:hover { background: color-mix(in srgb, var(--paper-ink) 86%, var(--paper)); }
+  .chips button:hover, .dhead button:hover, .th button:hover, .more:hover, .timeline-more:hover:not(:disabled) { color: var(--ink); }
+  .list:not(.resting) .row-wrap:hover, .framed:hover:not(:disabled) { --frame: var(--accent); --arrow: var(--accent); }
+  .list:not(.resting) .row-wrap:hover .row-more { opacity: 1; }
+  .ib:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
   .menu-item:hover { background: var(--soft); }
-  #toast button:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
+  #toast button:hover { background: var(--soft); }
 }

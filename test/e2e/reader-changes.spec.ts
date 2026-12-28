@@ -31,12 +31,12 @@ async function pressTwice(page: Page, selector: string) {
 }
 
 test.describe('Changes and their undo', () => {
-  test('a document replaced here and then elsewhere is offered, not marked as read', async ({ ownerPage: page, isMobile }) => {
+  test('a document replaced here and then elsewhere is offered, not marked as read', async ({ ownerPage: page }) => {
     const title = `二度の差し替え-${crypto.randomUUID().slice(0, 8)}`;
     const pdf = await addPdf(page, title, title);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, title);
-    if (isMobile) await openRow(page, pdf.id);
+    await openRow(page, pdf.id);
     await chooseInBarMenu(page, 'replace');
     await page.locator('#upload-file-input').setInputFiles({ name: 'v2.pdf', mimeType: 'application/pdf', buffer: samplePdf(2) });
     await page.locator('#upload-submit').click();
@@ -49,12 +49,12 @@ test.describe('Changes and their undo', () => {
     await expect(unreadMark(documentRow(page, pdf.id))).toHaveCount(1);
   });
 
-  test('taking back "unread" also works after the title was changed elsewhere', async ({ ownerPage: page, isMobile }) => {
+  test('taking back "unread" also works after the title was changed elsewhere', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('改題', ['読み終えた資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
     const row = documentRow(page, doc.document_id);
-    if (isMobile) await openRow(page, doc.document_id);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     const marked = page.waitForResponse(patchState);
     await chooseInBarMenu(page, 'read-toggle');
@@ -102,6 +102,7 @@ test.describe('On a Mac', () => {
     const { project, docs: [doc] } = await publishProject('連続取り消し', ['隣の資料', '整理する資料']);
     const id = doc.document_id;
     await page.goto(ADMIN_ORIGIN);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     await page.keyboard.press('s');
     await chooseInBarMenu(page, 'read-toggle');
@@ -145,6 +146,7 @@ test.describe('On a Mac', () => {
   test('rapid undo never offers a failed intermediate project after reaching the original one', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('移動一', ['戻す資料']);
     await page.goto(ADMIN_ORIGIN);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     await page.keyboard.press('s');
     await expect.poll(async () => (await stored(page, doc.document_id)).isFavorite).toBe(true);
@@ -171,6 +173,7 @@ test.describe('On a Mac', () => {
     const { docs: [doc] } = await publishProject('復元の再試行', ['隣の資料', 'お気に入りの資料']);
     const id = doc.document_id;
     await page.goto(ADMIN_ORIGIN);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     await page.keyboard.press('s');
     await chooseInBarMenu(page, 'delete');
@@ -197,6 +200,7 @@ test.describe('On a Mac', () => {
     const { docs: [doc] } = await publishProject('終了時の取り消し', ['閉じる前の資料']);
     const id = doc.document_id;
     await page.goto(ADMIN_ORIGIN);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     await page.keyboard.press('s');
     await chooseInBarMenu(page, 'read-toggle');
@@ -224,6 +228,7 @@ test.describe('On a Mac', () => {
     const { project, docs: [doc] } = await publishProject('移動を戻してから削除', ['片付ける資料']);
     const id = doc.document_id;
     await page.goto(ADMIN_ORIGIN);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     await page.keyboard.press('s');
     await expect.poll(async () => (await stored(page, id)).isFavorite).toBe(true);
@@ -255,6 +260,7 @@ test.describe('On a Mac', () => {
     test(`a failed move undo explains that trash was cancelled after a ${status} response`, async ({ ownerPage: page }) => {
       const { project, docs: [doc] } = await publishProject('削除を中止', ['移動した資料']);
       await page.goto(ADMIN_ORIGIN);
+      await openRow(page, doc.document_id);
       await onScreen(page, doc.title);
       await moveFromBar(page, `移動先-${project}`);
       const [started, refuse] = [gate(), gate()];
@@ -284,6 +290,7 @@ test.describe('On a Mac', () => {
   test('a queued undo of reading does not pull the reader back after moving on', async ({ ownerPage: page }) => {
     const { project, docs: [doc, next] } = await publishProject('先に進む', ['次に読みたい資料', '読み終えた資料']);
     await page.goto(ADMIN_ORIGIN);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     await afterDoublePressGuard(page);
     await page.keyboard.press('m');
@@ -313,6 +320,7 @@ test.describe('On a Mac', () => {
     const { docs: [doc, next] } = await publishProject('取り消しの上限', ['新しい操作', '再試行する資料']);
     const id = doc.document_id;
     await page.goto(ADMIN_ORIGIN);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     await page.keyboard.press('s');
     await expect.poll(async () => (await stored(page, id)).isFavorite).toBe(true);
@@ -337,6 +345,7 @@ test.describe('On a Mac', () => {
   test('choosing trash again while moving sends only one request and keeps the undo notice', async ({ ownerPage: page }) => {
     const { docs: [doc] } = await publishProject('重複する削除', ['捨てる資料']);
     await page.goto(ADMIN_ORIGIN);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     const [attempt, move] = [gate(), gate()];
     let sent = 0;
@@ -382,6 +391,7 @@ test.describe('On a Mac', () => {
     const { project, docs } = await publishProject('保存の前', ['二つ目', '一つ目']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await onScreen(page, docs[0].title);
     await page.keyboard.press('m');
     await onScreen(page, docs[1].title);
@@ -406,6 +416,7 @@ test.describe('On a Mac', () => {
     const { project, docs } = await publishProject('取り消しの失敗', ['三つ目', '二つ目', '一つ目']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     for (const doc of docs.slice(0, 2)) {
       await onScreen(page, doc.title);
       await afterDoublePressGuard(page);
@@ -425,6 +436,7 @@ test.describe('On a Mac', () => {
     const { project, docs } = await publishProject('同時の失敗', ['三つ目', '二つ目', '一つ目']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await onScreen(page, docs[0].title);
     // The connection is gone for a while: whatever is on its way fails at the same time.
     let fail = () => {};
@@ -469,6 +481,7 @@ test.describe('On a Mac', () => {
     const { project, docs } = await publishProject('並べた窓', ['直された資料', '間の資料', '手前の資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await onScreen(page, docs[0].title);
     // The list hears nothing of this until the document itself arrives. The next one was fetched already.
     await revise(docs[2].document_id, '直した後の題名');
@@ -490,6 +503,7 @@ test.describe('On a Mac', () => {
     const id = doc.document_id;
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     const saving = gate();
     await page.route(patchState, async (route) => {
@@ -527,6 +541,7 @@ test.describe('On a Mac', () => {
     const { project, docs } = await publishProject('戻せない削除', ['残る資料', '捨てる資料', '読んだ資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await onScreen(page, docs[0].title);
     await page.keyboard.press('m');
     await onScreen(page, docs[1].title);
@@ -554,6 +569,7 @@ test.describe('On a Mac', () => {
     const { project, docs } = await publishProject('遅れた失敗', ['三つ目', '二つ目', '一つ目']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     for (const doc of docs.slice(0, 2)) {
       await onScreen(page, doc.title);
       await afterDoublePressGuard(page);
@@ -584,6 +600,7 @@ test.describe('On a Mac', () => {
     const { project, docs } = await publishProject('続く失敗', ['三つ目', '二つ目', '一つ目']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await page.route(patchState, (route) => route.fulfill({ status: 503, json: { error: '混み合っています' } }));
     await onScreen(page, docs[0].title);
     await page.keyboard.press('m');
@@ -620,6 +637,7 @@ test.describe('On a Mac', () => {
     const [first, second] = docs;
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await onScreen(page, first.title);
     const refuse = () => page.route(patchState, (route) => route.fulfill({ status: 503, json: { error: '混み合っています' } }));
     const sent: string[] = [];
@@ -672,6 +690,7 @@ test.describe('On a Mac', () => {
     const id = doc.document_id;
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     const line = gate();
     await page.route(patchState, async (route) => {
@@ -694,6 +713,7 @@ test.describe('On a Mac', () => {
     const { project, docs: [doc] } = await publishProject('最後の一件', ['一件だけの資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     await page.route(patchState, (route) => route.fulfill({ status: 503, json: { error: '混み合っています' } }));
     await page.keyboard.press('m');
@@ -709,6 +729,7 @@ test.describe('On a Mac', () => {
     const { project, docs } = await publishProject('重なる通知', ['三つ目', '二つ目', '一つ目']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await page.route(patchState, (route) => route.fulfill({ status: 503, json: { error: '混み合っています' } }));
     await onScreen(page, docs[0].title);
     await page.keyboard.press('m');
@@ -728,6 +749,7 @@ test.describe('On a Mac', () => {
     const { project, docs: [doc] } = await publishProject('閉じた通知', ['隣の資料', '捨てる資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     const [refusal, line] = [gate(), gate()];
     await page.route(patchState, async (route) => {
@@ -740,8 +762,12 @@ test.describe('On a Mac', () => {
     await chooseInBarMenu(page, 'delete');
     refusal.open();
     await expect(toast(page)).toContainText('お気に入りを保存できず');
-    // The first Escape leaves the project, the second one closes the notice.
-    for (let i = 0; i < 2; i++) await page.keyboard.press('Escape');
+    // Leave the reader and the project, then close the notice.
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#pane')).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#scope-line')).toBeHidden();
+    await page.keyboard.press('Escape');
     await expect(toast(page)).toBeHidden();
     line.open();
     await expect(toast(page)).toContainText(`「${doc.title}」の状態を保存できなかったため、ゴミ箱には移動していません`);
@@ -753,6 +779,7 @@ test.describe('On a Mac', () => {
     const id = docs[0].document_id;
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await onScreen(page, docs[0].title);
     await page.route(patchState, async (route) => {
       await new Promise((resolve) => { setTimeout(resolve, 600); });
@@ -854,12 +881,13 @@ test.describe('On an iPhone', () => {
     await chooseScope(page, project);
     await openRow(page, docs[0].document_id);
     await onScreen(page, docs[0].title);
-    await page.locator('#reader-next').click();
+    await chooseInBarMenu(page, 'next');
     await onScreen(page, docs[1].title);
     await trashElsewhere(page, docs[0].document_id);
     await returnToPage(page);
     await expect(documentRow(page, docs[0].document_id)).toHaveCount(0);
-    const previous = page.locator('#reader-prev');
+    await page.locator('#reader-menu').click();
+    const previous = page.locator('#menu-prev');
     if (await previous.isEnabled()) await previous.click();
     await page.waitForTimeout(600);
     await expect(openTitle(page)).not.toHaveText(docs[0].title);

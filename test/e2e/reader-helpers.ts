@@ -110,7 +110,7 @@ export const revise = (id: string, title: string) => writeDocument('update_docum
 });
 export const replacePdf = (page: Page, id: string, expectedVersion: number) => savePdf(
   page, expectedVersion + 1, 'PUT', `/${id}/content`, { expectedVersion });
-export async function chooseInBarMenu(page: Page, item: RowMenuItem) {
+export async function chooseInBarMenu(page: Page, item: RowMenuItem | 'prev' | 'next') {
   await page.locator('#reader-menu').click();
   await pressMenuItem(page.locator(`#menu-${item}`));
 }

@@ -1,23 +1,26 @@
 /* Derived from HTML共有くん's light theme (Apache License 2.0).
    Copyright 2026 Minoru Onda
-   Modified for My Library (2026): neutral list beside the paper of the open document. */
+   Modified for My Library (2026): white pages, gray lines and one accent color for what is chosen or unread. */
 :root {
-  --t-base: #eaeae8;
+  --t-base: #ffffff;
   --panel: #fff;
-  --ink: #1b1b19;
-  --sub: #5e5e5a;
-  --line: #d9d9d6;
-  --soft: #f0f0ee;
-  --well: #dededb;
-  --hover: #e1e1de;
-  --accent: #1b1b19;
-  --accent-soft: #1b1b191f;
-  --primary: #1b1b19;
+  --ink: #111;
+  --sub: #666;
+  --line: #e0e0e0;
+  --line-strong: #b5b5b5;
+  --soft: #f3f3f3;
+  --well: #f3f3f3;
+  --hover: #f8f8f8;
+  --primary: #111;
   --on-primary: #fff;
-  --dot: #e4572e;
-  --mark: #ffe08a;
-  --mark-ink: #1b1b19;
+  /* The accent is for frames, arrows and marks. It is too light for small letters. */
+  --accent: #f36a46;
+  --ku: #6b7280;
+  --bird: #c6c6c6;
+  --bird-far: #d9d9d9;
+  --mark: #ffe3d9;
+  --mark-ink: #111;
   --danger: #af2c25;
   --danger-soft: #fef3f2;
-  --shadow: 0 0 0 1px #0000000f, 0 12px 32px #00000026, 0 2px 6px #00000014;
+  --shadow: 0 4px 10px #00000008, 0 16px 48px #00000014;
 }

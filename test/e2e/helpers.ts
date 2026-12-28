@@ -84,15 +84,23 @@ export async function chooseScope(page: Page, name: string) {
   await expect(page.locator('#tiles')).toHaveAttribute('aria-busy', 'false');
 }
 
+/** Open the trash from the settings menu. */
 export async function openTrash(page: Page) {
   await page.locator('#brand').click();
   await pressMenuItem(page.locator('#menu-trash'));
 }
 
-/** The document shown beside the list (or over it on a phone), inside its own sandbox. */
+/** The search field. On a phone a button at the foot of the page brings it. */
+export async function searchField(page: Page) {
+  const open = page.locator('#find-open');
+  if (!await page.locator('#q').isVisible()) await open.click();
+  return page.locator('#q');
+}
+
+/** The document shown beside the list (or over it in a narrow window), inside its own sandbox. */
 export const readerFrame = (page: Page) => page.frameLocator('#stage iframe.on').frameLocator('#document-sandbox');
 
-/** On a phone, back to the list. It ignores presses for 0.4 s, so a double tap on "back" cannot hit a tab. */
+/** Back to the cards. The tabs ignore presses for 0.4 s, so a double tap on "back" cannot hit one. */
 export async function leaveReader(page: Page) {
   await page.locator('#reader-back').click();
   await expect(page.locator('body')).not.toHaveClass(/reading/);

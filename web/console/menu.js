@@ -7,6 +7,7 @@
  * - Route each row action to its selected document and keep keyboard navigation within the menu.
  * - Place menus beside their control or pointer, and share them between documents, scopes and headings.
  * - Show the selected row's complete summary and tags without opening or marking its document.
+ * - Offer the documents before and after the open one, for which a phone's bar has no room.
  */
 function setupMenus({ $, small }) {
   const EDGE = 8;
@@ -25,6 +26,9 @@ function setupMenus({ $, small }) {
     dialog.style.top = `${Math.max(EDGE, below ? box.bottom + gap : box.top - height - gap)}px`;
   }
 
+  /** The items that can be chosen now. */
+  const usable = (dialog) => [...dialog.querySelectorAll('.menu-item:not([hidden], :disabled)')];
+
   let byPointer = false;
   window.addEventListener('pointerdown', () => { byPointer = true; }, true);
   window.addEventListener('keydown', () => { byPointer = false; }, true);
@@ -40,7 +44,8 @@ function setupMenus({ $, small }) {
     if (expands) anchor.setAttribute('aria-expanded', 'true');
     dialog.showModal();
     place(dialog, anchor, point);
-    (dialog.querySelector('[aria-checked="true"]') ?? dialog.querySelector('.menu-item:not([hidden])'))?.focus();
+    const items = usable(dialog);
+    (items.find((item) => item.matches('[role="menuitemradio"][aria-checked="true"]')) ?? items[0])?.focus();
     dialog.addEventListener('close', () => {
       if (expands) anchor.setAttribute('aria-expanded', 'false');
     }, { once: true });
@@ -50,7 +55,7 @@ function setupMenus({ $, small }) {
     dialog.addEventListener('keydown', (event) => {
       if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
-      const items = [...dialog.querySelectorAll('.menu-item:not([hidden])')];
+      const items = usable(dialog);
       const index = items.indexOf(document.activeElement);
       const next = {
         Home: 0, End: items.length - 1,
@@ -92,7 +97,9 @@ function setupMenus({ $, small }) {
         } else {
           const main = document.createElement('span');
           main.className = 'g';
-          main.append(name, createIcon('check', 'check'));
+          const check = document.createElement('span');
+          check.className = 'check';
+          main.append(name, check);
           button.append(main);
         }
         if (count !== undefined) {
@@ -141,13 +148,18 @@ function setupRowMenu({
   let menuDoc = null;
   // What the menu offers. A change saved while it is open must not turn it into the opposite.
   let offered = null;
+  let steps = null; // the ways to the documents before and after, while the menu belongs to a phone's bar
 
   const TRASH_MENU_ITEMS = ['menu-restore', 'menu-purge'];
 
-  function openRowMenu(doc, anchor, point) {
+  function openRowMenu(doc, anchor, { point, steps: around = null } = {}) {
     menuDoc = doc;
+    steps = around;
     const trashed = Boolean(doc.deletedAt);
     for (const item of rowMenu.querySelectorAll('.menu-item, hr')) item.hidden = trashed;
+    for (const item of rowMenu.querySelectorAll('#menu-steps, #menu-steps > *, #menu-steps-end')) item.hidden = !steps;
+    $('menu-prev').disabled = !steps?.hasPrevious;
+    $('menu-next').disabled = !steps?.hasNext;
     for (const id of TRASH_MENU_ITEMS) $(id).hidden = !trashed;
     $('menu-info').hidden = false;
     $('menu-ask-ai').hidden = trashed || doc.format === 'pdf';
@@ -173,6 +185,8 @@ function setupRowMenu({
     rowMenu.close();
     action(target);
   });
+  onMenuItem('menu-prev', () => steps.stepBack());
+  onMenuItem('menu-next', () => steps.stepOn());
   onMenuItem('menu-read-toggle', (doc) => setRead(doc, offered.read));
   onMenuItem('menu-favorite', (doc) => setFavorite(doc, offered.favorite));
   const info = $('document-info');

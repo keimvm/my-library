@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { desktop, mobile, test } from './fixtures.js';
 import {
-  ADMIN_ORIGIN, chooseInRowMenu, chooseScope, documentRow, leaveReader, openTrash, readerFrame, sampleDocumentHtml, scrollListToEnd, writeDocument,
+  ADMIN_ORIGIN, searchField, chooseInRowMenu, chooseScope, documentRow, leaveReader, openTrash, readerFrame, sampleDocumentHtml, scrollListToEnd, writeDocument,
 } from './helpers.js';
 import {
   addPdf, afterDoublePressGuard, chooseInBarMenu, gate, onScreen, openRow, openTitle, ownerHeaders, publishProject, readButton,
@@ -53,14 +53,17 @@ async function holdList(page: Page, match: string | ((url: URL) => boolean) = li
   return { requested: requested.passed, release: release.open };
 }
 
-async function checkSelection(page: Page, isMobile: boolean, chosen: Doc, next: Doc) {
+async function checkSelection(page: Page, inGrid: boolean, chosen: Doc, next: Doc) {
   await listed(page);
   const row = documentRow(page, chosen.id);
   await expect(row).toHaveClass(/now/);
   await expect(row).toBeInViewport({ ratio: .95 });
-  if (isMobile) await page.setViewportSize({ width: 844, height: 390 });
+  if (inGrid) {
+    await expect(page.locator('#pane')).toBeHidden();
+    await openRow(page, chosen.id);
+  }
+  await expect(page.locator('#pane')).toBeVisible();
   await onScreen(page, chosen.title);
-  await page.locator('#q').press('Enter');
   await page.keyboard.press('j');
   await onScreen(page, next.title);
 }
@@ -72,7 +75,7 @@ test.describe('The place in the list', () => {
       await page.goto(ADMIN_ORIGIN);
       await openDeep(page, isMobile, docs[0]);
       if (from === 'project') await chooseScope(page, project);
-      else await page.locator('#q').fill(project);
+      else await (await searchField(page)).fill(project);
       await listed(page);
       await openDeep(page, isMobile, docs[17]);
       const list = await holdList(page);
@@ -82,10 +85,11 @@ test.describe('The place in the list', () => {
         await openTrash(page);
         await page.locator('#trash-close').click();
       } else {
-        await page.locator(from === 'search' ? '#search-clear' : '#scope-clear').click();
+        if (from === 'search') await page.locator('#search-clear').click();
+        else await page.getByRole('button', { name: '絞り込みを解除' }).click();
       }
       list.release();
-      await checkSelection(page, isMobile, docs[17], docs[18]);
+      await checkSelection(page, true, docs[17], docs[18]);
     });
   }
 
@@ -93,14 +97,14 @@ test.describe('The place in the list', () => {
     const { project, docs } = await publishMany(page, '復元失敗の選択', 20);
     await page.goto(ADMIN_ORIGIN);
     await openDeep(page, isMobile, docs[0]);
-    await page.locator('#q').fill(project);
+    await (await searchField(page)).fill(project);
     await listed(page);
     await openDeep(page, isMobile, docs[17]);
     await page.route(listRequests, (route) => route.abort(), { times: 1 });
     await page.reload();
     await expect(page.locator('#tiles').getByRole('button', { name: '再読み込み' })).toBeVisible();
     await page.locator('#search-clear').click();
-    await checkSelection(page, isMobile, docs[17], docs[18]);
+    await checkSelection(page, true, docs[17], docs[18]);
   });
 
   test('a search started in the trash keeps its choice on a second visit to the trash', async ({ ownerPage: page, isMobile }) => {
@@ -109,7 +113,7 @@ test.describe('The place in the list', () => {
     await openDeep(page, isMobile, docs[0]);
     await openTrash(page);
     await listed(page);
-    await page.locator('#q').fill(project);
+    await (await searchField(page)).fill(project);
     await listed(page);
     await openDeep(page, isMobile, docs[17]);
     await openTrash(page);
@@ -142,13 +146,13 @@ test.describe('The place in the list', () => {
     const { project, docs } = await publishMany(page, '再検索の途中', 57);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    await page.locator('#q').fill(docs[54].title);
+    await (await searchField(page)).fill(docs[54].title);
     await expect(page.locator('.row-wrap')).toHaveCount(1);
     await openDeep(page, isMobile, docs[54]);
     const further = await holdList(page, (url) => url.searchParams.has('cursor'));
-    await page.locator('#q').fill('');
+    await (await searchField(page)).fill('');
     await further.requested;
-    await page.locator('#q').fill(docs[1].title);
+    await (await searchField(page)).fill(docs[1].title);
     further.release();
     await expect(page.locator('.row-wrap')).toHaveCount(1);
     const again = await holdList(page, (url) => url.searchParams.has('cursor'));
@@ -193,13 +197,13 @@ test.describe('The place in the list', () => {
     const { project, docs } = await publishMany(page, '絞った検索', 20);
     await page.goto(ADMIN_ORIGIN);
     const row = await openDeep(page, isMobile, docs[16]);
-    await page.locator('#q').fill('絞った検索');
+    await (await searchField(page)).fill('絞った検索');
     await listed(page);
     await chooseScope(page, project);
     await page.locator('#search-clear').click();
     await listed(page);
     await expect(page.locator('#scope-open span')).toHaveText(project);
-    await page.locator('#scope-clear').click();
+    await page.getByRole('button', { name: '絞り込みを解除' }).click();
     await listed(page);
     if (!isMobile) await expect(openTitle(page)).toHaveText(docs[16].title);
     await expect(row).toBeInViewport();
@@ -225,12 +229,12 @@ test.describe('The place in the list', () => {
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
     const row = await openDeep(page, isMobile, docs[20]);
-    await page.locator('#q').fill(word);
+    await (await searchField(page)).fill(word);
     await expect(page.locator('.row-wrap')).toHaveCount(1);
     await chooseInRowMenu(page.locator('.row-wrap'), 'delete');
     await expect(toast(page)).toContainText('ゴミ箱に移動しました');
-    // On a phone the list stays in front, so ending the search is up to the reader.
-    if (isMobile) await page.locator('#search-clear').click();
+    // The search stays active until the reader ends it.
+    await page.locator('#search-clear').click();
     await listed(page);
     await expect(row).toBeInViewport();
     await expect(page.locator('#scope-open span')).toHaveText(project);
@@ -264,10 +268,12 @@ test.describe('The place in the list', () => {
     const row = await openDeep(page, isMobile, docs[52]);
     const top = await rowTop(row);
     // After a removal the list from before cannot be shown again, so the end of the search has to ask for it.
-    await page.locator('#q').fill('戻る途中 第5');
+    const field = await searchField(page);
+    if (isMobile) expect(Math.abs(await rowTop(row) - top)).toBeLessThanOrEqual(2);
+    await field.fill('戻る途中 第5');
     await expect(documentRow(page, docs[52].id)).toHaveCount(0);
     await listed(page);
-    if (!isMobile) await expect(openTitle(page)).toHaveText(docs[0].title);
+    if (!isMobile) await expect(openTitle(page)).toHaveText(docs[52].title);
     await chooseInRowMenu(documentRow(page, docs[3].id), 'delete');
     await expect(toast(page)).toContainText('ゴミ箱に移動しました');
     const answer = gate();
@@ -275,7 +281,7 @@ test.describe('The place in the list', () => {
       await answer.passed;
       await route.continue().catch(() => {});
     });
-    await page.locator('#q').fill('');
+    await (await searchField(page)).fill('');
     await expect(page.locator('#tiles')).toHaveAttribute('aria-busy', 'true');
     await page.waitForTimeout(300);
     await page.unroute(listRequests);
@@ -293,8 +299,11 @@ test.describe('The place in the list', () => {
     const row = documentRow(page, oldest.id);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (!isMobile) await onScreen(page, docs[0].title);
-    await page.locator('#q').fill(oldest.title);
+    if (!isMobile) {
+      await openRow(page, docs[0].id);
+      await onScreen(page, docs[0].title);
+    }
+    await (await searchField(page)).fill(oldest.title);
     await expect(page.locator('.row-wrap')).toHaveCount(1);
     await openRow(page, oldest.id);
     await onScreen(page, oldest.title);
@@ -307,7 +316,7 @@ test.describe('The place in the list', () => {
       await answer.passed;
       await route.continue().catch(() => {});
     });
-    await page.locator('#q').fill('');
+    await (await searchField(page)).fill('');
     await expect(page.locator('#tiles')).toHaveAttribute('aria-busy', 'true');
     await page.waitForTimeout(300);
     await page.unroute(listRequests);
@@ -321,8 +330,11 @@ test.describe('The place in the list', () => {
     const { project, docs } = await publishProject('ゴミ箱での読み直し', ['探した資料', '前の資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (!isMobile) await onScreen(page, docs[0].title);
-    await page.locator('#q').fill('探した資料');
+    if (!isMobile) {
+      await openRow(page, docs[0].document_id);
+      await onScreen(page, docs[0].title);
+    }
+    await (await searchField(page)).fill('探した資料');
     await expect(page.locator('.row-wrap')).toHaveCount(1);
     await openRow(page, docs[1].document_id);
     await onScreen(page, docs[1].title);
@@ -364,9 +376,11 @@ test.describe('On a Mac', () => {
     const [before, first, second, neighbor] = docs;
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, before.document_id);
     await onScreen(page, before.title);
-    await page.locator('#q').fill('探した');
-    await expect(openTitle(page)).toHaveText(first.title);
+    await (await searchField(page)).fill('探した');
+    await expect(documentRow(page, first.document_id)).toBeVisible();
+    await expect(openTitle(page)).toHaveText(before.title);
     await openRow(page, second.document_id);
     await onScreen(page, second.title);
     await openTrash(page);
@@ -378,14 +392,15 @@ test.describe('On a Mac', () => {
     await expect(toast(page)).not.toContainText('別の端末');
 
     // The removal here makes the list ask again, and meanwhile the document from before is gone, too.
-    await page.locator('#q').fill('探した');
-    await expect(openTitle(page)).toHaveText(first.title);
-    await page.locator('#q').fill('資料');
+    await (await searchField(page)).fill('探した');
+    await expect(documentRow(page, first.document_id)).toBeVisible();
+    await expect(openTitle(page)).toHaveText(before.title);
+    await (await searchField(page)).fill('資料');
     await expect(documentRow(page, neighbor.document_id)).toBeVisible();
     await chooseInRowMenu(documentRow(page, neighbor.document_id), 'delete');
     await expect(toast(page)).toContainText(`「${neighbor.title}」をゴミ箱に移動しました`);
     await trashElsewhere(page, before.document_id);
-    await page.locator('#q').fill('');
+    await (await searchField(page)).fill('');
     await expect(documentRow(page, first.document_id)).toBeVisible();
     await expect(openTitle(page)).toHaveText(first.title);
   });
@@ -413,11 +428,11 @@ test.describe('On an iPhone', () => {
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
     await openRow(page, docs[0].id);
-    for (let i = 0; i < 20; i++) await page.locator('#reader-next').click();
+    for (let i = 0; i < 20; i++) await page.keyboard.press('j');
     await onScreen(page, docs[20].title);
     await page.route(listRequests, (route) => route.abort(), { times: 1 });
     await returnToPage(page);
-    const retry = page.locator('#tiles button');
+    const retry = page.locator('#tiles .empty button');
     await expect(retry).toHaveText('再読み込み');
     await leaveReader(page);
     await retry.click();
@@ -438,7 +453,8 @@ test.describe('On an iPhone', () => {
     await listed(page);
     await expect.poll(() => page.evaluate(() => Boolean(history.state?.reading))).toBe(false);
     await page.setViewportSize({ width: 844, height: 390 });
-    await onScreen(page, docs[0].title);
+    await expect(documentRow(page, docs[0].id)).toBeVisible();
+    await expect(page.locator('#stage iframe')).toHaveCount(0);
     await page.setViewportSize(mobile.viewport);
     await expect(page.locator('#list')).toHaveJSProperty('inert', false);
     await expect(page.locator('body')).not.toHaveClass(/reading/);
@@ -486,7 +502,7 @@ test.describe('On an iPhone', () => {
       await onScreen(page, docs[1].title);
       if (turn === 'sideways') {
         await page.setViewportSize({ width: 844, height: 390 });
-        await expect(page.locator('#list')).toHaveJSProperty('inert', false);
+        await expect(page.locator('#list')).toHaveJSProperty('inert', true);
       }
       const [requested, reply] = [gate(), gate()];
       await page.route(listRequests, async (route) => {
@@ -541,8 +557,9 @@ test.describe('On an iPhone', () => {
     await page.locator('#trash-close').click();
     await expect(documentRow(page, docs[0].document_id)).toBeVisible();
     await page.setViewportSize({ width: 844, height: 390 });
-    await expect(page.locator('#reader-bar')).toBeVisible();
-    await expect(openTitle(page)).toHaveText('残す');
+    await expect(page.locator('#reader-bar')).toBeHidden();
+    await openRow(page, docs[0].document_id);
+    await onScreen(page, '残す');
   });
 
   test('pulling to refresh works although the list was drawn again under the finger', async ({ ownerPage: page }) => {

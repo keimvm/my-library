@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from '@playwright/test';
 import { samplePdf } from '../pdf.js';
 import { desktop, mobile, test } from './fixtures.js';
 import {
-  ADMIN_ORIGIN, VIEWER_ORIGIN, chooseInRowMenu, chooseScope, documentRow, favoriteMark, leaveReader, openTrash,
+  ADMIN_ORIGIN, searchField, VIEWER_ORIGIN, chooseInRowMenu, chooseScope, documentRow, favoriteMark, leaveReader, openTrash,
   pressMenuItem, readerFrame, sampleDocumentHtml, unreadMark, writeDocument,
 } from './helpers.js';
 import {
@@ -56,7 +56,7 @@ test.describe('Reading beside the list', () => {
     await expect(trigger).toBeFocused();
     await expect(documentRow(page, pdf.id)).toHaveClass(/now/);
     await expect(unreadMark(row)).toHaveCount(1);
-    if (isMobile) await openRow(page, pdf.id);
+    await openRow(page, pdf.id);
     await chooseInBarMenu(page, 'info');
     await expect(info.getByRole('heading', { name: pdf.title })).toBeVisible();
     await expect(info.getByText('概要はありません')).toBeVisible();
@@ -67,7 +67,7 @@ test.describe('Reading beside the list', () => {
     await expect(openTitle(page)).toHaveText(pdf.title);
   });
 
-  test('the keyboard finds the menu of a row where the date was, and a phone keeps the date', async ({ ownerPage: page, isMobile }) => {
+  test('the card menu can be reached by keyboard without covering the date', async ({ ownerPage: page, isMobile }) => {
     const { docs: [{ document_id: id }] } = await publishProject('行の操作', ['一行には収まらない長さの題名で、日付のすぐ下まで文字が届く資料']);
     await page.goto(ADMIN_ORIGIN);
     if (!isMobile) await openRow(page, id);
@@ -83,20 +83,21 @@ test.describe('Reading beside the list', () => {
       await expect(row.locator('time')).toBeVisible();
       return;
     }
-    await expect(row.locator('time')).toBeHidden();
+    await expect(row.locator('time')).toBeVisible();
     await expect(button).toHaveCSS('opacity', '1');
-    // Its ring is drawn inside it, so the title below stays clear of both.
-    const ringBottom = await button.evaluate((el) => {
+    // The date and menu occupy opposite ends of the footer.
+    const ringLeft = await button.evaluate((el) => {
       const { outlineOffset, outlineWidth } = getComputedStyle(el);
-      return el.getBoundingClientRect().bottom + Math.max(0, parseFloat(outlineOffset) + parseFloat(outlineWidth));
+      return el.getBoundingClientRect().left - Math.max(0, parseFloat(outlineOffset) + parseFloat(outlineWidth));
     });
-    expect(ringBottom - (await row.locator('.t').boundingBox())!.y).toBeLessThanOrEqual(2);
+    const date = (await row.locator('time').boundingBox())!;
+    expect(date.x + date.width).toBeLessThan(ringLeft);
 
     // It shows in a narrow window, too. Only a touch screen keeps it out of sight.
     await page.setViewportSize({ width: 600, height: 820 });
     await leaveReader(page);
     await focusButton();
-    await expect(row.locator('time')).toBeHidden();
+    await expect(row.locator('time')).toBeVisible();
     await expect(button).toHaveCSS('opacity', '1');
     expect((await button.boundingBox())!.width).toBeGreaterThan(20);
   });
@@ -146,10 +147,11 @@ test.describe('Reading beside the list', () => {
   test('the list button widens the open document without reloading it', async ({ ownerPage: page, isMobile }) => {
     const { project, docs: [doc] } = await publishProject('一覧の開閉', ['入力'], () => inputDocument());
     const upright = page.viewportSize()!;
-    const sideways = { width: upright.height, height: upright.width };
+    const sideways = { width: 1024, height: 768 };
     if (isMobile) await page.setViewportSize(sideways);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
 
     const list = page.locator('#list');
@@ -167,15 +169,16 @@ test.describe('Reading beside the list', () => {
     await expect(field).toHaveValue('読みかけ');
 
     if (isMobile) {
-      // An automatic preview gives way to the list upright. The wider layout remembers the toggle.
+      // The document stays open when it covers the list, and the wider layout remembers the toggle.
       await page.setViewportSize(upright);
-      await expect(list).not.toHaveAttribute('inert', '');
+      await expect(list).toHaveAttribute('inert', '');
       await expect(page.locator('#reader-wide')).toBeHidden();
       await page.setViewportSize(sideways);
       await expect(list).toHaveAttribute('inert', '');
     }
-    // The second press lands where the logo has just appeared.
+    // The second click falls on the search field that has just reappeared.
     await expand.dblclick();
+    await expect(page.locator('#q')).not.toBeFocused();
     await expect(page.locator('#app-menu')).toBeHidden();
     await expect(collapse).toBeVisible();
     await expect(list).not.toHaveAttribute('inert', '');
@@ -219,7 +222,7 @@ test.describe('Reading beside the list', () => {
     await chooseScope(page, project);
     await expect(page.locator('.row-wrap')).toHaveCount(3);
     await expect(unread).toHaveText('3');
-    if (isMobile) await rows[0].locator('a.row').click();
+    await rows[0].locator('a.row').click();
     for (const [index, doc] of docs.entries()) {
       await expect(openTitle(page)).toHaveText(doc.title);
       await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
@@ -231,8 +234,8 @@ test.describe('Reading beside the list', () => {
     }
     await expect(toast(page)).toContainText(`${project}の未読はすべて読みました`);
     await expect(unread).toHaveText('0');
-    await expect(page.locator('body')).not.toHaveClass(/reading/);
-    if (!isMobile) await expect(readButton(page)).toHaveText('既読');
+    if (isMobile) await expect(page.locator('body')).not.toHaveClass(/reading/);
+    else await expect(readButton(page)).toHaveText('既読');
 
     await toast(page).getByRole('button', { name: '元に戻す' }).click();
     await expect(unreadMark(rows[2])).toBeVisible();
@@ -306,7 +309,7 @@ test.describe('Reading beside the list', () => {
     await page.locator('#upload-summary-input').fill('売上の集計');
     await page.locator('#upload-submit').click();
     await expect(openTitle(page)).toHaveText(title);
-    const leaf = page.locator('#stage .paper:not([hidden]) .leaf');
+    const leaf = page.locator('#stage .paper:not([hidden])');
     await expect(leaf).toContainText(title);
     await expect(leaf).toContainText('売上の集計');
     const link = page.getByRole('link', { name: 'PDF を開く' });
@@ -327,7 +330,7 @@ test.describe('Reading beside the list', () => {
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, title);
     const row = documentRow(page, id);
-    if (isMobile) await openRow(page, id);
+    await openRow(page, id);
     const [response] = await Promise.all([
       context.waitForEvent('response', (answer) => new URL(answer.url()).pathname === `/d/${id}`),
       isMobile ? null : context.waitForEvent('page'),
@@ -395,12 +398,10 @@ test.describe('Reading beside the list', () => {
     await page.goto(ADMIN_ORIGIN);
     for (const { id, color } of docs) {
       await openRow(page, id);
-      // The previous document keeps its color until this one is there, and the colors change gradually.
-      await expect(page.locator('#pane')).toHaveCSS('background-color', color);
-      // A phone has no room for the title in the bar.
-      const onBar = isMobile ? page.locator('#reader-menu') : openTitle(page);
+      await expect(page.locator('#stage')).toHaveCSS('background-color', color);
+      const onBar = page.locator('#reader-menu');
       await expect(onBar).toBeVisible();
-      await expect.poll(() => contrast(onBar, '#pane')).toBeGreaterThanOrEqual(4.5);
+      await expect.poll(() => contrast(onBar, '#reader-bar')).toBeGreaterThanOrEqual(4.5);
       if (isMobile) {
         await leaveReader(page);
         continue;
@@ -422,14 +423,14 @@ test.describe('Reading beside the list', () => {
     await page.locator('#reader-menu').click();
     await pressMenuItem(page.locator('#menu-delete'));
     await expect(documentRow(page, docs[0].document_id)).toHaveCount(0);
-    await expect(page.locator('body')).not.toHaveClass(/reading/);
-    if (!isMobile) await expect(openTitle(page)).toHaveText(docs[1].title);
+    if (isMobile) await expect(page.locator('body')).not.toHaveClass(/reading/);
+    else await onScreen(page, docs[1].title);
     await toast(page).getByRole('button', { name: '元に戻す' }).click();
     await expect(documentRow(page, docs[0].document_id)).toBeVisible();
     if (!isMobile) await expect(openTitle(page)).toHaveText(docs[0].title);
   });
 
-  test('a document starts only when it is opened, and one that froze the page does not open by itself', async ({ ownerPage: page, isMobile }) => {
+  test('a document starts only when it is opened, and one that froze the page does not open by itself', async ({ ownerPage: page }) => {
     const project = `開始-${crypto.randomUUID().slice(0, 8)}`;
     const publish = (title: string) => writeDocument('publish_html', {
       project, title, html: `<!doctype html><title>${title}</title><h1>停止中</h1><script>document.querySelector('h1').textContent = '動作中';</script>`,
@@ -452,7 +453,7 @@ test.describe('Reading beside the list', () => {
     await page.goto('about:blank');
     await page.goto(ADMIN_ORIGIN);
     await expect(toast(page)).toContainText('前回「最初の資料」を開いたときに画面が止まったため');
-    if (!isMobile) await expect(openTitle(page)).toHaveText('次の資料');
+    await expect(page.locator('#stage iframe')).toHaveCount(0);
     await documentRow(page, first.document_id).locator('a.row').click();
     await expect(openTitle(page)).toHaveText('最初の資料');
     await expect(readerFrame(page).locator('h1')).toHaveText('動作中');
@@ -482,7 +483,7 @@ test.describe('Reading beside the list', () => {
     const { project, docs: [doc] } = await publishProject('保存失敗', ['ただ一つの資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await documentRow(page, doc.document_id).locator('a.row').click();
+    await documentRow(page, doc.document_id).locator('a.row').click();
     await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
     await page.route(patchState, (route) => route.fulfill({ status: 500, json: { error: '保存できない状態' } }));
     await afterDoublePressGuard(page);
@@ -523,7 +524,7 @@ test.describe('Reading beside the list', () => {
     await expect(documentRow(page, docs[1].document_id)).toBeVisible();
     await chooseInRowMenu(documentRow(page, docs[1].document_id), 'favorite');
     await expect(toast(page)).toContainText('お気に入りに入れました');
-    await page.locator('#q').fill('数える資料の本文');
+    await (await searchField(page)).fill('数える資料の本文');
     await expect(total('all')).toBeVisible();
     const trashed = page.locator('#menu-trash .n');
     const before = Number(await trashed.textContent());
@@ -532,7 +533,7 @@ test.describe('Reading beside the list', () => {
     await expect(page.locator('#chips')).not.toContainText('NaN');
     await expect(total('unread')).toBeHidden();
 
-    await page.locator('#q').fill('捨てる資料の本文');
+    await (await searchField(page)).fill('捨てる資料の本文');
     await page.locator('[data-filter="all"]').click();
     await chooseInRowMenu(documentRow(page, docs[0].document_id), 'delete');
     await expect(toast(page)).toContainText('ゴミ箱に移動しました');
@@ -541,7 +542,7 @@ test.describe('Reading beside the list', () => {
 
     await openTrash(page);
     await expect(documentRow(page, docs[0].document_id)).toBeVisible();
-    await page.locator('#q').fill('数える資料の本文');
+    await (await searchField(page)).fill('数える資料の本文');
     await expect(documentRow(page, docs[1].document_id)).toBeVisible();
     await page.locator('#q').press('Escape');
     await expect(page.locator('#trash-title')).toBeVisible();
@@ -598,7 +599,7 @@ test.describe('Reading beside the list', () => {
         });</script>`));
       await page.goto(ADMIN_ORIGIN);
       await chooseScope(page, project);
-      if (isMobile) await openRow(page, doc.document_id);
+      await openRow(page, doc.document_id);
       const heading = readerFrame(page).locator('h1');
       await heading.click();
       // After a press in the document its script can move the focus as usual.
@@ -609,7 +610,7 @@ test.describe('Reading beside the list', () => {
       const root = await field.evaluateHandle((el) => el.ownerDocument.documentElement);
       const tries = () => root.evaluate((el) => Number(el.ownerDocument.title) || 0);
       if (isMobile) await leaveReader(page);
-      await page.locator('#q').click();
+      await (await searchField(page)).click();
       const before = await tries();
       if (way === 'its script') {
         const text = 'abcdefghijklmnopqrst';
@@ -633,7 +634,7 @@ test.describe('Reading beside the list', () => {
     await page.route(`${ADMIN_ORIGIN}/d/${doc.document_id}?embed=1`, (route) => route.fulfill({ status: 500, json: { error: 'x' } }));
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await openRow(page, doc.document_id);
+    await openRow(page, doc.document_id);
     await expect(page.locator('#stage .notice')).toContainText('表示できませんでした');
     await afterDoublePressGuard(page);
     await readButton(page).click({ force: true });
@@ -643,11 +644,11 @@ test.describe('Reading beside the list', () => {
     await expect(readButton(page)).toBeDisabled();
   });
 
-  test('holding Enter on the button reads one document', async ({ ownerPage: page, isMobile }) => {
+  test('holding Enter on the button reads one document', async ({ ownerPage: page }) => {
     const { project, docs } = await publishProject('押し続け', ['三番', '二番', '一番']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await openRow(page, docs[0].document_id);
+    await openRow(page, docs[0].document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(docs[0].title);
     await afterDoublePressGuard(page);
     await readButton(page).focus();
@@ -666,7 +667,7 @@ test.describe('Reading beside the list', () => {
     const v1 = await addPdf(page, title, title);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, title);
-    if (isMobile) await openRow(page, v1.id);
+    await openRow(page, v1.id);
     const link = page.getByRole('link', { name: 'PDF を開く' });
     await expect(link).toBeVisible();
     await stubPdf(context, v1.id);
@@ -689,11 +690,11 @@ test.describe('Reading beside the list', () => {
     await expect(unreadMark(documentRow(page, v1.id))).toHaveCount(1);
   });
 
-  test('retrying a failed read mark keeps to the version that was seen', async ({ ownerPage: page, isMobile }) => {
+  test('retrying a failed read mark keeps to the version that was seen', async ({ ownerPage: page }) => {
     const { project, docs } = await publishProject('再試行', ['次の資料', '読んだ資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await openRow(page, docs[0].document_id);
+    await openRow(page, docs[0].document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(docs[0].title);
     await writeDocument('update_document', { document_id: docs[0].document_id, html: sampleDocumentHtml('読んだ資料', '改訂') });
     await returnToPage(page);
@@ -798,7 +799,7 @@ test.describe('Reading beside the list', () => {
     await expect(page.locator('.th').first()).toBeVisible();
     // Folded, or in a project of a further page: the library holds the projects of every other test.
     await expect(documentRow(page, docs[6].document_id)).toHaveCount(0);
-    await page.locator('#q').fill(`${project} ${docs[6].title}`);
+    await (await searchField(page)).fill(`${project} ${docs[6].title}`);
     await openRow(page, docs[6].document_id);
     await expect(openTitle(page)).toHaveText(docs[6].title);
     if (isMobile) await leaveReader(page);
@@ -809,11 +810,11 @@ test.describe('Reading beside the list', () => {
     await expect(openTitle(page)).toHaveText(docs[7].title);
   });
 
-  test('replacing asks to look at the latest version first', async ({ ownerPage: page, isMobile }) => {
+  test('replacing asks to look at the latest version first', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('上書き', ['差し替える資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await openRow(page, doc.document_id);
+    await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
     await writeDocument('update_document', { document_id: doc.document_id, html: sampleDocumentHtml('別端末の版', '改訂') });
     await returnToPage(page);
@@ -831,12 +832,12 @@ test.describe('Reading beside the list', () => {
     await expect(page.locator('dialog[open]')).toContainText('差し替え');
   });
 
-  test('a version that could not be shown is still not one to replace', async ({ ownerPage: page, isMobile }) => {
+  test('a version that could not be shown is still not one to replace', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('未確認の版', ['差し替えたい資料']);
     const shell = `${ADMIN_ORIGIN}/d/${doc.document_id}?embed=1`;
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await openRow(page, doc.document_id);
+    await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
     await writeDocument('update_document', { document_id: doc.document_id, html: sampleDocumentHtml('見ていない版', '改訂') });
     await returnToPage(page);
@@ -881,11 +882,11 @@ test.describe('Reading beside the list', () => {
     await expect(unreadMark(documentRow(page, doc.document_id))).toHaveCount(1);
   });
 
-  test('a document whose frame loads again without success is no longer on screen', async ({ ownerPage: page, isMobile }) => {
+  test('a document whose frame loads again without success is no longer on screen', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('再表示', ['一度は出た資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await openRow(page, doc.document_id);
+    await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
     await page.route(`${ADMIN_ORIGIN}/d/${doc.document_id}?embed=1`, (route) => route.fulfill({ status: 500, json: { error: 'x' } }));
     await page.locator('#stage iframe').evaluate((frame: HTMLIFrameElement) => frame.contentWindow!.location.reload());
@@ -914,7 +915,7 @@ test.describe('Reading beside the list', () => {
     const { project, docs } = await publishProject('保存と復帰', Array.from({ length: 8 }, (_, i) => `重なる資料 ${i}`));
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, 'プロジェクト別');
-    await page.locator('#q').fill(`${project} ${docs[6].title}`);
+    await (await searchField(page)).fill(`${project} ${docs[6].title}`);
     await openRow(page, docs[6].document_id);
     await expect(openTitle(page)).toHaveText(docs[6].title);
     const [save, listing] = [gate(), gate()];
@@ -939,7 +940,7 @@ test.describe('Reading beside the list', () => {
     const { project, docs } = await publishProject('続きの途中', Array.from({ length: 24 }, (_, i) => `続きの資料 ${i}`));
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, 'プロジェクト別');
-    await page.locator('#q').fill(`${project} ${docs[21].title}`);
+    await (await searchField(page)).fill(`${project} ${docs[21].title}`);
     await openRow(page, docs[21].document_id);
     await expect(openTitle(page)).toHaveText(docs[21].title);
     const [save, further] = [gate(), gate()];
@@ -996,7 +997,7 @@ test.describe('Reading beside the list', () => {
     const { project, docs: [doc] } = await publishProject('外へのリンク', ['出典のある資料'], linkedDocument);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await openRow(page, doc.document_id);
+    await openRow(page, doc.document_id);
     const heading = readerFrame(page).locator('h1');
     await readerFrame(page).getByText('外へ').click();
     if (isMobile) {
@@ -1057,11 +1058,11 @@ test.describe('Reading beside the list', () => {
     await expect(openTitle(page)).toHaveText(doc.title);
   });
 
-  test('a read mark saved on the second try can be undone from the next document', async ({ ownerPage: page, isMobile }) => {
+  test('a read mark saved on the second try can be undone from the next document', async ({ ownerPage: page }) => {
     const { project, docs } = await publishProject('次へ進んだ後', ['次の資料', '読んだ資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await openRow(page, docs[0].document_id);
+    await openRow(page, docs[0].document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(docs[0].title);
     await page.route(patchState, (route) => route.fulfill({ status: 500, json: { error: '保存できない状態' } }));
     await afterDoublePressGuard(page);
@@ -1080,11 +1081,11 @@ test.describe('Reading beside the list', () => {
     await expect(unreadMark(documentRow(page, docs[0].document_id))).toHaveCount(1);
   });
 
-  test('a read mark saved on the second try can be undone', async ({ ownerPage: page, isMobile }) => {
+  test('a read mark saved on the second try can be undone', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('二度目', ['最後の未読']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    if (isMobile) await openRow(page, doc.document_id);
+    await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
     await page.route(patchState, (route) => route.fulfill({ status: 500, json: { error: '保存できない状態' } }));
     await afterDoublePressGuard(page);
@@ -1106,6 +1107,7 @@ test.describe('On a Mac', () => {
     await page.clock.install();
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await onScreen(page, docs[0].title);
     // A slow load must not consume the double-press interval or be the reason M is ignored.
     await page.clock.pauseAt(new Date(Date.now() + 1000));
@@ -1126,6 +1128,7 @@ test.describe('On a Mac', () => {
     const { project, docs } = await publishProject('変換', ['後の資料', '先の資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await expect(openTitle(page)).toHaveText(docs[0].title);
     const field = page.locator('#q');
     await field.fill('資料');
@@ -1164,6 +1167,7 @@ test.describe('On a Mac', () => {
     const { project, docs: [doc] } = await publishProject('一覧なし', ['読んでいる資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
     const listing = `${ADMIN_ORIGIN}/api/owner/documents?*`;
     await page.route(listing, (route) => route.fulfill({ status: 500, json: { error: '一覧が読めない状態' } }));
@@ -1181,6 +1185,10 @@ test.describe('On a Mac', () => {
     const rows = docs.map((doc) => documentRow(page, doc.document_id));
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await expect(page.locator('#stage iframe')).toHaveCount(0);
+    await page.keyboard.press('j');
+    await expect(rows[0].locator('a.row')).toBeFocused();
+    await page.keyboard.press('Enter');
     await expect(openTitle(page)).toHaveText(docs[0].title);
     await page.keyboard.press('j');
     await page.keyboard.press('ArrowDown');
@@ -1208,7 +1216,7 @@ test.describe('On a Mac', () => {
     await page.keyboard.type(docs[0].title);
     await expect(page.locator('#q')).toHaveValue(docs[0].title);
     await expect(page.locator('.row-wrap')).toHaveCount(1);
-    await expect(openTitle(page)).toHaveText(docs[0].title);
+    await expect(page.locator('#pane')).toBeHidden();
     await expect(unreadMark(rows[0])).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.locator('.row-wrap')).toHaveCount(3);
@@ -1219,6 +1227,7 @@ test.describe('On a Mac', () => {
     const { project, docs } = await publishProject('右クリック', ['離れた資料', '開いている資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, docs[0].document_id);
     await expect(openTitle(page)).toHaveText(docs[0].title);
     const other = documentRow(page, docs[1].document_id);
     await other.locator('.t').click({ button: 'right' });
@@ -1269,6 +1278,7 @@ test.describe('On a Mac', () => {
     const { project, docs: [doc] } = await publishProject('メニュー', ['開いている資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
     const button = page.locator('#reader-menu');
     // Read in the same turn: Space can follow before the page hears that the menu was closed.
@@ -1283,10 +1293,11 @@ test.describe('On a Mac', () => {
   });
 
   test('going back undoes a jump within a document beside the list, also in a narrow window', async ({ ownerPage: page }) => {
-    await page.setViewportSize({ width: 960, height: 700 });
+    await page.setViewportSize({ width: 1000, height: 700 });
     const { project, docs: [doc] } = await publishProject('横の目次', ['目次のある資料'], linkedDocument);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await readerFrame(page).getByText('末尾へ').click();
     await expect(readerFrame(page).locator('h2')).toBeInViewport();
     await stepBack(page);
@@ -1319,6 +1330,7 @@ test.describe('On a Mac', () => {
     const { docs: [doc] } = await publishProject('最後の更新', ['更新される一件']);
     await onlyThisDocument(page, doc.document_id);
     await page.goto(ADMIN_ORIGIN);
+    await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
     await writeDocument('update_document', { document_id: doc.document_id, html: sampleDocumentHtml(doc.title, '改訂') });
     await returnToPage(page);
@@ -1334,6 +1346,7 @@ test.describe('On a Mac', () => {
     const { docs: [doc] } = await publishProject('最後', ['最後の一件']);
     await onlyThisDocument(page, doc.document_id);
     await page.goto(ADMIN_ORIGIN);
+    await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
     await page.locator('#reader-wide').click();
     await page.locator('#reader-menu').click();
@@ -1344,11 +1357,12 @@ test.describe('On a Mac', () => {
   });
 
   test('a press in the document moves the keyboard there, also right after typing a search', async ({ ownerPage: page }) => {
-    const { project } = await publishProject('移る', ['入力欄のある資料'], () => inputDocument());
+    const { project, docs: [doc] } = await publishProject('移る', ['入力欄のある資料'], () => inputDocument());
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('h1')).toBeVisible();
-    await page.locator('#q').click();
+    await (await searchField(page)).click();
     await page.keyboard.type('入');
     await page.waitForTimeout(250);
     await readerFrame(page).locator('input').click();
@@ -1363,6 +1377,7 @@ test.describe('On a Mac', () => {
     await stubPdf(context, pdf.id);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, title);
+    await openRow(page, pdf.id);
     const row = documentRow(page, pdf.id);
     const opened = async (press: () => Promise<void>) => {
       const popup = context.waitForEvent('page');
@@ -1400,9 +1415,10 @@ test.describe('On a Mac', () => {
 
   test('a collapsed list stays out of the way on reload until search brings it back', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('長いプロジェクト名'.repeat(8), ['開いた資料']);
-    await page.setViewportSize({ width: 760, height: 480 });
+    await page.setViewportSize({ width: 1000, height: 480 });
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
+    await openRow(page, doc.document_id);
     await onScreen(page, doc.title);
     await page.keyboard.press('f');
     await page.reload();
@@ -1419,8 +1435,9 @@ test.describe('On a Mac', () => {
   test('a reload in full view shows the list when the document is gone', async ({ ownerPage: page }) => {
     const { docs: [doc] } = await publishProject('全画面の復元', ['消える一件']);
     await page.goto(ADMIN_ORIGIN);
-    await page.locator('#q').fill(`${doc.project} ${doc.title}`);
+    await (await searchField(page)).fill(`${doc.project} ${doc.title}`);
     await expect(page.locator('.row-wrap')).toHaveCount(1);
+    await openRow(page, doc.document_id);
     await expect(openTitle(page)).toHaveText(doc.title);
     await page.locator('#q').press('Enter');
     await page.keyboard.press('f');
@@ -1428,7 +1445,7 @@ test.describe('On a Mac', () => {
     await trashElsewhere(page, doc.document_id);
     await page.reload();
     await expect(page.locator('#q')).toBeVisible();
-    await expect(page.locator('#tiles')).toContainText('一致する資料は見つかりませんでした');
+    await expect(page.locator('#tiles')).toContainText(`「${doc.project} ${doc.title}」は見つかりませんでした`);
   });
 });
 
@@ -1436,13 +1453,13 @@ test.describe('On an iPhone', () => {
   test.use(mobile);
 
   test('a document chosen sideways stays open upright until Back returns to its row', async ({ ownerPage: page }) => {
-    const { project, docs } = await publishProject('横向きの選択', ['選んだ資料', '自動で開く資料']);
+    const { project, docs } = await publishProject('横向きの選択', ['選んだ資料', '最初のカード']);
     const upright = page.viewportSize()!;
     const sideways = { width: upright.height, height: upright.width };
     await page.setViewportSize(sideways);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    await expect(openTitle(page)).toHaveText(docs[0].title);
+    await expect(page.locator('#pane')).toBeHidden();
     await openRow(page, docs[1].document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
     await page.setViewportSize(upright);
@@ -1454,7 +1471,7 @@ test.describe('On an iPhone', () => {
     await expect(page).toHaveURL(`${ADMIN_ORIGIN}/`);
     // Merely turning the phone again does not select anything.
     await page.setViewportSize(sideways);
-    await expect(page.locator('#pane')).toHaveJSProperty('inert', false);
+    await expect(page.locator('#pane')).toHaveJSProperty('inert', true);
     await page.setViewportSize(upright);
     await expect(page.locator('#pane')).toHaveJSProperty('inert', true);
     await expect(page.locator('body')).not.toHaveClass(/reading/);
@@ -1465,7 +1482,7 @@ test.describe('On an iPhone', () => {
       const { project, docs } = await publishProject('横向きの続き', ['縦でも読む資料', '検索で出る資料']);
       if (interruption === 'trash preview') await trashElsewhere(page, docs[0].document_id);
       const upright = page.viewportSize()!;
-      await page.setViewportSize({ width: upright.height, height: upright.width });
+      await page.setViewportSize({ width: 1024, height: 768 });
       await page.goto(ADMIN_ORIGIN);
       await chooseScope(page, project);
       await openRow(page, docs[1].document_id);
@@ -1486,8 +1503,9 @@ test.describe('On an iPhone', () => {
         await expect(readerFrame(page).locator('h1')).toHaveText(docs[0].title);
         await page.locator('#trash-close').click();
       } else {
-        await page.locator('#q').fill(docs[0].title);
-        await expect(readerFrame(page).locator('h1')).toHaveText(docs[0].title);
+        await (await searchField(page)).fill(docs[0].title);
+        await expect(documentRow(page, docs[0].document_id)).toBeVisible();
+        await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
         await page.locator('#search-clear').click();
       }
       await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
@@ -1500,10 +1518,10 @@ test.describe('On an iPhone', () => {
   }
 
   for (const first of ['upright', 'sideways']) {
-    test(`an automatic search preview does not replace a document chosen ${first} on a turn`, async ({ ownerPage: page }) => {
-      const { project, docs: [preview, chosen] } = await publishProject('回転中の検索', ['元の資料', '自動で出る検索結果']);
+    test(`search results do not replace a document chosen ${first} on a turn`, async ({ ownerPage: page }) => {
+      const { project, docs: [preview, chosen] } = await publishProject('回転中の検索', ['元の資料', '検索に一致する資料']);
       const upright = page.viewportSize()!;
-      const sideways = { width: upright.height, height: upright.width };
+      const sideways = { width: 1024, height: 768 };
       if (first === 'sideways') await page.setViewportSize(sideways);
       await page.goto(`${ADMIN_ORIGIN}/favicon.ico`);
       await page.goto(ADMIN_ORIGIN);
@@ -1512,15 +1530,17 @@ test.describe('On an iPhone', () => {
       await expect(readerFrame(page).locator('h1')).toHaveText(chosen.title);
       await page.setViewportSize(sideways);
       await expect(page.locator('#list')).toHaveJSProperty('inert', false);
-      await page.locator('#q').fill(preview.title);
-      await expect(readerFrame(page).locator('h1')).toHaveText(preview.title);
+      await (await searchField(page)).fill(preview.title);
+      await expect(documentRow(page, preview.document_id)).toBeVisible();
+      await expect(readerFrame(page).locator('h1')).toHaveText(chosen.title);
       await page.setViewportSize(upright);
-      await expect(page.locator('#pane')).toHaveJSProperty('inert', true);
-      await expect.poll(() => page.evaluate(() => Boolean(history.state?.reading))).toBe(false);
+      await expect(page.locator('#pane')).toHaveJSProperty('inert', false);
+      await expect.poll(() => page.evaluate(() => Boolean(history.state?.reading))).toBe(true);
+      await leaveReader(page);
       await page.locator('#search-clear').click();
       await expect(documentRow(page, chosen.document_id)).toHaveClass(/now/);
       await page.setViewportSize(sideways);
-      await expect(readerFrame(page).locator('h1')).toHaveText(chosen.title);
+      await expect(page.locator('#pane')).toHaveJSProperty('inert', true);
       await page.goBack();
       await expect(page).toHaveURL(`${ADMIN_ORIGIN}/favicon.ico`);
     });
@@ -1533,7 +1553,7 @@ test.describe('On an iPhone', () => {
     await chooseScope(page, project);
     await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
-    await page.setViewportSize({ width: upright.height, height: upright.width });
+    await page.setViewportSize({ width: 1024, height: 768 });
     await page.locator('#upload-open').click();
     const title = '横向きで追加した資料';
     await page.locator('#upload-file-input').setInputFiles({
@@ -1548,7 +1568,7 @@ test.describe('On an iPhone', () => {
     await expect(page.locator('a.row').filter({ hasText: title })).toBeFocused();
   });
 
-  test('the automatic neighbor after trashing sideways does not cover the list upright', async ({ ownerPage: page }) => {
+  test('trashing sideways returns to the cards and leaves the list visible upright', async ({ ownerPage: page }) => {
     const { project, docs } = await publishProject('横向きで整理', ['隣にあった資料', '片付ける資料']);
     const upright = page.viewportSize()!;
     await page.goto(ADMIN_ORIGIN);
@@ -1556,9 +1576,9 @@ test.describe('On an iPhone', () => {
     await openRow(page, docs[0].document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(docs[0].title);
     await page.setViewportSize({ width: upright.height, height: upright.width });
-    await expect(page.locator('#list')).toHaveJSProperty('inert', false);
+    await expect(page.locator('#list')).toHaveJSProperty('inert', true);
     await chooseInBarMenu(page, 'delete');
-    await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
+    await expect(page.locator('#pane')).toHaveJSProperty('inert', true);
     await page.setViewportSize(upright);
     await expect(page.locator('#pane')).toHaveJSProperty('inert', true);
     await expect.poll(() => page.evaluate(() => Boolean(history.state?.reading))).toBe(false);
@@ -1576,8 +1596,7 @@ test.describe('On an iPhone', () => {
       await openRow(page, docs[1].document_id);
       await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
       await page.setViewportSize(sideways);
-      await expect(page.locator('body')).not.toHaveClass(/reading/);
-      // Simulate a page discarded sideways and restarted after the phone has turned.
+      await expect(page.locator('body')).toHaveClass(/reading/);
       const ready = gate();
       await page.route(`${ADMIN_ORIGIN}/console.js`, async (route) => {
         await ready.passed;
@@ -1654,6 +1673,7 @@ test.describe('On an iPhone', () => {
     await documentRow(page, doc.document_id).locator('a.row').tap();
     await page.locator('#reader-restore').tap();
     await expect(readButton(page)).toHaveText('既読にして戻る');
+    await onScreen(page, doc.title);
     await afterDoublePressGuard(page);
     await readButton(page).tap();
     await expect(page.locator('body')).not.toHaveClass(/reading/);
@@ -1671,7 +1691,7 @@ test.describe('On an iPhone', () => {
     await readButton(page).tap();
     await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
     await expect(documentRow(page, docs[0].document_id)).toHaveCount(0);
-    await page.locator('#reader-prev').tap();
+    await chooseInBarMenu(page, 'prev');
     await expect(readerFrame(page).locator('h1')).toHaveText(docs[0].title);
     await expect(readButton(page)).toHaveText('次の未読へ');
   });
@@ -1686,7 +1706,7 @@ test.describe('On an iPhone', () => {
     await expect(page.locator('.row-wrap')).toHaveCount(16);
     await page.locator('#scroll').evaluate((el) => el.scrollTo(0, 200));
     await page.setViewportSize(sideways);
-    await expect(openTitle(page)).toHaveText(docs[0].title);
+    await expect(page.locator('#pane')).toHaveJSProperty('inert', true);
     expect(await top()).toBe(200);
     await page.setViewportSize(upright);
     expect(await top()).toBe(200);
@@ -1694,7 +1714,7 @@ test.describe('On an iPhone', () => {
     await documentRow(page, docs[4].document_id).locator('a.row').tap();
     await expect(page.locator('body')).toHaveClass(/reading/);
     await page.setViewportSize(sideways);
-    await expect(page.locator('body')).not.toHaveClass(/reading/);
+    await expect(page.locator('body')).toHaveClass(/reading/);
     await page.setViewportSize(upright);
     await expect(page.locator('body')).toHaveClass(/reading/);
     await page.setViewportSize(sideways);
@@ -1784,7 +1804,7 @@ test.describe('On an iPhone', () => {
     await openRow(page, docs[0].document_id);
     await readerFrame(page).getByText('末尾へ').click();
     await expect(readerFrame(page).locator('h2')).toBeInViewport();
-    await page.locator('#reader-next').click();
+    await chooseInBarMenu(page, 'next');
     await expect(readerFrame(page).locator('h1')).toHaveText(docs[1].title);
     await page.goBack();
     await expect(page.locator('body')).not.toHaveClass(/reading/);
@@ -1792,13 +1812,12 @@ test.describe('On an iPhone', () => {
   });
 
   test('a document learns that the phone was turned', async ({ ownerPage: page }) => {
-    const upright = page.viewportSize()!;
     const { project, docs: [doc] } = await publishProject('回す目次', ['回す資料'], linkedDocument);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
     await openRow(page, doc.document_id);
     await expect(readerFrame(page).locator('h1')).toHaveText(doc.title);
-    await page.setViewportSize({ width: upright.height, height: upright.width });
+    await page.setViewportSize({ width: 1024, height: 768 });
     await expect(page.locator('#list')).not.toHaveAttribute('inert', '');
     await readerFrame(page).getByText('末尾へ').click();
     await expect(readerFrame(page).locator('h2')).toBeInViewport();
@@ -1814,10 +1833,11 @@ test.describe('On an iPhone', () => {
     await page.setViewportSize({ width: upright.height, height: upright.width });
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, title);
+    await openRow(page, pdf.id);
     const link = page.locator('.go-pdf');
     await expect(link).toHaveAttribute('target', '_blank');
     await page.setViewportSize(upright);
-    await openRow(page, pdf.id);
+    await expect(page.locator('#list')).toHaveJSProperty('inert', true);
     await expect(link).toBeVisible();
     await expect(link).not.toHaveAttribute('target', '_blank');
   });
@@ -1829,12 +1849,13 @@ test.describe('On an iPhone', () => {
     await expect(documentRow(page, docs[0].document_id)).toBeVisible();
     const favorites = page.locator('[data-filter="favorite"]');
     await expect(favorites).toBeInViewport({ ratio: 1 });
-    await expect(page.locator('#scope-clear')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: '絞り込みを解除' })).toBeInViewport({ ratio: 1 });
 
-    // Without that room, the menu beside it offers them.
+    // The filter and favorites remain within reach even at 320 pixels.
     await page.setViewportSize({ width: 320, height: 568 });
-    await expect(favorites).toBeHidden();
-    await chooseScope(page, 'お気に入り');
+    await expect(favorites).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('#scope-open')).toBeInViewport({ ratio: 1 });
+    await favorites.tap();
     await expect(favorites).toHaveAttribute('aria-pressed', 'true');
     await expect(favorites).toBeVisible();
     await expect(page.locator('#scope-open')).toContainText(project);
