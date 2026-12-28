@@ -9,6 +9,7 @@
   - Supply the upload limits and trash retention period from the shared document settings.
   - Show the list and the open document side by side like a mail app, and one above the other on a
     phone. The document stays in its own sandboxed frame.
+  - Put a list toggle at the start of the reading bar in the side-by-side layout.
   - Lay out each row like a mail: project and date, title, summary, and a line between the rows.
   - Keep views, search, the current project or tag and all actions in the list column, with one
     menu per document shared by right click, long press and the reading bar.
@@ -118,7 +119,7 @@ svg.i.on { fill: currentColor; }
 .find kbd { pointer-events: none; }
 #search-clear svg { width: 14px; height: 14px; }
 .ib { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--ink); }
-.ib[aria-expanded="true"] { background: var(--well); }
+.ib[aria-haspopup][aria-expanded="true"] { background: var(--well); }
 .scroll { position: relative; flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; }
 .scroll::-webkit-scrollbar { display: none; }
 
@@ -231,15 +232,17 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
 /* The paper reaches the edge of the screen, the document stays clear of a notch. */
 .pane { position: relative; display: flex; flex-direction: column; min-width: 0; padding-right: env(safe-area-inset-right); background: var(--paper); color: var(--paper-ink); transition: background-color .16s; }
 .bar {
-  position: relative; z-index: 3; flex: none; display: flex; align-items: center; gap: 4px; height: var(--bar); padding: 0 12px 0 24px;
+  position: relative; z-index: 3; flex: none; display: flex; align-items: center; gap: 4px; height: var(--bar); padding: 0 12px;
   border-bottom: 1px solid color-mix(in srgb, var(--paper-ink) 9%, transparent);
 }
-.bar .name { flex: 1; display: flex; align-items: baseline; gap: 12px; min-width: 0; margin-right: 16px; font-size: 13px; white-space: nowrap; }
-.bar .name b { overflow: hidden; text-overflow: ellipsis; font-weight: 400; color: var(--paper-sub); }
-.bar .name span { display: none; flex: none; font-size: 12px; color: var(--paper-sub); }
+.bar .name { flex: 1; display: flex; align-items: baseline; gap: 12px; min-width: 0; padding-left: 8px; margin-right: 16px; font-size: 13px; white-space: nowrap; }
+.bar .name :is(b, span) { overflow: hidden; text-overflow: ellipsis; color: var(--paper-sub); }
+.bar .name b { font-weight: 400; }
+.bar .name span { display: none; flex: none; max-width: 40%; font-size: 12px; }
 .bar .ib { color: inherit; }
-.bar .ib[aria-expanded="true"] { background: color-mix(in srgb, var(--paper-ink) 9%, transparent); }
+.bar .ib[aria-haspopup][aria-expanded="true"] { background: color-mix(in srgb, var(--paper-ink) 9%, transparent); }
 .bar .ib:disabled { opacity: .3; cursor: default; background: none; }
+#reader-wide { border-radius: 50%; }
 .bar :is(.back, .step) { display: none; }
 .read {
   flex: none; display: flex; align-items: center; gap: 6px; height: 32px; margin-right: 4px; padding: 0 14px; border-radius: 8px;
@@ -284,9 +287,7 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
 .app.wide { grid-template-columns: 0 minmax(0, 1fr); }
 /* Out of sight at its full width, so that the rows and the scroll position stay as they are. */
 .wide .list { visibility: hidden; width: var(--col); }
-.wide .bar { padding-left: 12px; }
 .wide .bar .step { display: grid; }
-.wide .bar .name { padding-left: 8px; }
 .wide .bar .name b { font-weight: 700; color: inherit; }
 .wide .bar .name span { display: block; }
 
@@ -529,7 +530,6 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
   .row-more { right: 4px; }
   .trashed .row { padding-right: 84px; }
   .restore { right: 4px; }
-  .bar { padding-left: 20px; }
 }
 
 /* ── A tablet, or a phone held sideways: room for a finger, and no zooming into the search field ── */
@@ -624,7 +624,7 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
   }
   .reading .pane { transform: none; visibility: visible; transition: transform .28s cubic-bezier(.2, .7, .2, 1); }
   .snap .pane, .snap.reading .pane { transition: none; }
-  .bar, .wide .bar {
+  .bar {
     gap: 0; height: calc(var(--bar) + env(safe-area-inset-bottom)); padding: 0 12px env(safe-area-inset-bottom) 6px;
     border: 0; border-top: 1px solid color-mix(in srgb, var(--paper-ink) 12%, transparent);
   }
@@ -673,7 +673,7 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
 @media (max-width: 380px) {
   .chips { padding-inline: 15px; font-size: 14px; }
   .chips button { padding-inline: 5px; }
-  .bar, .wide .bar { padding-right: 8px; padding-left: 2px; }
+  .bar { padding-right: 8px; padding-left: 2px; }
 }
 /* The star is in the menu as well. The button that leads on must stay whole. */
 @media (max-width: 374px) {
@@ -693,8 +693,7 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
   <symbol id="i-dots" viewBox="0 0 18 18"><g fill="currentColor" stroke="none"><circle cx="3.75" cy="9" r="1.4"/><circle cx="9" cy="9" r="1.4"/><circle cx="14.25" cy="9" r="1.4"/></g></symbol>
   <symbol id="i-star" viewBox="0 0 18 18"><path d="m9 2.4 2 4.2 4.6.6-3.4 3.2.9 4.6L9 12.7 4.9 15l.9-4.6L2.4 7.2l4.6-.6z"/></symbol>
   <symbol id="i-check" viewBox="0 0 18 18"><path d="m3.5 9.5 3.7 3.7 7.3-8"/></symbol>
-  <symbol id="i-wide" viewBox="0 0 18 18"><path d="M10.5 3H15v4.5M15 3l-5 5M7.5 15H3v-4.5M3 15l5-5"/></symbol>
-  <symbol id="i-narrow" viewBox="0 0 18 18"><path d="M15 7.5h-4.5V3M10.5 7.5l5-5M3 10.5h4.5V15M7.5 10.5l-5 5"/></symbol>
+  <symbol id="i-list" viewBox="0 0 18 18"><path d="M2 4h14M2 9h14M2 14h14"/></symbol>
   <symbol id="i-up" viewBox="0 0 18 18"><path d="m4 11 5-5 5 5"/></symbol>
   <symbol id="i-down" viewBox="0 0 18 18"><path d="m4 7 5 5 5-5"/></symbol>
   <symbol id="i-filter" viewBox="0 0 18 18"><path d="M3 5h12M5.5 9h7M7.75 13h2.5"/></symbol>
@@ -739,7 +738,8 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
   </section>
 
   <main class="pane" id="pane" tabindex="-1" aria-label="開いている資料">
-    <div class="bar" id="reader-bar">
+    <div class="bar" id="reader-bar" hidden>
+      <button class="ib" id="reader-wide" type="button" aria-controls="list" aria-keyshortcuts="F"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg></button>
       <button class="ib back" id="reader-back" type="button" aria-label="一覧に戻る"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
       <button class="ib step" id="reader-prev" type="button" aria-label="前の資料" title="前の資料"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
       <button class="ib step" id="reader-next" type="button" aria-label="次の資料" title="次の資料"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></button>
@@ -748,7 +748,6 @@ mark { margin: 0 -1px; padding: 0 1px; border-radius: 2px; background: var(--mar
       <button class="read" id="reader-restore" type="button" hidden>元に戻す</button>
       <button class="ib" id="reader-star" type="button"><svg class="i" aria-hidden="true"><use href="#i-star"/></svg></button>
       <button class="ib" id="reader-menu" type="button" aria-label="この資料のメニュー" title="この資料のメニュー" aria-haspopup="dialog" aria-expanded="false"><svg class="i" aria-hidden="true"><use href="#i-dots"/></svg></button>
-      <button class="ib" id="reader-wide" type="button"><svg class="i" aria-hidden="true"><use href="#i-wide"/></svg></button>
     </div>
     <div class="stage" id="stage"></div>
   </main>

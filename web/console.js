@@ -6,6 +6,7 @@
  * Modifications for My Library (2026):
  * - Rebuilt the console as a list beside the open document. Documents load from the console origin
  *   into frames that start when the reader opens them and stay alive while moving between them.
+ * - Sync the list toggle with keyboard access and ignore a second press where it just was.
  * - Read one unread document after the other from the bar or the keyboard, with undo for each step.
  * - Run undo requests in order per document, keeping the last saved state even after its row disappears.
  * - Register consecutive marks for pagehide and keep removals behind outstanding undo requests.
@@ -1422,7 +1423,7 @@
     reading = on;
     document.body.classList.toggle('reading', on);
     pane.inert = small.matches && !on;
-    listEl.inert = small.matches && on;
+    syncListVisibility();
   }
 
   function withoutSliding(change) {
@@ -1725,16 +1726,23 @@
     const favorite = isFavorite(current);
     setIcon(star, 'star', favorite ? 'お気に入りから外す' : 'お気に入りに入れる', favorite);
     star.setAttribute('aria-pressed', String(favorite));
-    setIcon($('reader-wide'), wide ? 'narrow' : 'wide', wide ? '一覧を表示' : '全画面');
     const { before, after } = afterCurrent();
     $('reader-prev').disabled = inTrash() || !(before.length || trail.length);
     $('reader-next').disabled = inTrash() || !(after.length || list.nextCursor);
   }
 
+  function syncListVisibility() {
+    const hidden = small.matches ? reading : wide;
+    listEl.inert = hidden;
+    const toggle = $('reader-wide');
+    toggle.setAttribute('aria-expanded', String(!hidden));
+    setIcon(toggle, 'list', hidden ? '一覧を表示' : '一覧を折りたたむ');
+  }
+
   function setWide(on) {
     wide = on;
     app.classList.toggle('wide', on);
-    listEl.inert = on || (small.matches && reading);
+    syncListVisibility();
     renderBar();
     const row = currentRow();
     if (!on && !small.matches && row) reveal(row);
@@ -1777,7 +1785,11 @@
   });
   onBar('reader-restore', () => pressRestore(current));
   onBar('reader-star', () => toggleFavorite(current));
-  onBar('reader-wide', () => setWide(!wide));
+  let revealPress = null;
+  onBar('reader-wide', (event) => {
+    if (wide && event.detail) revealPress = { x: event.clientX, y: event.clientY, at: performance.now() };
+    setWide(!wide);
+  });
   $('reader-menu').addEventListener('click', (event) => openRowMenu(current, event.currentTarget));
 
   // ── Leaving a list and coming back ──
@@ -2176,7 +2188,12 @@
     openMoveModal, openReplaceUploadModal, trashDoc, restoreDoc, openDeleteModal, notePdf,
   });
 
-  $('brand').addEventListener('click', (event) => openMenu($('app-menu'), event.currentTarget));
+  $('brand').addEventListener('click', (event) => {
+    // A second press can land on the newly revealed logo. Leave Enter for the document.
+    if (event.detail && revealPress && performance.now() - revealPress.at < 400
+      && Math.hypot(event.clientX - revealPress.x, event.clientY - revealPress.y) < 12) return event.currentTarget.blur();
+    openMenu($('app-menu'), event.currentTarget);
+  });
   $('menu-trash').addEventListener('click', () => {
     $('app-menu').close();
     if (!inTrash()) openTrash();
