@@ -4,6 +4,7 @@
  * Licensed under the Apache License, Version 2.0.
  *
  * Modifications for My Library (2026):
+ * - Reposition an open settings menu when the optional site controls arrive.
  * - Route each row action to its selected document and keep keyboard navigation within the menu.
  * - Place menus beside their control or pointer, and share them between documents, scopes and headings.
  * - Show the selected row's complete summary and tags without opening or marking its document.
@@ -119,7 +120,7 @@ function setupMenus({ $, small }) {
     openMenu(dialog, anchor);
   }
 
-  return { openMenu, openChoices };
+  return { openMenu, openChoices, placeMenu: place };
 }
 
 function createIcon(name, className = '') {

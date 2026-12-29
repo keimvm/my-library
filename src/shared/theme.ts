@@ -1,9 +1,9 @@
 /**
  * Light / dark display mode chosen with the toggle in the console and the viewer (web/theme-toggle.js).
  *
- * The server applies the selected mode (light by default) by rewriting `prefers-color-scheme`
- * media queries into fixed conditions. The choice is stored in a per-origin cookie; `?theme=`
- * carries it between the console and viewer origins, which cannot share cookies on workers.dev.
+ * Standalone pages keep the mode in a per-origin cookie. `?theme=` carries it between the console
+ * and viewer origins, which cannot share cookies on workers.dev. A connected console updates its
+ * own palette live and sends the resolved mode as a rendering hint when loading a document.
  */
 export type ThemePreference = 'light' | 'dark';
 

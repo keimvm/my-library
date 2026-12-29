@@ -8,6 +8,7 @@
   "mcpHost": "my-library-mcp.REPLACE_SUBDOMAIN.workers.dev",
   "workers": {
     "databaseId": "REPLACE_D1_DATABASE_ID",
+    "siteNavigation": false,
     "adminOwnerAud": "REPLACE_ADMIN_ACCESS_AUD",
     "viewerOwnerAud": "REPLACE_VIEWER_ACCESS_AUD",
     "mcpOwnerAud": "REPLACE_MCP_ACCESS_AUD",

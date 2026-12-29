@@ -149,7 +149,7 @@ test.describe('Console and viewer appearance', () => {
     expect(await background(page.locator('body'))).toBe('rgb(234, 234, 232)');
     await page.goto(`${VIEWER_ORIGIN}/d/doesnotexist999?theme=dark`);
     expect(await background(page.locator('body'))).toBe('rgb(35, 35, 34)');
-    await expect(page.getByRole('link', { name: 'My Library 一覧へ戻る' })).toBeInViewport();
+    await expect(page.getByRole('link', { name: 'My Library 資料一覧へ戻る' })).toBeInViewport();
   });
 
   test('applies the selected dark mode to the console, viewer shell, and dark-aware mobile tables', async ({ newOwnerContext }) => {

@@ -33,14 +33,14 @@ import type {
 } from '../../shared/types.js';
 import type { BaseWorkerEnv } from '../../shared/worker-env.js';
 import { forceColorScheme, readThemePreference, themeCookieHeader } from '../../shared/theme.js';
-import { ADMIN_ASSETS } from '../../generated/admin-assets.js';
+import { ADMIN_ASSETS, ADMIN_THEME_COLORS } from '../../generated/admin-assets.js';
 import { ADMIN_FONTS } from '../../generated/admin-fonts.js';
 import { listOwnerDocuments, listOwnerScopes } from './listing.js';
 import { handleDocumentRequest } from '../viewer/index.js';
 
 const MAX_CONTROL_JSON_BODY_BYTES = 64 * 1024;
 
-function serveAdminAsset(assetPath: string, request: Request, url: URL): Response | null {
+function serveAdminAsset(assetPath: string, request: Request, url: URL, siteNavigation: boolean): Response | null {
   const asset = ADMIN_ASSETS[assetPath];
   if (!asset) return null;
 
@@ -49,10 +49,17 @@ function serveAdminAsset(assetPath: string, request: Request, url: URL): Respons
   if (asset.encoding === 'base64') {
     return new Response(base64ToBytes(asset.content), { status: 200, headers });
   }
-  // The display mode chosen with the toggle applies to the console page and its scripts' styles.
+  // The console renders its own theme even if the optional, same-origin navigation script fails.
   const { theme, fromQuery } = readThemePreference(request);
-  if (isHtml && fromQuery) headers.append('Set-Cookie', themeCookieHeader(theme, url));
-  return new Response(forceColorScheme(asset.content, theme), { status: 200, headers });
+  let content = forceColorScheme(asset.content, theme);
+  if (isHtml) {
+    if (fromQuery) headers.append('Set-Cookie', themeCookieHeader(theme, url));
+    content = content.replace('{{LIBRARY_THEME}}', theme)
+      .replace('{{LIBRARY_THEME_COLOR}}', ADMIN_THEME_COLORS[theme])
+      .replace('<!-- SITE_NAVIGATION -->', siteNavigation
+        ? '<script id="site-navigation" async blocking="render" src="/_rail/site.js"></script>' : '');
+  }
+  return new Response(content, { status: 200, headers });
 }
 
 /** The page asks for a font by a URL that changes with its bytes, so the browser can keep it. */
@@ -332,7 +339,8 @@ export default {
           ? '/index.html'
           : pathname;
 
-      const assetResponse = serveAdminAsset(normalizedPath, request, url) ?? await serveAdminFont(normalizedPath);
+      const assetResponse = serveAdminAsset(normalizedPath, request, url, env.SITE_NAVIGATION === '1')
+        ?? await serveAdminFont(normalizedPath);
       if (assetResponse) {
         return finish(
           request.method === 'HEAD'

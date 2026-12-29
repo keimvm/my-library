@@ -1,26 +1,27 @@
-@media (prefers-color-scheme: dark) {
-  :root {
-    --t-base: #111111;
-    --panel: #111;
-    --ink: #fff;
-    --sub: #a6a6a6;
-    --line: #333;
-    --line-strong: #5c5c5c;
-    --soft: #252525;
-    --well: #252525;
-    --hover: #1b1b1b;
-    --primary: #fff;
-    --on-primary: #111;
-    --accent: #ff8462;
-    --ku: #9ca3af;
-    --bird: #3a3a3a;
-    --bird-far: #2d2d2d;
-    --mark: #5a2a1c;
-    --mark-ink: #fff;
-    --danger: #ff9988;
-    --danger-soft: #3b1c1a;
-    --shadow: 0 4px 10px #00000033, 0 16px 48px #0006;
-  }
-  /* A document without a dark version is dimmed. Same factor as DIM in console.js. */
-  .stage iframe.dim { filter: brightness(.76); }
+/* Navigation can arrive before the console script. Use the local palette if it never arrives. */
+:root[data-site-theme="light"] { color-scheme: light; }
+:root[data-site-theme="dark"], :root[data-library-theme="dark"]:not([data-site-theme]) {
+  color-scheme: dark;
+  --t-base: #111111;
+  --panel: #111;
+  --ink: #fff;
+  --sub: #a6a6a6;
+  --line: #333;
+  --line-strong: #5c5c5c;
+  --soft: #252525;
+  --well: #252525;
+  --hover: #1b1b1b;
+  --primary: #fff;
+  --on-primary: #111;
+  --accent: #ff8462;
+  --ku: #9ca3af;
+  --bird: #3a3a3a;
+  --bird-far: #2d2d2d;
+  --mark: #5a2a1c;
+  --mark-ink: #fff;
+  --danger: #ff9988;
+  --danger-soft: #3b1c1a;
+  --shadow: 0 4px 10px #00000033, 0 16px 48px #0006;
 }
+/* A document without a dark version is dimmed. Same factor as DIM in console.js. */
+.stage iframe.dim { filter: brightness(.76); }

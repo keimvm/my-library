@@ -110,13 +110,13 @@ function renderReadControl(options: {
   isRead: boolean;
 }): string {
   if (options.isRead) {
-    return `<a class="read-done" href="${escapeHtmlAttr(options.adminUrl)}" rel="noopener noreferrer" data-theme-link aria-label="既読・戻る" title="既読済み・一覧へ戻る">
+    return `<a class="read-done" href="${escapeHtmlAttr(options.adminUrl)}" rel="noopener noreferrer" data-theme-link aria-label="既読・資料一覧へ戻る" title="既読済み・資料一覧へ戻る">
       <svg viewBox="0 0 24 24" role="img" aria-label="既読済み"><circle cx="12" cy="12" r="9.5"/><path d="m8 12 2.75 2.75L16 9.5"/></svg>
     </a>`;
   }
   return `<form class="read-form" method="post" action="/d/${escapeHtmlAttr(encodeURIComponent(options.documentId))}/read">
     <input type="hidden" name="updated_at" value="${escapeHtmlAttr(options.updatedAt)}">
-    <button type="submit" class="read-btn" aria-label="既読にして戻る" title="既読にして一覧へ戻る">
+    <button type="submit" class="read-btn" aria-label="既読にして戻る" title="既読にして資料一覧へ戻る">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4.5 12.5 5 5L20 7" stroke-width="2.5"/></svg>
     </button>
   </form>`;
@@ -347,7 +347,7 @@ ${APP_ICON_LINKS}
 </head>
 <body>
   <header class="viewer-controls">
-    <a class="home-btn" href="${safeAdminHref}" rel="noopener noreferrer" data-theme-link aria-label="My Library 一覧へ戻る" title="My Library 一覧へ戻る">
+    <a class="home-btn" href="${safeAdminHref}" rel="noopener noreferrer" data-theme-link aria-label="My Library 資料一覧へ戻る" title="My Library 資料一覧へ戻る">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-8 9 8M5.5 9v11h5v-6h3v6h5V9"/></svg>
     </a>
     <button type="button" id="theme-toggle" class="theme-btn" aria-label="表示モードを切り替える" title="表示モードを切り替える"></button>
@@ -467,7 +467,7 @@ ${APP_ICON_LINKS}
   <main>
     <h1>資料が見つかりません</h1>
     <p>この資料は削除されたか、URLが誤っています。</p>
-    <a href="${safeAdminHref}" rel="noopener noreferrer">My Library 一覧へ戻る</a>
+    <a href="${safeAdminHref}" rel="noopener noreferrer">My Library 資料一覧へ戻る</a>
   </main>
 </body>
 </html>`;
@@ -557,7 +557,8 @@ export async function handleDocumentRequest(
       'Content-Type': 'text/html; charset=utf-8',
       ...(embedded && { 'X-Frame-Options': 'SAMEORIGIN' }),
     });
-    if (fromQuery) headers.append('Set-Cookie', themeCookieHeader(theme, url));
+    // A per-frame rendering hint must not change the console's own choice, even on prefetch.
+    if (fromQuery && !embedded) headers.append('Set-Cookie', themeCookieHeader(theme, url));
     return headers;
   };
 

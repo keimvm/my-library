@@ -6,6 +6,7 @@ export interface BaseWorkerEnv {
   AUTH_MODE: AuthMode;
   OWNER_EMAIL: string;
   ADMIN_ORIGIN: string;
+  SITE_NAVIGATION?: string;
   VIEWER_ORIGIN: string;
   MCP_ORIGIN?: string;
   ACCESS_TEAM_DOMAIN?: string;

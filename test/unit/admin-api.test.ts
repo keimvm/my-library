@@ -3,7 +3,7 @@ import test from 'node:test';
 import adminWorker from '../../src/workers/admin/index.js';
 import { LOCAL_OWNER_COOKIE } from '../../src/shared/auth.js';
 import { MAX_ADMIN_JSON_BODY_BYTES, patchDocumentState } from '../../src/shared/db.js';
-import { OWNER_API_HEADER, OWNER_API_HEADER_VALUE } from '../../src/shared/security.js';
+import { ADMIN_CSP, OWNER_API_HEADER, OWNER_API_HEADER_VALUE } from '../../src/shared/security.js';
 import type { BaseWorkerEnv } from '../../src/shared/worker-env.js';
 import type { DocumentSummary } from '../../src/shared/types.js';
 import { createLocalWorker, localOwner } from './local-worker.js';
@@ -29,6 +29,48 @@ function ownerRequest(
     },
   });
 }
+
+test('only an opted-in console requests the site script asynchronously under the same CSP', async (t) => {
+  const { env } = createLocalWorker(t);
+  const get = (path: string, flag?: string) => adminWorker.fetch(new Request(ADMIN_ORIGIN + path, {
+    headers: { cookie: `${LOCAL_OWNER_COOKIE}=${TOKEN}` },
+  }), { ...env, SITE_NAVIGATION: flag });
+  const script = '<script id="site-navigation" async blocking="render" src="/_rail/site.js"></script>';
+  const standalone = await get('/');
+  assert.equal(standalone.status, 200);
+  const standaloneHtml = await standalone.text();
+  assert.doesNotMatch(standaloneHtml, /_rail\/|{{LIBRARY_THEME|<!-- SITE_NAVIGATION -->/);
+  assert.deepEqual(standaloneHtml.match(/<meta name="theme-color"[^>]+>/g), ['<meta name="theme-color" content="#ffffff">']);
+  assert.doesNotMatch(await (await get('/', 'true')).text(), /_rail\//);
+  const connected = await get('/?theme=dark', '1');
+  assert.equal(connected.status, 200);
+  assert.equal(standalone.headers.get('Content-Security-Policy'), ADMIN_CSP);
+  assert.equal(connected.headers.get('Content-Security-Policy'), ADMIN_CSP);
+  const html = await connected.text();
+  assert.match(html, /<html [^>]*data-site-shell="1"[^>]*data-library-theme="dark"/);
+  assert.deepEqual(html.match(/<meta name="theme-color"[^>]+>/g), ['<meta name="theme-color" content="#111111">']);
+  assert.equal(html.split(script).length, 2);
+  for (const asset of ['/theme-toggle.js', '/console.js', '/app.webmanifest']) {
+    if (asset.endsWith('.js')) assert.ok(html.indexOf(script) < html.indexOf(`src="${asset}"`));
+    const response = await get(asset, '1');
+    assert.equal(response.status, 200);
+    assert.doesNotMatch(await response.text(), /_rail\//);
+  }
+
+  const upload = await adminWorker.fetch(ownerRequest('POST', '/api/owner/documents', {
+    title: '配色', project: '表示確認', html: '<p>本文</p>',
+  }), env);
+  const { document } = await upload.json() as { document: DocumentSummary };
+  const path = `/d/${document.id}?theme=dark`;
+  const embedded = await get(path + '&embed=1', '1');
+  const viewer = await get(path, '1');
+  assert.equal(embedded.headers.get('Set-Cookie'), null);
+  assert.match(viewer.headers.get('Set-Cookie') ?? '', /ml_theme=dark/);
+  for (const response of [embedded, viewer]) {
+    assert.equal(response.status, 200);
+    assert.doesNotMatch(await response.text(), /_rail\/|data-site-shell|data-site-switch/);
+  }
+});
 
 test('owner API rejects bodies with wrong types or shapes as 400 instead of acting on them', async () => {
   // Malformed bodies must be rejected before either storage binding is touched.

@@ -57,6 +57,21 @@ test('Portal-only deployment passes the client ID to MCP and keeps the Access to
   assert.doesNotMatch(JSON.stringify(configs), /policy-token-id/);
 });
 
+test('site navigation is an explicit boolean opt-in on the admin worker alone', () => {
+  const configure = (siteNavigation: unknown) => buildWorkerConfigs({
+    ...access, workers: { ...access.workers, siteNavigation },
+  });
+  assert.equal(buildWorkerConfigs(access).admin.vars.SITE_NAVIGATION, undefined);
+  assert.equal(configure(false).admin.vars.SITE_NAVIGATION, undefined);
+  const { admin, viewer, mcp } = configure(true);
+  assert.equal(admin.vars.SITE_NAVIGATION, '1');
+  assert.equal(viewer.vars.SITE_NAVIGATION, undefined);
+  assert.equal(mcp.vars.SITE_NAVIGATION, undefined);
+  for (const invalid of ['true', 'false', null, 1]) {
+    assert.throws(() => configure(invalid), /workers\.siteNavigation/);
+  }
+});
+
 test('generation rejects incomplete, inconsistent, or placeholder deployment settings', () => {
   assert.throws(() => buildWorkerConfigs(example), /placeholder/);
   assert.throws(() => buildWorkerConfigs({ ...access, workers: example.workers }), /databaseId/);

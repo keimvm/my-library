@@ -31,6 +31,9 @@ export function buildWorkerConfigs(raw) {
       throw new Error(`workers.${key} を設定してください。`);
     }
   }
+  if (settings.siteNavigation !== undefined && typeof settings.siteNavigation !== 'boolean') {
+    throw new Error('workers.siteNavigation には true または false を指定してください。');
+  }
   const clientId = settings.mcpPortalServiceTokenClientId?.trim() ?? '';
   if (Boolean(access.mcpOriginPortalServiceTokenId) !== Boolean(clientId) || clientId.includes('REPLACE_')) {
     throw new Error('Portal 用 Service Token の ID と Client ID は両方を設定してください。');
@@ -63,6 +66,7 @@ export function buildWorkerConfigs(raw) {
     }
   }
   configs.admin.routes[0].pattern = adminHost;
+  if (settings.siteNavigation === true) configs.admin.vars.SITE_NAVIGATION = '1';
   return configs;
 }
 
