@@ -6,11 +6,11 @@ ChatGPT や Claude に作ってもらった比較表や旅程を、チャット�
 
 [使い方](#使い方) · [AI 連携](#ai-から登録する) · [手元で試す](#ローカルで試す) · [構成図](#システム構成) · [開発とテスト](#ローカル開発とテスト) · [運用](#設定と運用)
 
-![「今日」「昨日」「先週」の見出しごとに、資料のカードを更新順に並べたホーム](docs/images/overview.png)
+![「今日」「昨日」「先週」の見出しごとに、資料のカードを更新順に並べた資料一覧](docs/images/overview.png)
 
 ## 使い方
 
-ホームには資料が新しい順に並びます。オレンジの矢印は未読、星はお気に入りの印です。カードを選ぶと、広い画面では左に一覧を残して右に本文が開きます。スマートフォンでは本文が画面いっぱいに開きます。「戻る」を押すと、読んでいたカードに戻れます。
+資料一覧には新しい順に資料が並びます。オレンジの矢印は未読、星はお気に入りの印です。カードを選ぶと、広い画面では左に一覧を残して右に本文が開きます。スマートフォンでは本文が画面いっぱいに開きます。「戻る」を押すと、読んでいたカードに戻れます。
 
 **コーヒーを 2 杯淹れるなら、豆は何グラム？**　[サンプルの分量早見表](docs/examples/coffee.html) で試してみましょう。
 
@@ -53,6 +53,7 @@ PDF はタイトル・概要・タグ・プロジェクト名で検索できま�
 - **資料を整理するとき**は、Mac ではカードを右クリック、iPhone では長押しします。iPhone では、カードを右へ払って現れるボタンでも既読と未読を切り替えられます。
 - **間違えたとき**は、通知の「元に戻す」か <kbd>⌘</kbd><kbd>Z</kbd> で順に戻せます。
 - **背景の動きを止めたいとき**は、一覧の右上の「設定とゴミ箱」で「背景の動き」をオフにします。ライト・ダークの切り替えもここにあります。
+- **他のサイトと連携しているとき**は、左側のナビゲーションか、狭い画面では資料一覧の左上のアイコンからサイトを切り替えます。「設定とゴミ箱」の「配色を自動にする」をオンにすると端末の明暗に合わせます。配色を変えても入力中の内容や読んでいる位置は残ります。資料本文の配色は次に読み込む資料から変わります。
 - **間違えて削除したとき**は、「設定とゴミ箱」から「ゴミ箱」を開くと元に戻せます。ゴミ箱に移してから 30 日が経過した資料は、日次処理で完全に削除されます。
 
 Mac ではキーボードだけでも読み進められます。
@@ -159,7 +160,7 @@ JS
 ![ブラウザーは Admin と Viewer に、AI は MCP Server Portal を経て MCP Worker に接続。3 つの Worker は D1 と非公開の R2 を共有する](docs/images/architecture.svg)
 
 - **登録・検索**　Admin は HTML と PDF、MCP は HTML を受け取ります。原本は非公開の R2 に、形式・タイトル・検索用データは D1 に保存します。
-- **閲覧**　Viewer は資料 ID をもとに D1 から保存先を調べ、R2 の HTML を sandbox 付きの iframe に隔離して表示します。ホームで一覧の横に資料を出すときと、ホーム画面アプリでは、Admin が同じ HTML 閲覧処理を使います。PDF は認証後に原本を直接配信します。ブラウザーの管理画面から開いたときは Admin が、閲覧 URL とホーム画面アプリでは Viewer が配信します。
+- **閲覧**　Viewer は資料 ID をもとに D1 から保存先を調べ、R2 の HTML を sandbox 付きの iframe に隔離して表示します。資料一覧の横に本文を出すときと、ホーム画面アプリでは、Admin が同じ HTML 閲覧処理を使います。PDF は認証後に原本を直接配信します。ブラウザーの管理画面から開いたときは Admin が、閲覧 URL とホーム画面アプリでは Viewer が配信します。
 - **更新**　新しい原本を R2 に保存し、D1 の参照先を切り替えます。資料 ID が変わらないので、以前の URL から最新版を開けます。
 
 <details>
@@ -431,6 +432,7 @@ Node.js 22.18 以降の 22 系、または 24.11 以上で、初回は `npm ci` 
 | 既読・移動・ゴミ箱・R2 の回収 | [書き込み処理](src/shared/db.ts)、[管理 API と日次処理](src/workers/admin/index.ts) | [管理 API](test/unit/admin-api.test.ts)、[ゴミ箱](test/unit/db-trash.test.ts)、[削除と復元の競合](test/unit/trash-purge.test.ts)、[別タブからの復元](test/e2e/app.spec.ts)、[保存失敗時の回収](test/unit/db-consistency.test.ts) |
 | バックアップと復旧 | [取得と照合](scripts/backup.mjs)、[検証と復元](scripts/restore.mjs)、[D1 取り込み用 SQL の生成](scripts/restore-sql.mjs) | [形式別の復元と異常時の中止](test/unit/backup.test.ts)、[長文を含むローカル D1 への復旧](test/e2e/restore.spec.ts) |
 | 管理画面・アップロード | [画面](web/index.html)、[画面の初期化](web/console.js)、[機能別の処理](web/console/)、[配色](themes/site/)、[アセット生成](scripts/build-assets.mjs) | [カードと閲覧の切り替え](test/e2e/cards.spec.ts)、[一覧操作](test/e2e/console.spec.ts)、[一覧の横での閲覧・続けて読む操作・キーボード](test/e2e/reader.spec.ts)、[変更の保存と取り消し](test/e2e/reader-changes.spec.ts)、[一覧の位置](test/e2e/reader-places.spec.ts)、[資料の中の動き](test/e2e/reader-document.spec.ts)、[状態の保存と閲覧後の復帰](test/e2e/reading-list.spec.ts)、[アップロード](test/e2e/upload.spec.ts) |
+| サイト連携と配色 | [設定生成](scripts/configure-workers.mjs)、[管理画面の配信](src/workers/admin/index.ts)、[配色の切り替え](web/theme-toggle.js) | [設定値の検証](test/unit/configure-workers.test.ts)、[配信範囲](test/unit/admin-api.test.ts)、[共通ナビゲーションと資料の状態保持](test/e2e/site-navigation.spec.ts)、[単独利用と Viewer](test/e2e/appearance.spec.ts) |
 | PDF の登録・配信 | [バイナリ受信と形式検証](src/shared/pdf.ts)、[管理 API](src/workers/admin/index.ts)、[原本配信](src/workers/viewer/index.ts) | [失敗時の保護と検索](test/unit/pdf.test.ts)、[部分取得](test/unit/viewer.test.ts)、[登録・管理・50 MiB の転送](test/e2e/pdf.spec.ts) |
 | 閲覧・資料の隔離 | [Viewer](src/workers/viewer/index.ts)、[本文の加工](src/shared/html.ts)、[CSP](src/shared/security.ts) | [閲覧](test/e2e/viewer.spec.ts)、[隔離](test/e2e/isolation.spec.ts) |
 | 手元の HTML の登録 | [共通スキル](.agents/skills/my-library/SKILL.md)、[原本と認証](.agents/skills/my-library/scripts/publish.mjs)、[Portal 通信](.agents/skills/my-library/scripts/portal.mjs) | [原本の転送、再送、応答の検証](test/unit/my-library-skill.test.ts) |
@@ -562,6 +564,10 @@ npm run access:apply
 - IdP の一覧権限がない最小権限トークンで再適用する場合や、アカウントに GitHub IdP が複数ある場合は、対象の GitHub IdP ID を `githubIdpId` に明記します。
 
 #### 3. 設定を生成して本番 D1 にマイグレーションを適用
+
+サイト連携は任意です。管理ホストの `/_rail/site.js` に信頼できる共通ナビゲーションを配信する場合だけ、`workers.siteNavigation` に真偽値の `true` を指定します。スクリプトには管理画面と同じ権限があるため、配信元と Access の保護範囲を確認してください。省略または `false` の場合は共通ナビゲーションを読み込みません。
+
+連携用のルートはサイト側で管理します。応答が遅いときや読み込みに失敗したときも、My Library 単独で資料を探して読めます。[サイト連携の仕様](docs/software-stack.md#管理画面のサイト連携)
 
 ```bash
 npm run configure:workers

@@ -5,6 +5,7 @@
   Licensed under the Apache License, Version 2.0.
 
   Modifications for My Library (2026):
+  - Keep the optional site switcher, navigation space and live palette in the console layout.
   - Added PDF uploads and replacements, file-specific limits, row labels and download actions.
   - Supply the upload limits and trash retention period from the shared document settings.
   - Show the documents as a grid of cards under the name of the library. Beside an open document the
@@ -36,7 +37,7 @@
   - Dropped web/page-list.js (its date helpers moved into /console.js) and styles for elements this
     console never renders.
 -->
-<html lang="ja" data-upload-limit-mb="{{UPLOAD_LIMIT_MB}}" data-pdf-limit-mb="{{PDF_LIMIT_MB}}" data-trash-retention-days="{{TRASH_RETENTION_DAYS}}">
+<html lang="ja" data-site-shell="1" data-library-theme="{{LIBRARY_THEME}}" data-upload-limit-mb="{{UPLOAD_LIMIT_MB}}" data-pdf-limit-mb="{{PDF_LIMIT_MB}}" data-trash-retention-days="{{TRASH_RETENTION_DAYS}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -50,8 +51,8 @@
 <!-- FONT_LINKS -->
 <link rel="manifest" href="/app.webmanifest" crossorigin="use-credentials">
 <meta name="apple-mobile-web-app-title" content="My Library">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="{{LIBRARY_THEME_COLOR}}">
+<!-- SITE_NAVIGATION -->
 <script src="/pull-to-refresh.js" defer></script>
 <script src="/ask-ai.js" defer></script>
 <script src="/theme-toggle.js" defer></script>
@@ -70,6 +71,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
+html { padding-left: var(--site-rail-width, 0px); }
 html:has(dialog[open]) { overscroll-behavior: none; }
 body {
   margin: 0; overflow: hidden; font: 500 14px/1.6 var(--sans); font-feature-settings: "palt"; text-autospace: normal;
@@ -110,7 +112,15 @@ svg.ku.out { transform: rotate(135deg); }
   overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
 }
 
-/* The name stands in the middle, with the flock around it. A site switcher can add a button with the icon at the left. */
+/* The console owns the switch button and the space for it. The outside menu can be disabled independently. */
+html[data-site-compact] .scroll { scrollbar-gutter: stable; }
+html[data-site-menu-open] .scroll { overflow: hidden; }
+html[data-site-compact] .top > button { min-width: 44px; height: 44px; }
+[data-site-switch] { display: none; margin-right: auto; }
+html[data-site-compact] [data-site-switch] { display: grid; place-items: center; }
+[data-site-switch] img { width: 40px; height: 40px; border-radius: 9px; }
+
+/* The name stands in the middle, with the flock around it. */
 .flock {
   position: absolute; inset: 0 0 auto; width: 100%; height: var(--band); pointer-events: none;
   color: var(--bird-far); caret-color: var(--bird); border: 0 solid var(--accent);
@@ -124,15 +134,7 @@ svg.ku.out { transform: rotate(135deg); }
 .name span span { padding: 0; color: var(--sub); font-weight: 400; }
 .top > button { position: relative; flex: none; height: 40px; border-radius: 9px; color: var(--sub); }
 .add { display: flex; align-items: center; gap: 8px; padding: 0 14px 0 11px; font-size: 13px; }
-.home { display: grid; place-items: center; width: 40px; margin-right: auto; padding: 0; }
-.home img { display: block; width: 40px; height: 40px; border-radius: 9px; }
-/* The switcher marks this button with a class and draws dots in it. The sliders say more, so they stay. */
-#list #brand { order: 1; margin-right: 0; color: var(--sub); }
-#brand img { display: none; }
-#list #brand::after {
-  content: ""; width: 18px; height: 18px; border-radius: 0; background: currentColor; box-shadow: none; mask: center / contain no-repeat
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M2.5 5.5h6.4M13.1 5.5h2.4M2.5 12.5h2.4M9.1 12.5h6.4'/%3E%3Ccircle cx='11' cy='5.5' r='2.1'/%3E%3Ccircle cx='7' cy='12.5' r='2.1'/%3E%3C/svg%3E");
-}
+#brand { display: grid; place-items: center; width: 40px; }
 
 .tools {
   position: sticky; z-index: 4; top: 0; display: grid; justify-content: center; grid-template-columns: var(--cards);
@@ -330,6 +332,8 @@ mark { margin: 0 -1px; padding: 0 1px; background: var(--mark); color: var(--mar
     .empty button + button { margin-top: -10px; }
   }
   .reading .wide .list { visibility: hidden; }
+  /* A short window or a standalone app has the site switcher beside this search field. */
+  html[data-site-compact] .reading .list .find { margin-left: 52px; width: calc(100% - 156px); }
 }
 /* Where the name of the project does not fit into the tools. */
 @media (max-width: 959px) {
@@ -399,6 +403,7 @@ mark { margin: 0 -1px; padding: 0 1px; background: var(--mark); color: var(--mar
 .menu .tagset .menu-item { width: auto; max-width: 100%; padding: 0 10px; }
 .menu .tagset [aria-checked="true"] { background: var(--soft); }
 .menu .danger { color: var(--danger); }
+#theme-note { max-width: 20em; margin: 6px 12px 8px; color: var(--sub); font-size: 13px; }
 /* A switch says by its place whether it is on. */
 .switch { flex: none; width: 36px; height: 22px; margin-left: auto; padding: 3px; border-radius: 11px; background: var(--line-strong); }
 .switch::before { content: ""; display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--panel); }
@@ -488,7 +493,7 @@ dialog.ask-dialog {
 /* The notice keeps off the document: it stands under the cards, or in the middle where there is nothing to read. */
 #toast {
   position: absolute; z-index: 28; bottom: 24px; left: 50%; display: flex; align-items: center; gap: 6px; width: max-content; max-width: min(560px, 100% - 32px);
-  min-height: 44px; margin: 0 !important; padding: 8px 8px 8px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink);
+  min-height: 44px; padding: 8px 8px 8px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink);
   box-shadow: var(--shadow); font-size: 13px; line-height: 20px; transform: translateX(-50%); animation: toast .18s ease-out;
 }
 #toast span { flex: 1; min-width: 0; padding-right: 10px; overflow-wrap: anywhere; word-break: auto-phrase; }
@@ -543,6 +548,9 @@ dialog.ask-dialog {
   .finding .top { height: 72px; }
   .finding :is(.add, .name) { display: none; }
   .finding #brand { position: fixed; z-index: 5; top: calc(10px + env(safe-area-inset-top)); right: 16px; }
+  html[data-site-compact] .finding [data-site-switch] { position: fixed; z-index: 5; top: calc(10px + env(safe-area-inset-top)); left: 16px; }
+  html[data-site-compact] .finding .find { padding-left: 68px; }
+  html[data-site-compact] .finding .find > svg { left: 82px; }
   .finding:not(.bare) .flock { display: none; }
   .scope-line button { width: 44px; height: 44px; margin-right: -14px; }
 
@@ -626,6 +634,7 @@ dialog.ask-dialog {
   <symbol id="i-find" viewBox="0 0 18 18"><circle cx="8" cy="8" r="4.75"/><path d="m11.5 11.5 3.25 3.25"/></symbol>
   <symbol id="i-x" viewBox="0 0 18 18"><path d="m4 4 10 10M14 4 4 14"/></symbol>
   <symbol id="i-plus" viewBox="0 0 18 18"><path d="M9 3.5v11M3.5 9h11"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 18 18"><path d="M2.5 5.5h6.4M13.1 5.5h2.4M2.5 12.5h2.4M9.1 12.5h6.4"/><circle cx="11" cy="5.5" r="2.1"/><circle cx="7" cy="12.5" r="2.1"/></symbol>
   <symbol id="i-dots" viewBox="0 0 18 18"><g fill="currentColor" stroke="none"><circle cx="3.75" cy="9" r="1.4"/><circle cx="9" cy="9" r="1.4"/><circle cx="14.25" cy="9" r="1.4"/></g></symbol>
   <symbol id="i-star" viewBox="0 0 18 18"><path d="m9 2.4 2 4.2 4.6.6-3.4 3.2.9 4.6L9 12.7 4.9 15l.9-4.6L2.4 7.2l4.6-.6z"/></symbol>
   <symbol id="i-check" viewBox="0 0 18 18"><path d="m3.5 9.5 3.7 3.7 7.3-8"/></symbol>
@@ -641,15 +650,15 @@ dialog.ask-dialog {
       <canvas class="flock" id="flock" aria-hidden="true"></canvas>
       <header class="top" id="band">
         <p class="name"><span id="site-name"></span></p>
-        <!-- The icon stays out of sight here. A site switcher that is added to the page takes it for its own button. -->
-        <button class="home framed" id="brand" type="button" aria-label="設定とゴミ箱" title="設定とゴミ箱" aria-haspopup="dialog" aria-expanded="false"><img src="/icons/icon-192.png" width="40" height="40" alt=""></button>
+        <button type="button" data-site-switch aria-label="サイトを切り替える" aria-haspopup="dialog" aria-controls="site-menu"><img src="/icons/icon-192.png" width="40" height="40" alt=""></button>
         <button class="add framed" id="upload-open" type="button" aria-label="HTMLまたはPDFを追加" title="HTMLまたはPDFを追加"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span>追加</span></button>
+        <button class="framed" id="brand" type="button" aria-label="設定とゴミ箱" title="設定とゴミ箱" aria-haspopup="dialog" aria-expanded="false"><svg class="i" aria-hidden="true"><use href="#i-settings"/></svg></button>
       </header>
       <h1 class="sr-only" id="list-title" tabindex="-1"></h1>
       <span class="sr-only" id="list-count"></span>
       <div class="tools" id="tools"><div>
         <nav class="chips" id="chips" aria-label="一覧の絞り込み">
-          <button id="trash-close" type="button" aria-label="一覧に戻る" title="一覧に戻る" hidden><svg class="i ku left" aria-hidden="true"><use href="#i-ku"/></svg></button>
+          <button id="trash-close" type="button" aria-label="資料一覧に戻る" title="資料一覧に戻る" hidden><svg class="i ku left" aria-hidden="true"><use href="#i-ku"/></svg></button>
           <span id="trash-title" hidden>ゴミ箱<span class="n"></span></span>
           <button class="chip" data-filter="all" type="button" aria-pressed="false">すべて<span class="n"></span></button>
           <button class="chip" data-filter="unread" type="button" aria-pressed="false">未読<span class="n"></span></button>
@@ -673,7 +682,7 @@ dialog.ask-dialog {
 
   <main class="pane" id="pane" tabindex="-1" aria-label="開いている資料">
     <div class="bar" id="reader-bar" hidden>
-      <button class="bt back framed" id="reader-back" type="button" aria-label="一覧に戻る" title="一覧に戻る（Esc）"><svg class="i ku left" aria-hidden="true"><use href="#i-ku"/></svg><span>戻る</span></button>
+      <button class="bt back framed" id="reader-back" type="button" aria-label="資料一覧に戻る" title="資料一覧に戻る（Esc）"><svg class="i ku left" aria-hidden="true"><use href="#i-ku"/></svg><span>戻る</span></button>
       <button class="ib" id="reader-wide" type="button" aria-controls="list" aria-keyshortcuts="F"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg></button>
       <button class="ib step" id="reader-prev" type="button" aria-label="前の資料" title="前の資料"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
       <button class="ib step" id="reader-next" type="button" aria-label="次の資料" title="次の資料"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></button>
@@ -734,8 +743,10 @@ dialog.ask-dialog {
 </dialog>
 
 <dialog class="menu" id="app-menu" aria-label="設定とゴミ箱">
+  <p id="theme-note" hidden>配色は連携サイトで共通です。資料の本文には次の読み込みから反映されます。</p>
   <div role="menu" aria-label="設定とゴミ箱">
     <button class="menu-item" id="theme-toggle" type="button" role="menuitem" data-with-text></button>
+    <button class="menu-item" id="theme-auto" type="button" role="menuitemcheckbox" aria-checked="false" hidden>配色を自動にする<span class="switch"></span></button>
     <button class="menu-item" id="menu-motion" type="button" role="menuitemcheckbox" aria-checked="true">背景の動き<span class="switch"></span></button>
     <hr>
     <button class="menu-item" id="menu-trash" type="button" role="menuitem"><span class="g">ゴミ箱</span><span class="n"></span></button>

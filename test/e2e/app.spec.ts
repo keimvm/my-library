@@ -208,7 +208,7 @@ test.describe('Document lifecycle and downloads', () => {
       await iphonePage.goto(reg1.url);
       await expect(iphonePage.getByRole('img', { name: '既読済み' })).toBeVisible();
       await expect(iphonePage.getByRole('button', { name: '既読にして戻る' })).toHaveCount(0);
-      await iphonePage.getByRole('link', { name: '既読・戻る' }).click();
+      await iphonePage.getByRole('link', { name: '既読・資料一覧へ戻る' }).click();
       await iphonePage.waitForURL(`${ADMIN_ORIGIN}/`);
       await expect(iphoneDocument).toBeVisible();
       await expect(unreadMark(iphoneDocument)).toHaveCount(0);

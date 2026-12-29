@@ -4,6 +4,7 @@
  * Licensed under the Apache License, Version 2.0.
  *
  * Modifications for My Library (2026):
+ * - Follow the optional site palette without replacing an open document or its input.
  * - Rebuilt the console as a grid of cards. Beside an open document the same cards fold into one column,
  *   and where there is no room for both the document covers them. Nothing opens before the reader asks.
  * - Documents load from the console origin into frames that start when the reader opens them and stay
@@ -43,6 +44,7 @@
   const stage = $('stage');
   const searchInput = $('q');
   const toastEl = $('toast');
+  const OPEN_LIBRARY_DIALOG = 'dialog[open]:is(.menu, .modal-backdrop, .ask-dialog)';
 
   const { trashRetentionDays } = document.documentElement.dataset;
   const OWNER_HEADER = { 'x-my-library-client': 'console' };
@@ -51,8 +53,7 @@
   const beside = matchMedia('(min-width: 1000px)');
   const phone = matchMedia('(max-width: 759px) and (hover: none)');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-  // The server rewrites this query to the display mode chosen here (src/shared/theme.ts).
-  const isDark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const isDark = () => document.documentElement.dataset.libraryTheme === 'dark';
   // An iPhone or iPad gives a home-screen app no controls of its own, not even a way back.
   const isHomeScreenApp = navigator.standalone === true;
   const isStandaloneApp = isHomeScreenApp || matchMedia('(display-mode: standalone)').matches;
@@ -769,7 +770,7 @@
     const query = view.query.trim();
     const scope = scopeName();
     if (inTrash()) {
-      showMessage(EMPTY_MESSAGES.trash, 'empty', { label: '一覧に戻る', onClick: closeTrash },
+      showMessage(EMPTY_MESSAGES.trash, 'empty', { label: '資料一覧に戻る', onClick: closeTrash },
         `削除した資料はここに${trashRetentionDays}日間保管され、その後自動で完全に削除されます。`);
     } else if (query) {
       const narrowed = [scope, view.filter === 'all' ? '' : FILTER_LABELS[view.filter]].filter(Boolean).join(' / ');
@@ -946,8 +947,8 @@
   // ── Paper: the space around a document continues its color ──
 
   const DIM = .76; // the brightness filter in themes/site/dark.css
-  const DEFAULT_PAPER = isDark ? '#141413' : '#faf9f5';
-  const PDF_PAPER = isDark ? '#111111' : '#ffffff'; // --t-base: the sheet belongs to this page
+  const defaultPaper = () => isDark() ? '#141413' : '#faf9f5';
+  const pdfPaper = () => isDark() ? '#111111' : '#ffffff'; // --t-base: the sheet belongs to this page
   const channels = (color) => [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16));
   function luminance(color) {
     const [r, g, b] = channels(color).map((value) => value / 255)
@@ -960,7 +961,7 @@
     const [low, high] = [luminance(ink), luminance(color)].sort((a, b) => a - b);
     return (high + .05) / (low + .05) >= 4.5;
   });
-  const isDimmed = (paper) => isDark && isLight(paper);
+  const isDimmed = (paper) => isDark() && isLight(paper);
 
   function applyPaper(paper) {
     const color = isDimmed(paper)
@@ -979,7 +980,7 @@
   /** The browser's own bar continues what is below it: this page, or on a phone the open document. */
   function renderThemeColor() {
     const color = small.matches && reading ? app.style.getPropertyValue('--paper') : getComputedStyle(document.body).backgroundColor;
-    for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = color;
+    document.querySelector('meta[name="theme-color"]').content = color;
   }
 
   // ── The open document: frames stay alive, so scroll position and input survive going back and forth ──
@@ -988,6 +989,26 @@
   const FRAME_TIMEOUT_MS = 20_000;
   const frames = new Map();
   let showTurn = 0;
+
+  window.addEventListener('library-theme-change', () => {
+    // Prefetches and documents that finished loading in the background have no reader state yet.
+    let paper = defaultPaper();
+    for (const [id, entry] of frames) {
+      if (entry.ahead || (entry.ready && !entry.started)) {
+        dropFrame(id);
+        continue;
+      }
+      if (entry.element.matches('.paper')) entry.paper = pdfPaper();
+      else if (!entry.ready) {
+        entry.paper = defaultPaper();
+        // A timeout still accepts a late response. Only retarget a load that has not started the document.
+        if (!entry.started && (!entry.failed || entry.isLate)) entry.element.src = frameSource(id);
+      } else entry.element.classList.toggle('dim', isDimmed(entry.paper));
+      if (entry.element.classList.contains('on')) paper = entry.paper;
+    }
+    applyPaper(paper);
+    flock.refresh();
+  });
 
   /**
    * Where a document opens outside the pane. A PDF comes from this origin: the reader is signed in here, and a
@@ -1072,10 +1093,16 @@
     renderNewer();
   }
 
+  function frameSource(id) {
+    const { siteNavigation, libraryTheme } = document.documentElement.dataset;
+    const mode = siteNavigation === undefined ? '' : `&theme=${libraryTheme}`;
+    return `/d/${encodeURIComponent(id)}?embed=1${mode}`;
+  }
+
   function createHtmlFrame(doc, entry) {
     const frame = document.createElement('iframe');
     frame.title = doc.title;
-    frame.src = `/d/${encodeURIComponent(doc.id)}?embed=1`;
+    frame.src = frameSource(doc.id);
     entry.loading = new Promise((resolve) => {
       const timer = setTimeout(() => {
         // It can still arrive on a slow line.
@@ -1218,11 +1245,11 @@
       dropOldFrames();
       return entry;
     }
-    entry = { ahead, ready: false, failed: false, started: false, opened: false, updatedAt: doc.updatedAt, paper: DEFAULT_PAPER };
+    entry = { ahead, ready: false, failed: false, started: false, opened: false, updatedAt: doc.updatedAt, paper: defaultPaper() };
     if (doc.format === 'pdf') {
       entry.element = createPdfSheet(doc);
       entry.element.hidden = true;
-      entry.paper = PDF_PAPER;
+      entry.paper = pdfPaper();
       entry.ready = entry.started = entry.opened = true;
     } else {
       entry.element = createHtmlFrame(doc, entry);
@@ -1377,7 +1404,7 @@
     current = null;
     showOnly(null);
     showNotice('');
-    applyPaper(DEFAULT_PAPER);
+    applyPaper(defaultPaper());
     renderNewer();
     mark();
     renderBar();
@@ -1449,7 +1476,7 @@
       void item.element.offsetWidth;
       item.element.style.transition = '';
     }
-    applyPaper(entry?.paper ?? DEFAULT_PAPER);
+    applyPaper(entry?.paper ?? defaultPaper());
   }
 
   /** Beside a document the grid folds into one column. Only then does the list scroll to other places. */
@@ -1522,7 +1549,7 @@
     // the reader in history.state. Stop here, before leaveReading steps out of the library.
     if (!event.state?.reading && history.state?.reading) history.replaceState(event.state, '');
     // As with the Escape key, a dialog may refuse, e.g. while it is uploading.
-    for (const dialog of document.querySelectorAll('dialog[open]')) {
+    for (const dialog of document.querySelectorAll(OPEN_LIBRARY_DIALOG)) {
       if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
     }
     const on = Boolean(event.state?.reading && current);
@@ -1782,7 +1809,7 @@
     read.setAttribute('aria-busy', String(moving || (unread && !trashed && !failed && !canBeRead(current))));
     const onward = hasNext && !inTrash();
     if (small.matches) {
-      read.textContent = unread ? (onward ? '既読にして次へ' : '既読にして戻る') : onward ? '次の未読へ' : '一覧へ';
+      read.textContent = unread ? (onward ? '既読にして次へ' : '既読にして戻る') : onward ? '次の未読へ' : '資料一覧へ';
       read.removeAttribute('title');
     } else {
       read.textContent = unread ? (onward ? '既読にして次へ' : '既読にする') : '既読';
@@ -1818,7 +1845,19 @@
     if (!on && isFolded() && row) reveal(row, 0);
   }
 
+  // In compact mode a second tap on the back button can land on the newly revealed site switch.
+  let backPress;
+  listEl.querySelector('[data-site-switch]').addEventListener('click', (event) => {
+    if (event.detail && backPress && event.timeStamp - backPress.time < 400
+        && Math.hypot(event.clientX - backPress.x, event.clientY - backPress.y) < 16) {
+      event.preventDefault();
+      event.currentTarget.blur();
+    }
+  });
   const onBar = (id, action) => $(id).addEventListener('click', (event) => {
+    if (event.detail && (id === 'reader-back' || (id === 'reader-wide' && wide))) {
+      backPress = { time: event.timeStamp, x: event.clientX, y: event.clientY };
+    }
     action(event);
     // Space scrolls the document next. It must not press the same button again.
     if (event.detail && bar.contains(document.activeElement)) document.activeElement.blur();
@@ -2147,7 +2186,7 @@
   const isComposing = (event) => event.isComposing || event.keyCode === 229;
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || isComposing(event)) return;
-    const dialog = event.target.closest('dialog[open]');
+    const dialog = event.target.closest(OPEN_LIBRARY_DIALOG);
     if (!dialog) return;
     const controls = [...dialog.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex]')]
       .filter((el) => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length);
@@ -2251,13 +2290,18 @@
   const { trashDoc, restoreDoc, pressRestore, openDeleteModal } = setupTrash({
     ...actions, beforeRemoval, countTrash, leaving, stateSaved,
   });
-  const { openMenu, openChoices } = setupMenus({ $, small });
+  const { openMenu, openChoices, placeMenu } = setupMenus({ $, small });
   const openRowMenu = setupRowMenu({
     $, openMenu, showToast, isUnread, isFavorite, documentHref, setRead, setFavorite, fmtDateTime,
     openMoveModal, openReplaceUploadModal, trashDoc, restoreDoc, openDeleteModal, notePdf,
   });
 
   $('brand').addEventListener('click', (event) => openMenu($('app-menu'), event.currentTarget));
+  window.addEventListener('site-navigation-ready', () => {
+    const menu = $('app-menu');
+    if (menu.open) placeMenu(menu, $('brand'));
+    flock.refresh();
+  });
   const isStill = () => readStorage('localStorage', STILL_KEY) === '1';
   const renderMotion = () => $('menu-motion').setAttribute('aria-checked', String(!isStill()));
   $('menu-motion').addEventListener('click', () => {
@@ -2456,7 +2500,7 @@
   const SCROLL_KEYS = [' ', 'PageDown', 'PageUp', 'Home', 'End'];
 
   window.addEventListener('keydown', (event) => {
-    if (isComposing(event) || anyModalOpen()) return;
+    if (event.defaultPrevented || isComposing(event) || anyModalOpen()) return;
     const typing = event.target === searchInput;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     if (key === 'Escape') return onEscape(event);
@@ -2678,7 +2722,7 @@
     };
     renderName();
     applyReading(false);
-    applyPaper(DEFAULT_PAPER);
+    applyPaper(defaultPaper());
     loadDocuments();
   }
   start();

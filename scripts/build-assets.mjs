@@ -30,23 +30,16 @@ function applyTheme(html) {
     throw new Error('Site theme CSS must not contain "</style"');
   }
   const themeBase = (css, fallback) => css.match(/--t-base\s*:\s*(#[0-9a-f]{6})\b/i)?.[1] ?? fallback;
-  const lightBase = themeBase(lightCss, '#faf9f5');
-  const darkBase = themeBase(darkCss, '#141413');
   const styleCloseIndex = html.lastIndexOf('</style>');
   if (styleCloseIndex < 0) {
     throw new Error('web/index.html is missing a closing </style> tag');
   }
   const themed =
     `${html.slice(0, styleCloseIndex)}\n/* ── site theme: light (+ dark palette) ── */\n${lightCss}\n${darkCss}\n${baseCss}\n${html.slice(styleCloseIndex)}`;
-  return themed
-    .replace(
-      /<meta name="theme-color" content="#[0-9a-f]{3,8}" media="\(prefers-color-scheme: light\)">/i,
-      `<meta name="theme-color" content="${lightBase}" media="(prefers-color-scheme: light)">`,
-    )
-    .replace(
-      /<meta name="theme-color" content="#[0-9a-f]{3,8}" media="\(prefers-color-scheme: dark\)">/i,
-      `<meta name="theme-color" content="${darkBase}" media="(prefers-color-scheme: dark)">`,
-    );
+  return {
+    html: themed,
+    colors: { light: themeBase(lightCss, '#faf9f5'), dark: themeBase(darkCss, '#141413') },
+  };
 }
 
 const web = (...segments) => path.join(ROOT, 'web', ...segments);
@@ -154,10 +147,11 @@ function main() {
     return `<link ${attributes} href="${routePath}?v=${version}">`;
   }).join('\n');
   const fonts = buildFonts();
+  const theme = applyTheme(readFileSync(web('index.html'), 'utf8'));
   assets['/index.html'] = {
     contentType: 'text/html; charset=utf-8',
     encoding: 'utf8',
-    content: applyTheme(readFileSync(web('index.html'), 'utf8'))
+    content: theme.html
       .replace('<!-- APP_ICON_LINKS -->', iconLinks)
       .replace('<!-- FONT_LINKS -->', fonts.links)
       .replace('/* FONT_FACES */', fonts.faces)
@@ -173,6 +167,7 @@ export interface AdminAsset {
   content: string;
 }
 
+export const ADMIN_THEME_COLORS = ${JSON.stringify(theme.colors)};
 export const ADMIN_ASSETS: Record<string, AdminAsset> = ${JSON.stringify(assets, null, 2)};
 `;
 

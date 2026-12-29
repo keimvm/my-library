@@ -85,7 +85,7 @@ test.describe('Viewer navigation, reading and home screen', () => {
     // A document without scripts gets no "enable scripts" control.
     await expect(page.getByRole('button', { name: 'この資料を信頼して操作を有効にする' })).toHaveCount(0);
 
-    const home = page.getByRole('link', { name: 'My Library 一覧へ戻る' });
+    const home = page.getByRole('link', { name: 'My Library 資料一覧へ戻る' });
     const readButton = page.getByRole('button', { name: '既読にして戻る' });
     await expect(home).toHaveAttribute('href', `${ADMIN_ORIGIN}/#from=${documentId}`);
     await expect(readButton).toBeInViewport();
@@ -119,7 +119,7 @@ test.describe('Viewer navigation, reading and home screen', () => {
     await expect(unreadMark(documentRow(page, documentId))).toHaveCount(0);
 
     await page.goto(doc.url);
-    const done = page.getByRole('link', { name: '既読・戻る' });
+    const done = page.getByRole('link', { name: '既読・資料一覧へ戻る' });
     await expect(done).toHaveText('', { useInnerText: true });
     await expect(done).toHaveAttribute('href', `${ADMIN_ORIGIN}/#from=${documentId}`);
     await expect(done.getByRole('img', { name: '既読済み' })).toBeVisible();
@@ -133,7 +133,7 @@ test.describe('Viewer navigation, reading and home screen', () => {
       html: '<p>操作の確認</p><script>function load() { return fetch("/data"); }</script>',
     });
     await page.goto(`${doc.url}?theme=dark`);
-    const home = page.getByRole('link', { name: 'My Library 一覧へ戻る' });
+    const home = page.getByRole('link', { name: 'My Library 資料一覧へ戻る' });
     const read = page.getByRole('button', { name: '既読にして戻る' });
     const controls = [
       home,
