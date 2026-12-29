@@ -7,11 +7,6 @@
  * 4. MCP Server Portal (/access/ai-controls/mcp/portals) + its Managed OAuth & Service Auth Access app
  * 5. Upstream capability sync
  *
- * Usage:
- *   CLOUDFLARE_API_TOKEN=... node scripts/apply-mcp-portal.mjs \
- *     --config config/mcp-portal.local.json [--dry-run] [--tokens-and-dns-only] \
- *     [--skip-sync] [--created-tokens-out config/created-tokens.secret.json]
- *
  * Security notes:
  * - Never commit secrets, config/mcp-portal.local.json, or *.secret.json files.
  * - Newly created Service Token secrets are NEVER printed to stdout. Creating a token requires
@@ -21,6 +16,7 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseStrictArgs } from './cli-args.mjs';
 import {
   buildMcpOAuthConfiguration,
   buildOwnerGitHubPolicy,
@@ -35,6 +31,13 @@ const MCP_PORTAL_CNAME_TARGET = 'gateway.agents.cloudflare.com';
 const VALID_AUTH_TYPES = new Set(['bearer', 'oauth', 'unauthenticated']);
 const VALID_CODE_MODES = new Set(['off', 'opt_in', 'default_on', 'enforced']);
 const SERVER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/i;
+const USAGE = `使い方: node scripts/apply-mcp-portal.mjs [オプション]
+  --config <path>              Portal の設定ファイル（既定は config/mcp-portal.local.json）
+  --dry-run                    変更予定の表示だけを行い、Cloudflare には書き込まない
+  --tokens-and-dns-only        DNS と Service Token だけを設定する
+  --skip-sync                  上流サーバーのツール情報を同期しない
+  --created-tokens-out <path>  新しい Service Token の Secret を保存するファイル（発行時は必須、上書き不可）
+環境変数 CLOUDFLARE_API_TOKEN が必要です。npm から実行するときは npm run portal:apply -- --dry-run のように -- を挟みます。`;
 
 const stripHost = (value) => value.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '').toLowerCase();
 
@@ -51,6 +54,18 @@ function optionalString(value, field) {
     throw new Error(`Invalid or placeholder value for "${field}" in MCP Portal config`);
   }
   return value.trim();
+}
+
+function optionalArray(value, field) {
+  if (value == null) return undefined;
+  if (!Array.isArray(value)) throw new Error(`${field} には配列を指定してください。`);
+  return value;
+}
+
+function booleanOption(value, field) {
+  if (value == null) return false;
+  if (typeof value !== 'boolean') throw new Error(`${field} には true または false を指定してください。`);
+  return value;
 }
 
 function normalizeTags(raw, field) {
@@ -107,7 +122,7 @@ export function validateMcpPortalConfig(raw) {
 
   const localAgentServiceTokens = [];
   const localTokenNames = new Set();
-  for (const item of Array.isArray(raw.localAgentServiceTokens) ? raw.localAgentServiceTokens : []) {
+  for (const item of optionalArray(raw.localAgentServiceTokens, 'localAgentServiceTokens') ?? []) {
     const name = requireNonPlaceholderString(item?.name, 'localAgentServiceTokens[].name');
     if (localTokenNames.has(name)) {
       throw new Error(`Duplicate localAgentServiceTokens name: ${name}`);
@@ -151,13 +166,20 @@ export function validateMcpPortalConfig(raw) {
       throw new Error(`Invalid authType "${authType}" for server "${id}"`);
     }
 
-    const allowedLocalAgentTokens = Array.isArray(srv?.allowedLocalAgentTokens)
-      ? srv.allowedLocalAgentTokens.map((t) => requireNonPlaceholderString(t, `servers[${id}].allowedLocalAgentTokens[]`))
-      : [...localTokenNames];
-    for (const tokenName of allowedLocalAgentTokens) {
+    // Omission and null allow every local agent. An empty array allows none.
+    const tokenField = `servers[${id}].allowedLocalAgentTokens`;
+    const allowedLocalAgentTokens = optionalArray(srv.allowedLocalAgentTokens, tokenField)?.map((token) => {
+      const tokenName = requireNonPlaceholderString(token, `${tokenField}[]`);
       if (!localTokenNames.has(tokenName)) {
         throw new Error(`Server "${id}" references unknown localAgentServiceToken "${tokenName}"`);
       }
+      return tokenName;
+    }) ?? [...localTokenNames];
+
+    const originServiceTokenName = optionalString(srv?.originServiceTokenName, `servers[${id}].originServiceTokenName`);
+    // Service Tokens are looked up by name, so a shared name would make one token serve both purposes.
+    if (localTokenNames.has(originServiceTokenName)) {
+      throw new Error(`servers[${id}].originServiceTokenName には localAgentServiceTokens と異なる名前を指定してください。`);
     }
 
     return {
@@ -166,7 +188,7 @@ export function validateMcpPortalConfig(raw) {
       hostname,
       description: optionalString(srv?.description, `servers[${id}].description`) ?? undefined,
       authType,
-      originServiceTokenName: optionalString(srv?.originServiceTokenName, `servers[${id}].originServiceTokenName`),
+      originServiceTokenName,
       originServiceTokenDuration:
         optionalString(srv?.originServiceTokenDuration, `servers[${id}].originServiceTokenDuration`) ?? '8760h',
       originServiceTokenTags: normalizeTags(srv?.originServiceTokenTags, `servers[${id}].originServiceTokenTags`),
@@ -178,11 +200,11 @@ export function validateMcpPortalConfig(raw) {
       portalTokenHeader: optionalString(srv?.portalTokenHeader, `servers[${id}].portalTokenHeader`) ?? 'X-MCP-Portal-Token',
       portalTokenEnv: optionalString(srv?.portalTokenEnv, `servers[${id}].portalTokenEnv`),
       bearerTokenEnv: optionalString(srv?.bearerTokenEnv, `servers[${id}].bearerTokenEnv`),
-      onBehalf: srv?.onBehalf === undefined ? false : Boolean(srv.onBehalf),
-      defaultDisabled: srv?.defaultDisabled === undefined ? false : Boolean(srv.defaultDisabled),
-      secureWebGateway: Boolean(srv?.secureWebGateway),
-      ...(Array.isArray(srv?.updatedTools) ? { updatedTools: srv.updatedTools } : {}),
-      ...(Array.isArray(srv?.updatedPrompts) ? { updatedPrompts: srv.updatedPrompts } : {}),
+      onBehalf: booleanOption(srv.onBehalf, `servers[${id}].onBehalf`),
+      defaultDisabled: booleanOption(srv.defaultDisabled, `servers[${id}].defaultDisabled`),
+      secureWebGateway: booleanOption(srv.secureWebGateway, `servers[${id}].secureWebGateway`),
+      updatedTools: optionalArray(srv.updatedTools, `servers[${id}].updatedTools`),
+      updatedPrompts: optionalArray(srv.updatedPrompts, `servers[${id}].updatedPrompts`),
       allowedLocalAgentTokens,
     };
   });
@@ -198,7 +220,7 @@ export function validateMcpPortalConfig(raw) {
       hostname: portalHostname,
       description: optionalString(raw.portal.description, 'portal.description') ?? undefined,
       codeMode,
-      secureWebGateway: Boolean(raw.portal.secureWebGateway),
+      secureWebGateway: booleanOption(raw.portal.secureWebGateway, 'portal.secureWebGateway'),
     },
     sessionDuration: (raw.sessionDuration || '336h').trim(),
     githubIdpId: optionalString(raw.githubIdpId, 'githubIdpId'),
@@ -638,34 +660,19 @@ export async function reconcileMcpPortal(
   };
 }
 
-function parseArgs(argv) {
-  const out = {
-    config: 'config/mcp-portal.local.json',
-    dryRun: false,
-    tokensAndDnsOnly: false,
-    skipSync: false,
-    createdTokensOut: null,
-  };
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--config' && argv[i + 1]) {
-      out.config = argv[i + 1];
-      i += 1;
-    } else if (argv[i] === '--created-tokens-out' && argv[i + 1]) {
-      out.createdTokensOut = argv[i + 1];
-      i += 1;
-    } else if (argv[i] === '--dry-run') {
-      out.dryRun = true;
-    } else if (argv[i] === '--tokens-and-dns-only') {
-      out.tokensAndDnsOnly = true;
-    } else if (argv[i] === '--skip-sync') {
-      out.skipSync = true;
-    }
-  }
-  return out;
+export function parseCliArgs(argv = process.argv.slice(2), env = process.env) {
+  return parseStrictArgs(argv, {
+    config: { type: 'string', default: 'config/mcp-portal.local.json' },
+    'dry-run': { type: 'boolean', default: false },
+    'tokens-and-dns-only': { type: 'boolean', default: false },
+    'skip-sync': { type: 'boolean', default: false },
+    'created-tokens-out': { type: 'string' },
+  }, USAGE, env);
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
+  const args = parseCliArgs();
+  if (args.help) return console.log(USAGE);
   const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
   if (!apiToken) {
     console.error('CLOUDFLARE_API_TOKEN environment variable is required.');
@@ -675,8 +682,8 @@ async function main() {
   const rawConfig = JSON.parse(readFileSync(configPath, 'utf8'));
 
   let onServiceTokenCreated = null;
-  if (args.createdTokensOut && !args.dryRun) {
-    const outPath = path.resolve(process.cwd(), args.createdTokensOut);
+  if (args['created-tokens-out'] && !args['dry-run']) {
+    const outPath = path.resolve(process.cwd(), args['created-tokens-out']);
     // Refuse to overwrite a file that may still hold secrets from a previous run.
     if (existsSync(outPath)) {
       throw new Error(`${outPath} already exists. Move its secrets to 1Password and delete it before re-running.`);
@@ -698,9 +705,9 @@ async function main() {
 
   const result = await reconcileMcpPortal(rawConfig, {
     apiToken,
-    dryRun: args.dryRun,
-    tokensAndDnsOnly: args.tokensAndDnsOnly,
-    skipSync: args.skipSync,
+    dryRun: args['dry-run'],
+    tokensAndDnsOnly: args['tokens-and-dns-only'],
+    skipSync: args['skip-sync'],
     onServiceTokenCreated,
   });
 

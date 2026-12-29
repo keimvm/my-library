@@ -9,6 +9,7 @@
  * - Place menus beside their control or pointer, and share them between documents, scopes and headings.
  * - Show the selected row's complete summary and tags without opening or marking its document.
  * - Offer the documents before and after the open one, for which a phone's bar has no room.
+ * - Let the list handle arrow keys while WebKit still has focus in a closed menu.
  */
 function setupMenus({ $, small }) {
   const EDGE = 8;
@@ -54,7 +55,7 @@ function setupMenus({ $, small }) {
 
   for (const dialog of [$('row-menu'), $('app-menu'), $('choice-menu')]) {
     dialog.addEventListener('keydown', (event) => {
-      if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+      if (!dialog.open || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
       const items = usable(dialog);
       const index = items.indexOf(document.activeElement);

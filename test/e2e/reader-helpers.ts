@@ -54,9 +54,8 @@ export const setVisible = (page: Page, visible: boolean) => page.evaluate((state
 }, visible ? 'visible' : 'hidden');
 /** A request that is held until the test lets it go. */
 export function gate() {
-  let open = () => {};
-  const passed = new Promise<void>((resolve) => { open = resolve; });
-  return { open: () => open(), passed };
+  const { promise: passed, resolve: open } = Promise.withResolvers<void>();
+  return { open, passed };
 }
 /** One step back can also be one within the document, which `page.goBack()` would wait for in vain. */
 export const stepBack = (page: Page) => page.evaluate(() => history.back());

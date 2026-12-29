@@ -184,10 +184,6 @@ export function prepareHtmlEdits(edits: unknown): (html: string) => string {
   return (html) => replaceHtml(html, normalized);
 }
 
-export function applyHtmlEdits(html: string, edits: DocumentHtmlEdit[]): string {
-  return prepareHtmlEdits(edits)(html);
-}
-
 /**
  * Applies ordered exact-substring replacements atomically in memory.
  * Rejects the entire batch if any `oldStr` does not match exactly once.

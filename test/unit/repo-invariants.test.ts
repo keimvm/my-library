@@ -361,12 +361,6 @@ test('INV-04 opening a document keeps it unread; a read form for an older versio
 // INV-05 Write SQL never touches trashed documents; only trashed rows are ever deleted
 // ---------------------------------------------------------------------------------------------
 
-/** SQL statements that intentionally run without a `deleted_at` predicate, with the reason. */
-const UPDATE_WITHOUT_TRASH_GUARD: Record<string, string> = {
-  // Search index backfill for rows migrated before 0003; harmless on trashed rows.
-  "UPDATE documents SET search_meta = ?, search_text = ? WHERE id = ? AND search_meta = ''": 'index backfill',
-};
-
 function sqlStatements(code: string, verb: RegExp): string[] {
   const statements: string[] = [];
   for (const literal of code.matchAll(/(['`])((?:\\.|(?!\1)[\s\S])*?)\1/g)) {
@@ -383,7 +377,6 @@ test('INV-05 every UPDATE on documents checks deleted_at, and DELETE only remove
     const code = stripComments(read(rel));
     for (const sql of sqlStatements(code, /^UPDATE documents\b/i)) {
       updates += 1;
-      if (Object.hasOwn(UPDATE_WITHOUT_TRASH_GUARD, sql)) continue;
       assert.match(sql.split(/\bWHERE\b/i)[1] ?? '', /\bdeleted_at\b/, `${rel}: "${sql}" must filter on deleted_at`);
     }
     for (const sql of sqlStatements(code, /^DELETE FROM documents\b/i)) {

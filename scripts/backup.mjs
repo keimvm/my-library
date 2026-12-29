@@ -11,10 +11,6 @@
  *
  * Uses the Wrangler login (or CLOUDFLARE_API_TOKEN) of the current shell. Read-only on Cloudflare.
  *
- * Usage:
- *   node scripts/backup.mjs [--out backups/<YYYYMMDD-HHMMSS>] \
- *     [--database my-library-db] [--bucket my-library-documents]
- *
  * Output layout:
  *   <out>/my-library-db.sql
  *   <out>/r2-objects/<r2_key>      (e.g. r2-objects/docs/<id>/v3-xxxx.html)
@@ -26,32 +22,30 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseStrictArgs } from './cli-args.mjs';
 
+const USAGE = `使い方: node scripts/backup.mjs [--out <dir>] [--database <name>] [--bucket <name>]
+  --out       まだ存在しない出力先（既定は backups/<YYYYMMDD-HHMMSS>）
+  --database  D1 の名前（既定は my-library-db）
+  --bucket    R2 バケットの名前（既定は my-library-documents）
+npm から実行するときは npm run backup -- --out <dir> のように -- を挟みます。`;
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const wranglerBin = path.join(repoRoot, 'node_modules', '.bin', 'wrangler');
 const wranglerConfig = path.join(repoRoot, 'src', 'workers', 'admin', 'wrangler.production.jsonc');
-
-function parseArgs(argv) {
-  const opts = {};
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (!arg.startsWith('--')) continue;
-    const next = argv[i + 1];
-    if (next === undefined || next.startsWith('--')) {
-      opts[arg.slice(2)] = true;
-    } else {
-      opts[arg.slice(2)] = next;
-      i += 1;
-    }
-  }
-  return opts;
-}
 
 function timestamp() {
   const now = new Date();
   const pad = (n) => String(n).padStart(2, '0');
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-`
     + `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+
+export function parseCliArgs(argv = process.argv.slice(2), env = process.env) {
+  return parseStrictArgs(argv, {
+    out: { type: 'string', default: path.join('backups', timestamp()) },
+    database: { type: 'string', default: 'my-library-db' },
+    bucket: { type: 'string', default: 'my-library-documents' },
+  }, USAGE, env);
 }
 
 export function wrangler(args, options = {}) {
@@ -101,11 +95,10 @@ export function fileSha256(file) {
 }
 
 function main() {
+  const { help, out, database, bucket } = parseCliArgs();
+  if (help) return console.log(USAGE);
   process.umask(0o077);
-  const opts = parseArgs(process.argv.slice(2));
-  const database = typeof opts.database === 'string' ? opts.database : 'my-library-db';
-  const bucket = typeof opts.bucket === 'string' ? opts.bucket : 'my-library-documents';
-  const outDir = path.resolve(repoRoot, typeof opts.out === 'string' ? opts.out : path.join('backups', timestamp()));
+  const outDir = path.resolve(repoRoot, out);
   const objectsDir = path.join(outDir, 'r2-objects');
   mkdirSync(path.dirname(outDir), { recursive: true });
   mkdirSync(outDir, { mode: 0o700 });

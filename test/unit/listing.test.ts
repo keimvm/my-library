@@ -24,23 +24,18 @@ test('recent documents use one ordered index scan and still support project and 
 
   const prepare = t.mock.method(db, 'prepare');
   db.calls = 0;
-  const recent = await listDocuments(env.DB, env.VIEWER_ORIGIN, { includeProjects: false, limit: 1 });
+  const recent = await listDocuments(env.DB, env.DOCUMENTS_BUCKET, env.VIEWER_ORIGIN, { limit: 1 });
   assert.equal(db.calls, 1);
-  assert.deepEqual(recent.projects, []);
-  assert.deepEqual(recent.documents.map((doc) => doc.id), [newer.id]);
+  assert.deepEqual(recent.map((doc) => doc.id), [newer.id]);
   const [sql] = prepare.mock.calls.at(-1)!.arguments;
   const plan = db.sql.prepare('EXPLAIN QUERY PLAN ' + sql).all(1).map((row) => row.detail).join('\n');
   assert.match(plan, /idx_documents_listing/);
   assert.doesNotMatch(plan, /TEMP B-TREE/);
 
   const filters = { query: 'project 本文 ＭＩＸＥＤ 資料 本文', projectName: 'Project', tags: ['資料'] };
-  const full = await listDocuments(env.DB, env.VIEWER_ORIGIN, filters);
-  const compact = await listDocuments(env.DB, env.VIEWER_ORIGIN, { ...filters, includeProjects: false });
-  assert.deepEqual(compact.documents, full.documents);
-  assert.deepEqual(compact.documents.map((doc) => doc.id), [newer.id, older.id]);
-  assert.equal(compact.documents[0].snippet, '本文 MixedCase あり');
-  assert.equal(full.projects[0].documentCount, 2);
-  assert.deepEqual(compact.projects, []);
+  const matches = await listDocuments(env.DB, env.DOCUMENTS_BUCKET, env.VIEWER_ORIGIN, filters);
+  assert.deepEqual(matches.map((doc) => doc.id), [newer.id, older.id]);
+  assert.equal(matches[0].snippet, '本文 MixedCase あり');
 });
 
 test('an unchanged console list revalidates only for the owner and search omits trash', async (t) => {

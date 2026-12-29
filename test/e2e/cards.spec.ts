@@ -124,12 +124,36 @@ test.describe('Grid keyboard and reading column', () => {
     });
   }
 
+  test('a closed menu lets the first arrow key reach the grid', async ({ ownerPage: page }) => {
+    const { project, docs: [doc] } = await publishProject('メニューを閉じた直後', ['先頭の資料']);
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    // WebKit can deliver a key to the menu item before moving focus out of the closed dialog.
+    await page.locator('#choice-menu .menu-item').first().dispatchEvent('keydown', {
+      key: 'ArrowDown', bubbles: true, cancelable: true,
+    });
+    await expect(documentRow(page, doc.document_id).locator('a.row')).toBeFocused();
+  });
+
+  test('upload and move select the current project even when another project is newer', async ({ ownerPage: page }) => {
+    const { project, docs: [doc] } = await publishProject('選択中', ['移動する資料']);
+    await publishProject('別のプロジェクト', ['新しい資料']);
+    await page.goto(ADMIN_ORIGIN);
+    await chooseScope(page, project);
+    await page.locator('#upload-open').click();
+    await expect(page.locator('#upload-project-select')).toHaveValue(project);
+    await page.locator('#upload-cancel').click();
+    await chooseInRowMenu(documentRow(page, doc.document_id), 'move');
+    await expect(page.locator('#move-project-select option:checked')).toHaveText(project);
+  });
+
   test('arrow keys move across the grid and a focused search hit owns its shortcuts', async ({ ownerPage: page }) => {
     const { project, docs } = await publishProject('選択の行き先', ['四番', '三番', '二番', '一番']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
     const [first, second, , fourth] = docs.map(doc => documentRow(page, doc.document_id));
     await page.keyboard.press('ArrowDown');
+    await expect(first.locator('a.row')).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await expect(second.locator('a.row')).toBeFocused();
     await page.keyboard.press('ArrowLeft');

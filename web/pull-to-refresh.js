@@ -7,6 +7,7 @@
  * - Use the reading list palette and ignore gestures in dialogs, also in one that opens during the gesture.
  * - Follow a gesture to its end when the list is drawn again under the finger, and forget one that broke off
  *   or went on with a second finger.
+ * - Add the indicator directly when the deferred console script runs.
  */
 (() => {
   'use strict';
@@ -73,14 +74,7 @@
     </svg>
   `;
 
-  const mount = () => {
-    if (!host.isConnected) document.documentElement.append(host);
-  };
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', mount, { once: true });
-  } else {
-    mount();
-  }
+  document.documentElement.append(host);
 
   // 触った場所を内側から包むスクロール枠。アプリ型のページは本文を overflow-y:auto の枠で
   // スクロールさせるので、ページ全体が先頭でも枠の中は途中まで読み進めていることがある

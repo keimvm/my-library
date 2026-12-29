@@ -8,7 +8,6 @@ import {
   listDocuments,
   getDocumentRowById,
   getDocumentWithContent,
-  listTrashedDocuments,
   moveDocumentProject,
   patchDocumentState,
   purgeExpiredTrash,
@@ -17,9 +16,21 @@ import {
   trashDocument,
   updateDocument,
 } from '../../src/shared/db.js';
+import { projectListQuery } from '../../src/shared/document-queries.js';
+import type { DocumentSummary } from '../../src/shared/types.js';
+import { listOwnerDocuments } from '../../src/workers/admin/listing.js';
 import { createStorage } from './helpers.js';
+import { localOwner } from './local-worker.js';
 
 const VIEWER = 'https://viewer.example';
+
+async function trashPage(DB: D1Database, DOCUMENTS_BUCKET: R2Bucket) {
+  const url = new URL('/api/owner/documents?view=console&filter=trash', localOwner.ADMIN_ORIGIN);
+  const env = { ...localOwner, DB, DOCUMENTS_BUCKET, VIEWER_ORIGIN: VIEWER };
+  const reply = await listOwnerDocuments(new Request(url), env, url);
+  const { trash } = await reply.json() as { trash: DocumentSummary[] };
+  return trash;
+}
 
 test('deleteDocumentWithTitleCheck only purges trashed documents, rejects mismatched title, and removes D1 + R2 on match', async (t) => {
   const { db, r2, d1, bucket } = createStorage(t);
@@ -121,7 +132,7 @@ test('trashDocument hides a document everywhere but keeps it restorable with its
     html: '<html><body>trash-body</body></html>',
     tags: ['keep'],
   });
-  await patchDocumentState(d1, VIEWER, created.id, { isFavorite: true, isRead: true });
+  await patchDocumentState(d1, VIEWER, created.id, { isFavorite: true, isRead: true, readUpdatedAt: created.updatedAt });
 
   // A stale version can't be trashed.
   await assert.rejects(
@@ -138,10 +149,9 @@ test('trashDocument hides a document everywhere but keeps it restorable with its
   assert.equal(r2.objects.size, 1, 'R2 object stays while the document is in the trash');
 
   // Hidden from list, search, projects, MCP reads, and every write path.
-  const listed = await listDocuments(d1, VIEWER);
-  assert.deepEqual(listed.documents, []);
-  assert.deepEqual(listed.projects, []);
-  assert.deepEqual((await listDocuments(d1, VIEWER, { query: 'trash-body' })).documents, []);
+  assert.deepEqual(await listDocuments(d1, bucket, VIEWER), []);
+  assert.deepEqual((await projectListQuery(d1, false).all()).results, []);
+  assert.deepEqual(await listDocuments(d1, bucket, VIEWER, { query: 'trash-body' }), []);
   assert.equal(await getDocumentRowById(d1, created.id), null);
   assert.ok(await getDocumentRowById(d1, created.id, { includeTrashed: true }));
   await assert.rejects(() => getDocumentWithContent(d1, bucket, VIEWER, created.id), (err) => err instanceof HttpError && err.status === 404);
@@ -158,7 +168,7 @@ test('trashDocument hides a document everywhere but keeps it restorable with its
   await assert.rejects(() => trashDocument(d1, VIEWER, created.id), (err) => err instanceof HttpError && err.status === 404);
   assert.equal(db.doc(created.id)?.is_favorite, 1, 'state is untouched while trashed');
 
-  const trash = await listTrashedDocuments(d1, VIEWER);
+  const trash = await trashPage(d1, bucket);
   assert.deepEqual(trash.map((doc) => doc.id), [created.id]);
 
   // Restore brings back the same URL, project, tags, and states.
@@ -170,8 +180,8 @@ test('trashDocument hides a document everywhere but keeps it restorable with its
   assert.equal(restored.isFavorite, true);
   assert.equal(restored.isRead, true);
   assert.equal(restored.deletedAt, null);
-  assert.deepEqual((await listDocuments(d1, VIEWER, { query: 'trash-body' })).documents.map((doc) => doc.id), [created.id]);
-  assert.deepEqual(await listTrashedDocuments(d1, VIEWER), []);
+  assert.deepEqual((await listDocuments(d1, bucket, VIEWER, { query: 'trash-body' })).map((doc) => doc.id), [created.id]);
+  assert.deepEqual(await trashPage(d1, bucket), []);
   await assert.rejects(restore, (err) => err instanceof HttpError && err.status === 404);
 });
 
@@ -191,13 +201,13 @@ test('undo stays bound to the original trash write if another tab restores and r
   };
 
   const first = await trashDocument(d1, VIEWER, id, version);
-  const [second] = await listTrashedDocuments(d1, VIEWER);
+  const [second] = await trashPage(d1, bucket);
   assert.equal(first.trashGeneration, 1);
   assert.equal(second.trashGeneration, 2);
   assert.equal(first.deletedAt, second.deletedAt);
   assert.equal(first.version, second.version);
   await assert.rejects(restoreDocument(d1, VIEWER, id, first.version, first.trashGeneration), { status: 409 });
-  assert.deepEqual(await listTrashedDocuments(d1, VIEWER), [second]);
+  assert.deepEqual(await trashPage(d1, bucket), [second]);
   assert.deepEqual([...r2.objects.values()], ['<p>same revision</p>']);
   const restored = await restoreDocument(d1, VIEWER, id, second.version, second.trashGeneration);
   assert.equal(restored.deletedAt, null);

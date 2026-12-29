@@ -86,7 +86,7 @@ export function extractSearchText(html: string): string {
 }
 
 /** Unicode normalization shared by stored search columns and search queries. */
-export function normalizeForSearch(text: string): string {
+function normalizeForSearch(text: string): string {
   return text.normalize('NFKC');
 }
 

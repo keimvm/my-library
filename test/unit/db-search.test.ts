@@ -7,37 +7,42 @@ import {
   moveDocumentProject,
   trashDocument,
 } from '../../src/shared/db.js';
+import { projectListQuery } from '../../src/shared/document-queries.js';
+import { backfillSearchIndex } from '../../src/shared/document-search.js';
 import { buildSearchSnippet, tokenizeSearchQuery } from '../../src/shared/html.js';
+import type { ProjectSummary } from '../../src/shared/types.js';
 import { createStorage } from './helpers.js';
 
 const VIEWER = 'https://viewer.example';
 
 test('search matches full-width / half-width forms in title, summary, project, and backfilled legacy rows', async (t) => {
-  const { db, d1, bucket } = createStorage(t);
+  const { db, d1, bucket, r2 } = createStorage(t);
   const created = await createDocument(d1, bucket, VIEWER, {
     project: 'Ｐｒｏｊｅｃｔ',
     title: 'ＡＢＣ レポート',
     summary: 'ｶﾀｶﾅ の概要',
-    html: '<html><body>本文</body></html>',
+    html: '<html><body>ﾃｽﾄ本文</body></html>',
   });
   const search = async (query: string) =>
-    (await listDocuments(d1, VIEWER, { query })).documents.map((doc) => doc.id);
+    (await listDocuments(d1, bucket, VIEWER, { query })).map((doc) => doc.id);
 
   assert.deepEqual(await search('ＡＢＣ'), [created.id]);
   assert.deepEqual(await search('abc'), [created.id]);
   assert.deepEqual(await search('カタカナ'), [created.id]);
   assert.deepEqual(await search('project'), [created.id]);
   // search_text is selected only for keyword searches, and still feeds the body snippet.
-  const [hit] = (await listDocuments(d1, VIEWER, { query: '本文' })).documents;
+  const [hit] = await listDocuments(d1, bucket, VIEWER, { query: '本文' });
   assert.match(hit?.snippet ?? '', /本文/);
 
-  // A row written before migration 0003 (search_meta = '', raw search_text) is normalized on search.
+  // Rows from before 0003 have neither of the index keys added in 0007 and 0010.
   db.sql.prepare(
-    "UPDATE documents SET title = 'ＸＹＺ', summary = '', search_meta = '', search_text = 'ﾃｽﾄ本文' WHERE id = ?",
+    `UPDATE documents SET title = 'ＸＹＺ', summary = '', search_meta = '', search_text = 'ﾃｽﾄ本文',
+       search_indexed_key = NULL, search_lower_key = NULL WHERE id = ?`,
   ).run(created.id);
   assert.deepEqual(await search('xyz'), [created.id]);
   assert.deepEqual(await search('テスト'), [created.id]);
   assert.equal(db.doc(created.id)?.search_text, 'テスト本文');
+  assert.equal(r2.getCount, 1);
 });
 
 test('project filter matches full-width / half-width names, and projects emptied by move or delete are hidden', async (t) => {
@@ -52,13 +57,13 @@ test('project filter matches full-width / half-width names, and projects emptied
   const beta = await create('Beta', 'B');
 
   const byProject = async (projectName: string) =>
-    (await listDocuments(d1, VIEWER, { projectName })).documents.map((doc) => doc.id);
+    (await listDocuments(d1, bucket, VIEWER, { projectName })).map((doc) => doc.id);
   assert.deepEqual(await byProject('project alpha'), [alpha.id]);
   assert.deepEqual(await byProject('ＰＲＯＪＥＣＴ　ＡＬＰＨＡ'), [alpha.id]);
   assert.deepEqual(await byProject('Missing'), []);
 
   const projectNames = async () =>
-    (await listDocuments(d1, VIEWER)).projects.map((p) => `${p.name}:${p.documentCount}`).sort();
+    (await projectListQuery(d1, false).all<ProjectSummary>()).results.map((p) => `${p.name}:${p.documentCount}`).sort();
   assert.deepEqual(await projectNames(), ['Beta:1', 'Ｐｒｏｊｅｃｔ Alpha:1']);
 
   await moveDocumentProject(d1, VIEWER, alpha.id, { projectName: 'Beta' });
@@ -106,25 +111,26 @@ test('search reads only a window of the body for snippets, yet builds the same s
 
   for (const [query, key] of [['deepmatch', 'deep'], ['lead', 'head'], ['TAIL', 'tail'], ['first second', 'multi']] as const) {
     rowsTextLength = 0;
-    const { documents } = await listDocuments(d1, VIEWER, { query });
+    const documents = await listDocuments(d1, bucket, VIEWER, { query });
     assert.deepEqual(documents.map((doc) => doc.id), [ids[key]], query);
     assert.equal(documents[0].snippet, buildSearchSnippet(fullText(ids[key]), tokenizeSearchQuery(query)), query);
     assert.ok(rowsTextLength <= 300, `${query}: read ${rowsTextLength} chars of search_text`);
   }
 
   // A match only in the summary leaves the body window empty and falls back to the summary.
-  const { documents } = await listDocuments(d1, VIEWER, { query: 'titleonly' });
+  const documents = await listDocuments(d1, bucket, VIEWER, { query: 'titleonly' });
   assert.equal(documents.length, 4);
   for (const doc of documents) assert.match(doc.snippet ?? '', /TitleOnly/);
 });
 
-test('the search backfill check reads only pending rows through the partial index', (t) => {
-  const { db } = createStorage(t);
-  const plan = db.sql
-    .prepare("EXPLAIN QUERY PLAN SELECT id, title, summary, search_text FROM documents WHERE search_meta = '' LIMIT ?")
-    .all(25)
-    .map((row) => String((row as { detail: string }).detail));
-  assert.ok(plan.some((detail) => detail.includes('idx_documents_search_pending')), plan.join('\n'));
+test('the search backfill walks the pending index in retry order without sorting', async (t) => {
+  const { db, d1, bucket } = createStorage(t);
+  const prepare = t.mock.method(db, 'prepare');
+  await backfillSearchIndex(d1, bucket);
+  const [sql] = prepare.mock.calls[0].arguments;
+  const plan = db.sql.prepare('EXPLAIN QUERY PLAN ' + sql).all().map((row) => row.detail).join('\n');
+  assert.match(plan, /idx_documents_search_lower_rebuild/);
+  assert.doesNotMatch(plan, /TEMP B-TREE/);
 });
 
 test('search binds a bounded number of parameters however many projects match', async (t) => {
@@ -133,8 +139,8 @@ test('search binds a bounded number of parameters however many projects match', 
     await createDocument(d1, bucket, VIEWER, { project: `生成AI ${i}`, title: 'doc', html: '<p>sample</p>' });
   }
   db.maxBoundParams = 0;
-  assert.equal((await listDocuments(d1, VIEWER, { query: '生成 AI' })).documents.length, 120);
-  assert.equal((await listDocuments(d1, VIEWER, { query: 'AI', limit: 10 })).documents.length, 10);
-  assert.equal((await listDocuments(d1, VIEWER, { projectName: '生成ＡＩ 7' })).documents.length, 1);
+  assert.equal((await listDocuments(d1, bucket, VIEWER, { query: '生成 AI' })).length, 120);
+  assert.equal((await listDocuments(d1, bucket, VIEWER, { query: 'AI', limit: 10 })).length, 10);
+  assert.equal((await listDocuments(d1, bucket, VIEWER, { projectName: '生成ＡＩ 7' })).length, 1);
   assert.ok(db.maxBoundParams <= 100, `bound ${db.maxBoundParams} parameters`);
 });

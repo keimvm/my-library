@@ -8,6 +8,7 @@
  * - Offer to undo a move, and to try again when that fails.
  * - Identify retries explicitly so the document's undo queue can discard superseded destinations.
  * - Mention a cancelled removal in the notice for the move it was waiting for.
+ * - Build the destination options with the Option constructor.
  */
 function setupProjectMoves({ $, api, isRefused, replaceDocInState, showToast, perform, noteUndo, getProjects }) {
   const moveBackdrop = $('move-modal-backdrop');
@@ -23,11 +24,7 @@ function setupProjectMoves({ $, api, isRefused, replaceDocInState, showToast, pe
     $('move-modal-desc').textContent = `「${doc.title}」の移動先プロジェクトを選びます。移動しても閲覧URLは変わりません。`;
     moveSelect.replaceChildren();
     for (const proj of getProjects()) {
-      const opt = document.createElement('option');
-      opt.value = proj.id;
-      opt.textContent = proj.name;
-      if (proj.id === doc.projectId) opt.selected = true;
-      moveSelect.append(opt);
+      moveSelect.append(new Option(proj.name, proj.id, false, proj.id === doc.projectId));
     }
     moveNewInput.value = '';
     moveError.textContent = '';

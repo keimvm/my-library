@@ -53,6 +53,16 @@ async function holdList(page: Page, match: string | ((url: URL) => boolean) = li
   return { requested: requested.passed, release: release.open };
 }
 
+async function reloadWhileEndingSearch(page: Page) {
+  const list = await holdList(page, url => url.href.startsWith(`${ADMIN_ORIGIN}/api/owner/documents?`)
+    && url.searchParams.has('projectId') && !url.searchParams.has('q'));
+  await (await searchField(page)).fill('');
+  await list.requested;
+  await expect(page.locator('#tiles')).toHaveAttribute('aria-busy', 'true');
+  await page.reload();
+  list.release();
+}
+
 async function checkSelection(page: Page, inGrid: boolean, chosen: Doc, next: Doc) {
   await listed(page);
   const row = documentRow(page, chosen.id);
@@ -276,17 +286,7 @@ test.describe('The place in the list', () => {
     if (!isMobile) await expect(openTitle(page)).toHaveText(docs[52].title);
     await chooseInRowMenu(documentRow(page, docs[3].id), 'delete');
     await expect(toast(page)).toContainText('ゴミ箱に移動しました');
-    const answer = gate();
-    await page.route(listRequests, async (route) => {
-      await answer.passed;
-      await route.continue().catch(() => {});
-    });
-    await (await searchField(page)).fill('');
-    await expect(page.locator('#tiles')).toHaveAttribute('aria-busy', 'true');
-    await page.waitForTimeout(300);
-    await page.unroute(listRequests);
-    await page.reload();
-    answer.open();
+    await reloadWhileEndingSearch(page);
     await listed(page);
     await expect(row).toBeInViewport();
     expect(Math.abs(await rowTop(row) - top)).toBeLessThan(80);
@@ -311,17 +311,7 @@ test.describe('The place in the list', () => {
     await page.reload();
     await expect(page.locator('#q')).toHaveValue(oldest.title);
     await expect(page.locator('.row-wrap')).toHaveCount(1);
-    const answer = gate();
-    await page.route(listRequests, async (route) => {
-      await answer.passed;
-      await route.continue().catch(() => {});
-    });
-    await (await searchField(page)).fill('');
-    await expect(page.locator('#tiles')).toHaveAttribute('aria-busy', 'true');
-    await page.waitForTimeout(300);
-    await page.unroute(listRequests);
-    await page.reload();
-    answer.open();
+    await reloadWhileEndingSearch(page);
     await expect(row).toBeInViewport();
     await expect(row).toHaveClass(/now/);
   });

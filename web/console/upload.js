@@ -6,6 +6,7 @@
  * Modifications for My Library (2026):
  * - Separate HTML and PDF uploads, retain UTF-8 BOMs and isolate file reads and retries by dialog.
  * - Open the document that was just added or replaced.
+ * - Build the project options with the Option constructor.
  */
 function setupUploads({ $, api, loadDocuments, showSaved, showToast, anyModalOpen, getProjects, getProjectId }) {
   const { uploadLimitMb, pdfLimitMb } = document.documentElement.dataset;
@@ -197,16 +198,9 @@ function setupUploads({ $, api, loadDocuments, showSaved, showToast, anyModalOpe
       uploadProjectSelectWrap.hidden = false;
       const focusedId = getProjectId();
       for (const proj of allProjects) {
-        const opt = document.createElement('option');
-        opt.value = proj.name;
-        opt.textContent = proj.name;
-        if (proj.id === focusedId) opt.selected = true;
-        uploadProjectSelect.append(opt);
+        uploadProjectSelect.append(new Option(proj.name, proj.name, false, proj.id === focusedId));
       }
-      const newOpt = document.createElement('option');
-      newOpt.value = NEW_PROJECT_OPTION;
-      newOpt.textContent = '＋ 新しいプロジェクト';
-      uploadProjectSelect.append(newOpt);
+      uploadProjectSelect.append(new Option('＋ 新しいプロジェクト', NEW_PROJECT_OPTION));
     } else {
       uploadProjectSelectWrap.hidden = true;
     }

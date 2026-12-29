@@ -64,6 +64,20 @@ test('validateMcpPortalConfig rejects invalid zone ownership, underscores in ser
   assert.throws(() => validateMcpPortalConfig(unknownToken), /unknown localAgentServiceToken/);
 });
 
+test('Portal settings preserve explicit restrictions and reject mistyped lists and switches', () => {
+  const config = makeValidPortalConfig();
+  const withServer = (fields: Record<string, unknown>) =>
+    validateMcpPortalConfig({ ...config, servers: [{ ...config.servers[0], ...fields }] });
+  const limits = { defaultDisabled: true, updatedTools: [{ name: 'a', enabled: false }], updatedPrompts: [] };
+  assert.partialDeepStrictEqual(withServer(limits).servers[0], limits);
+  for (const key of ['updatedTools', 'updatedPrompts', 'onBehalf', 'defaultDisabled', 'secureWebGateway']) {
+    assert.throws(() => withServer({ [key]: 'false' }), new RegExp(key));
+  }
+  assert.throws(() => validateMcpPortalConfig({ ...config, localAgentServiceTokens: {} }), /localAgentServiceTokens.*配列/);
+  const portal = { ...config.portal, secureWebGateway: 1 };
+  assert.throws(() => validateMcpPortalConfig({ ...config, portal }), /portal\.secureWebGateway.*true/);
+});
+
 function portalMock() {
   const access = accessAppsMock('/access/apps');
   const state = {
@@ -146,9 +160,18 @@ function portalMock() {
   return { state, fetchImpl };
 }
 
+function assertAgentTokens(state: ReturnType<typeof portalMock>['state'], type: 'mcp' | 'mcp_portal', names: readonly string[]) {
+  const app = state.apps.find((a) => a.type === type)!;
+  const policies = state.policies.get(String(app.id))!.filter((p) => p.decision === 'non_identity');
+  const includes = names.map((name) => ({ service_token: { token_id: state.serviceTokens.find((t) => t.name === name)!.id } }));
+  assert.deepEqual(policies.map((p) => p.include), names.length ? [includes] : []);
+}
+
 test('reconcileMcpPortal provisions DNS, Service Tokens, MCP Server, Portal, Access apps/policies, and is idempotent', async () => {
   const { state, fetchImpl } = portalMock();
   const config = makeValidPortalConfig();
+  // The server admits fewer local agents than the Portal, so mixing up the two policies is visible.
+  config.servers[0].allowedLocalAgentTokens = ['mcp-portal-claude-code'];
 
   // Creating a Service Token without a place to save its one-time secret is refused before any POST.
   await assert.rejects(
@@ -205,13 +228,9 @@ test('reconcileMcpPortal provisions DNS, Service Tokens, MCP Server, Portal, Acc
   assert.equal(state.policies.get(String(portalApp.id))?.length, 2);
   const serverApp = state.apps.find((a) => a.type === 'mcp')!;
   assert.equal(state.policies.get(String(serverApp.id))?.length, 2);
-  // Origin service token must NOT be granted access to the portal or server apps!
-  const portalSvcPol = state.policies.get(String(portalApp.id))!.find((p) => p.decision === 'non_identity')!;
-  const includedIds = (portalSvcPol.include as Array<{ service_token: { token_id: string } }>).map(
-    (r) => r.service_token.token_id,
-  );
-  assert.equal(includedIds.includes(originSecret.id), false);
-  assert.equal(includedIds.length, 2);
+  // The Portal admits every local agent and the server only its own list. Neither admits the Origin token.
+  assertAgentTokens(state, 'mcp_portal', ['mcp-portal-codex', 'mcp-portal-claude-code']);
+  assertAgentTokens(state, 'mcp', ['mcp-portal-claude-code']);
   assert.deepEqual(state.syncCalls, ['my-library']);
   assert.ok('sync' in applied.summary);
   assert.equal(applied.summary.sync?.['my-library'].status, 'ready');
@@ -278,4 +297,43 @@ test('reconcileMcpPortal hands each new Service Token secret to the caller befor
     /MY_LIBRARY_MCP_PORTAL_TOKEN/,
   );
   assert.deepEqual(saved, ['cfast_secret_1', 'cfast_secret_2', 'cfast_secret_3']);
+});
+
+test('allowedLocalAgentTokens defaults to every local agent, [] admits none, and other types stop before any request', async () => {
+  const all = ['mcp-portal-codex', 'mcp-portal-claude-code'];
+  const configWith = (allowed: unknown) => {
+    const config = makeValidPortalConfig();
+    Object.assign(config.servers[0], { allowedLocalAgentTokens: allowed });
+    return config;
+  };
+  for (const [allowed, expected] of [
+    [undefined, all],
+    [null, all],
+    [['mcp-portal-codex'], ['mcp-portal-codex']],
+    [[], []],
+  ] as const) {
+    const { state, fetchImpl } = portalMock();
+    await reconcileMcpPortal(configWith(allowed), {
+      apiToken: 'cf-token',
+      env: { MY_LIBRARY_MCP_PORTAL_TOKEN: 'origin-portal-secret-xyz' },
+      fetchImpl,
+      onServiceTokenCreated: () => {},
+    });
+    assertAgentTokens(state, 'mcp', expected);
+    assertAgentTokens(state, 'mcp_portal', all);
+  }
+
+  const fetchImpl: typeof fetch = async () => assert.fail('no request may be sent');
+  for (const invalid of ['mcp-portal-codex', '', { name: 'mcp-portal-codex' }, true, false, 0]) {
+    await assert.rejects(reconcileMcpPortal(configWith(invalid), { apiToken: 'cf-token', fetchImpl }), /allowedLocalAgentTokens.*配列/);
+  }
+});
+
+test('an Origin Service Token that shares a name with a local agent token stops before any request', async () => {
+  const config = makeValidPortalConfig();
+  // Compared after trimming, as the tokens are looked up by their trimmed names.
+  config.servers[0].originServiceTokenName = ' mcp-portal-codex ';
+  config.servers[0].allowedLocalAgentTokens = ['mcp-portal-claude-code'];
+  const fetchImpl: typeof fetch = async () => assert.fail('no request may be sent');
+  await assert.rejects(reconcileMcpPortal(config, { apiToken: 'cf-token', fetchImpl }), /originServiceTokenName.*異なる名前/);
 });

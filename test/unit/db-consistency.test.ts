@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  applyHtmlEdits,
   createDocument,
   editDocument,
   HttpError,
@@ -12,6 +11,7 @@ import {
   purgeExpiredTrash,
   updateDocument,
 } from '../../src/shared/db.js';
+import { prepareHtmlEdits } from '../../src/shared/document-input.js';
 import { samplePdf } from '../pdf.js';
 import { createStorage, type MemoryR2, type SqliteD1 } from './helpers.js';
 
@@ -226,11 +226,19 @@ test('patchDocumentState only touches the fields present in the patch', async (t
   });
   await Promise.all([
     patchDocumentState(d1, VIEWER, created.id, { isFavorite: true }),
-    patchDocumentState(d1, VIEWER, created.id, { isRead: true }),
+    patchDocumentState(d1, VIEWER, created.id, { isRead: true, readUpdatedAt: created.updatedAt }),
   ]);
   const row = db.doc(created.id)!;
   assert.equal(row.is_favorite, 1);
   assert.equal(row.read_version_at, row.updated_at);
+  assert.ok(row.read_state_at);
+
+  db.sql.prepare('UPDATE documents SET read_state_at = NULL WHERE id = ?').run(created.id);
+  await patchDocumentState(d1, VIEWER, created.id, { isRead: false });
+  const unread = db.doc(created.id)!;
+  assert.equal(unread.is_favorite, 1);
+  assert.equal(unread.read_version_at, null);
+  assert.ok(unread.read_state_at);
 
   await assert.rejects(
     () => patchDocumentState(d1, VIEWER, 'missing-doc', { isFavorite: true }),
@@ -311,44 +319,27 @@ test('a conflicting metadata update leaves the tag index of the winning update i
     (err) => err instanceof HttpError && err.status === 409,
   );
   assert.deepEqual(tagsOf(db, created.id), ['winner']);
-  const found = await listDocuments(d1, VIEWER, { query: 'loser' });
-  assert.equal(found.documents.length, 0);
+  const found = await listDocuments(d1, bucket, VIEWER, { query: 'loser' });
+  assert.equal(found.length, 0);
 });
 
-test('applyHtmlEdits applies ordered literal replacements and rejects missing, duplicate, or invalid edits', () => {
+test('prepareHtmlEdits applies ordered literal replacements and rejects missing, duplicate, or invalid edits', () => {
   const original = '<html><body><h1>旧見出し</h1><p>金額は100円です。</p><p>aa</p></body></html>';
-  const edited = applyHtmlEdits(original, [
+  const edited = prepareHtmlEdits([
     { oldStr: '<h1>旧見出し</h1>', newStr: '<h1>新見出し</h1>' },
     // Verify `$&`, `$$`, `$1` are inserted literally (not interpreted as String.replace patterns).
     { oldStr: '100円', newStr: '$100 ($& / $$)' },
-  ]);
+  ])(original);
   assert.equal(edited, '<html><body><h1>新見出し</h1><p>金額は$100 ($& / $$)です。</p><p>aa</p></body></html>');
 
-  assert.throws(
-    () => applyHtmlEdits(original, []),
-    (err) => err instanceof HttpError && err.status === 400,
-  );
-  assert.throws(
-    () => applyHtmlEdits(original, [{ oldStr: '', newStr: 'x' }]),
-    (err) => err instanceof HttpError && err.status === 400,
-  );
-  assert.throws(
-    () => applyHtmlEdits(original, [{ oldStr: '旧見出し', newStr: '旧見出し' }]),
-    (err) => err instanceof HttpError && err.status === 400,
-  );
-  assert.throws(
-    () => applyHtmlEdits(original, [{ oldStr: '存在しない語', newStr: '置換' }]),
-    (err) => err instanceof HttpError && err.status === 400,
-  );
-  // Ambiguous (matches multiple times, including overlapping matches like "a" in "aa").
-  assert.throws(
-    () => applyHtmlEdits(original, [{ oldStr: '<p>', newStr: '<p class="x">' }]),
-    (err) => err instanceof HttpError && err.status === 400,
-  );
-  assert.throws(
-    () => applyHtmlEdits('<p>aaa</p>', [{ oldStr: 'aa', newStr: 'bb' }]),
-    (err) => err instanceof HttpError && err.status === 400,
-  );
+  const badEdit = (err: unknown) => err instanceof HttpError && err.status === 400;
+  for (const edits of [[], [{ oldStr: '', newStr: 'x' }], [{ oldStr: '旧見出し', newStr: '旧見出し' }]]) {
+    assert.throws(() => prepareHtmlEdits(edits), badEdit);
+  }
+  for (const [oldStr, html] of [['存在しない語', original], ['<p>', original], ['aa', '<p>aaa</p>']]) {
+    const apply = prepareHtmlEdits([{ oldStr, newStr: '置換' }]);
+    assert.throws(() => apply(html), badEdit);
+  }
 });
 
 test('editDocument applies diffs atomically, enforces expectedVersion, and rolls back on failure', async (t) => {
@@ -363,6 +354,7 @@ test('editDocument applies diffs atomically, enforces expectedVersion, and rolls
   await patchDocumentState(d1, VIEWER, created.id, {
     isFavorite: true,
     isRead: true,
+    readUpdatedAt: created.updatedAt,
   });
   const v1Key = String(db.doc(created.id)?.r2_key);
 
@@ -423,10 +415,10 @@ test('editDocument applies diffs atomically, enforces expectedVersion, and rolls
     '<html><body><h1>第2版</h1><p>改訂キーワードAlpha</p><p>旧キーワードB</p></body></html>',
   );
   assert.equal(db.doc(created.id)?.is_favorite, 1);
-  const hitsNew = await listDocuments(d1, VIEWER, { query: '改訂キーワードAlpha' });
-  assert.equal(hitsNew.documents.length, 1);
-  const hitsOld = await listDocuments(d1, VIEWER, { query: '旧キーワードA' });
-  assert.equal(hitsOld.documents.length, 0);
+  const hitsNew = await listDocuments(d1, bucket, VIEWER, { query: '改訂キーワードAlpha' });
+  assert.equal(hitsNew.length, 1);
+  const hitsOld = await listDocuments(d1, bucket, VIEWER, { query: '旧キーワードA' });
+  assert.equal(hitsOld.length, 0);
 
   // Concurrent write winning before batch commit rejects with 409 and rolls back the new R2 key.
   db.beforeNextBatch = () => updateDocument(d1, bucket, VIEWER, created.id, { tags: ['winner'] });

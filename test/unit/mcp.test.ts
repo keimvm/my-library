@@ -31,18 +31,18 @@ async function createMcpFixture(t: TestContext, options: { subject?: string; env
   });
   const fetchMcp = (request: Request) =>
     handleMcpWorkerFetch(request, env, undefined, { jwksLoader: async () => ownerJwt.jwks });
+  const requestHeaders = {
+    host: 'my-library-mcp.example.workers.dev',
+    'content-type': 'application/json',
+    accept: 'application/json, text/event-stream',
+    'mcp-protocol-version': '2025-03-26',
+    'cf-access-jwt-assertion': ownerJwt.token,
+  };
 
   async function rpc(body: Record<string, unknown>, extraHeaders: Record<string, string> = {}) {
     const response = await fetchMcp(new Request(MCP_URL, {
       method: 'POST',
-      headers: {
-        host: 'my-library-mcp.example.workers.dev',
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        'mcp-protocol-version': '2025-03-26',
-        'cf-access-jwt-assertion': ownerJwt.token,
-        ...extraHeaders,
-      },
+      headers: { ...requestHeaders, ...extraHeaders },
       body: JSON.stringify(body),
     }));
     const json = await parseMcpResponse(response);
@@ -59,7 +59,7 @@ async function createMcpFixture(t: TestContext, options: { subject?: string; env
     };
   };
 
-  return { db, r2, env, ownerJwt, fetchMcp, rpc, callTool };
+  return { db, r2, env, ownerJwt, requestHeaders, fetchMcp, rpc, callTool };
 }
 
 async function parseMcpResponse(response: Response): Promise<Record<string, unknown>> {
@@ -250,8 +250,11 @@ test('MCP tools support publish, idempotency, Japanese search, chunked get, and 
   assert.deepEqual(got.structuredContent?.tags, ['Cloudflare', 'コスト', 'MCP']);
 
   // 5. Simulate user marking read + favorite in Admin Console, then update metadata only via MCP.
+  const shownAt = got.structuredContent?.updated_at;
+  assert.ok(typeof shownAt === 'string');
   await patchDocumentState(env.DB, env.VIEWER_ORIGIN, pubData.document_id, {
     isRead: true,
+    readUpdatedAt: shownAt,
     isFavorite: true,
   });
 
@@ -492,7 +495,7 @@ test('MCP rejects invalid inputs, oversized HTML, rate limit violations, and rol
 });
 
 test('2025-era MCP clients can publish HTML above the SDK default 4 MiB body limit, and bodies above 6 MiB are rejected', async (t) => {
-  const { db, ownerJwt, fetchMcp, rpc } = await createMcpFixture(t, {
+  const { db, requestHeaders, fetchMcp, rpc } = await createMcpFixture(t, {
     env: { MAX_MCP_HTML_BYTES: String(5 * 1024 * 1024) },
   });
 
@@ -520,13 +523,7 @@ test('2025-era MCP clients can publish HTML above the SDK default 4 MiB body lim
   const tooLarge = await fetchMcp(
     new Request(MCP_URL, {
       method: 'POST',
-      headers: {
-        host: 'my-library-mcp.example.workers.dev',
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        'mcp-protocol-version': '2025-03-26',
-        'cf-access-jwt-assertion': ownerJwt.token,
-      },
+      headers: requestHeaders,
       body: stream,
       duplex: 'half',
     } as RequestInit),
@@ -536,18 +533,12 @@ test('2025-era MCP clients can publish HTML above the SDK default 4 MiB body lim
 });
 
 test('MCP accepts Unicode-escaped Japanese HTML within the original file size limit', async (t) => {
-  const { ownerJwt, fetchMcp, r2 } = await createMcpFixture(t, { env: { MAX_MCP_HTML_BYTES: '5242880' } });
+  const { requestHeaders, fetchMcp, r2 } = await createMcpFixture(t, { env: { MAX_MCP_HTML_BYTES: '5242880' } });
   const html = '<p>' + 'あ'.repeat(1_400_000) + '</p>';
   const body = JSON.stringify(toolCall(1, 'publish_html', { title: 'Title', project: 'P', html })).replaceAll('あ', '\\u3042');
   const response = await fetchMcp(new Request(MCP_URL, {
     method: 'POST',
-    headers: {
-      host: 'my-library-mcp.example.workers.dev',
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-      'mcp-protocol-version': '2025-03-26',
-      'cf-access-jwt-assertion': ownerJwt.token,
-    },
+    headers: requestHeaders,
     body,
   }));
   assert.equal(response.status, 200);
