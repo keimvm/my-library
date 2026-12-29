@@ -1,6 +1,7 @@
 import dgram from 'node:dgram';
 import http from 'node:http';
 import os from 'node:os';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 interface TrappedRequest {
   method: string;
@@ -47,6 +48,20 @@ export async function startAttackerTrapServer(): Promise<{
     received,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
+}
+
+export async function expectRefusedNavigation(page: Page, trigger: Locator, origin: string) {
+  // Observe the shell's CSP report. Chromium replaces the blocked frame with an error page.
+  const refused = await page.evaluateHandle(() => {
+    const origins: string[] = [];
+    document.addEventListener('securitypolicyviolation', (event) => {
+      if (event.effectiveDirective === 'frame-src') origins.push(event.blockedURI);
+    });
+    return origins;
+  });
+  // Let evaluate return before the click can destroy its execution context.
+  await trigger.evaluate((el: HTMLElement) => { setTimeout(() => el.click()); }, undefined, { timeout: 3000 });
+  await expect.poll(() => refused.jsonValue()).toEqual([origin]);
 }
 
 /** Records any UDP datagram (e.g. a STUN binding request) on a LAN address the browser can reach. */

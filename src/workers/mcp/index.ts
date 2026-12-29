@@ -215,7 +215,5 @@ export async function handleMcpWorkerFetch(
 }
 
 export default {
-  async fetch(request: Request, env: BaseWorkerEnv, ctx: ExecutionContext): Promise<Response> {
-    return handleMcpWorkerFetch(request, env, ctx);
-  },
+  fetch: handleMcpWorkerFetch,
 } satisfies ExportedHandler<BaseWorkerEnv>;

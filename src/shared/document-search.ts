@@ -1,4 +1,4 @@
-import { alignSearchText, buildSearchMeta, extractSearchText, normalizeForSearch, searchSliceBoundary } from './html.js';
+import { alignSearchText, buildSearchMeta, extractSearchText, searchSliceBoundary } from './html.js';
 import { writeListingBatch } from './listing-revision.js';
 
 // Each UTF-16 unit needs at most three UTF-8 bytes in either column. Even if an
@@ -45,40 +45,27 @@ export function searchChunkStatements(
 }
 
 /** Rebuild a bounded number of older indexes on keyword searches, never on list refreshes. */
-export async function backfillSearchIndex(db: D1Database, bucket?: R2Bucket): Promise<void> {
+export async function backfillSearchIndex(db: D1Database, bucket: R2Bucket): Promise<void> {
+  const needsRebuild = "(search_lower_key IS NOT r2_key OR search_indexed_key IS NOT r2_key OR search_meta = '')";
   const pending = await db.prepare(
-    `SELECT id, version, r2_key, title, summary,
-            CASE WHEN search_indexed_key = r2_key AND search_lower_key = r2_key THEN search_text END AS normalized_source
+    `SELECT id, version, r2_key, title, summary
      FROM documents INDEXED BY idx_documents_search_lower_rebuild
-     WHERE deleted_at IS NULL AND format = 'html'
-       AND (search_lower_key IS NOT r2_key OR search_indexed_key IS NOT r2_key OR search_meta = '')
+     WHERE deleted_at IS NULL AND format = 'html' AND ${needsRebuild}
      ORDER BY search_retries, id LIMIT 4`,
   ).all<{
-    id: string; version: number; r2_key: string; title: string; summary: string; normalized_source: string | null;
+    id: string; version: number; r2_key: string; title: string; summary: string;
   }>();
   for (const row of pending.results) {
-    const meta = buildSearchMeta(row.title, row.summary);
-    if (row.normalized_source !== null) {
-      const text = alignSearchText(normalizeForSearch(row.normalized_source));
-      await writeListingBatch(db, [
-        db.prepare(
-          `UPDATE documents SET search_meta = ?, search_text = ?, search_lower = ?
-           WHERE id = ? AND version = ? AND deleted_at IS NULL AND search_meta = ''`,
-        ).bind(meta, text, searchLower(text), row.id, row.version),
-      ]);
-      continue;
-    }
-    if (!bucket) continue;
     const object = await bucket.get(row.r2_key);
     if (!object) {
       // A missing original must not keep later documents out of every batch.
       await db.prepare(
         `UPDATE documents SET search_retries = search_retries + 1
-         WHERE id = ? AND r2_key = ? AND deleted_at IS NULL
-           AND (search_lower_key IS NOT r2_key OR search_indexed_key IS NOT r2_key)`,
+         WHERE id = ? AND r2_key = ? AND deleted_at IS NULL AND ${needsRebuild}`,
       ).bind(row.id, row.r2_key).run();
       continue;
     }
+    const meta = buildSearchMeta(row.title, row.summary);
     const parts = searchParts(await object.text());
     await writeListingBatch(db, [
       db.prepare(

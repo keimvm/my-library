@@ -1,7 +1,9 @@
 import { expect } from '@playwright/test';
 import { test } from './fixtures.js';
 import { ADMIN_ORIGIN, VIEWER_ORIGIN, documentRow, writeDocument } from './helpers.js';
-import { buildInteractiveAndHostileDoc, startAttackerTrapServer, startUdpTrap, webrtcProbeScript } from './isolation-probes.js';
+import {
+  buildInteractiveAndHostileDoc, expectRefusedNavigation, startAttackerTrapServer, startUdpTrap, webrtcProbeScript,
+} from './isolation-probes.js';
 
 test.describe('Viewer sandbox and interactive mode', () => {
   test('documents using network APIs require consent and stay isolated from HTTP endpoints and the admin API', async ({ newOwnerContext }) => {
@@ -108,15 +110,17 @@ test.describe('Viewer sandbox and interactive mode', () => {
       // Trigger JS self-navigation (window.location.href = attacker), then reload and trigger
       // external link click separately, because Chromium replaces the iframe with a CSP error
       // document as soon as the first blocked navigation attempt fires.
-      await frame.locator('#trigger-self-nav').evaluate((el: HTMLElement) => el.click(), { timeout: 3000 }).catch(() => {});
+      await expectRefusedNavigation(page, frame.locator('#trigger-self-nav'), trap.origin);
       await page.waitForTimeout(400);
 
       // Consent is per view: the reload starts with scripts disabled again.
       await page.reload();
       await expect(page.locator('#document-sandbox')).toHaveAttribute('sandbox', '');
       await enableScripts.click();
+      // The probes run again. Once they are done, only the link can lead to a refused navigation.
+      await expect(frame.locator('#probe-status')).toHaveText('done');
       await expect(frame.locator('#attack-link')).toBeVisible();
-      await frame.locator('#attack-link').evaluate((el: HTMLElement) => el.click(), { timeout: 3000 }).catch(() => {});
+      await expectRefusedNavigation(page, frame.locator('#attack-link'), trap.origin);
       await page.waitForTimeout(400);
 
       // 2. ZERO requests reached the external attacker server across ALL vectors!

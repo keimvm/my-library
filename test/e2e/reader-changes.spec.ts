@@ -14,6 +14,12 @@ const isRead = async (page: Page, id: string) => (await stored(page, id)).isRead
 const isTrashed = async (page: Page, id: string) => Boolean((await stored(page, id)).deletedAt);
 const undoKey = (page: Page) => page.keyboard.press('ControlOrMeta+z');
 
+async function openFromLibrary(page: Page, { document_id, title }: { document_id: string; title: string }) {
+  await page.goto(ADMIN_ORIGIN);
+  await openRow(page, document_id);
+  await onScreen(page, title);
+}
+
 async function moveFromBar(page: Page, name: string) {
   await chooseInBarMenu(page, 'move');
   await page.locator('#move-project-new').fill(name);
@@ -101,9 +107,7 @@ test.describe('On a Mac', () => {
   test('rapid undo waits for the trash and restore before moving, marking and unstarring', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('連続取り消し', ['隣の資料', '整理する資料']);
     const id = doc.document_id;
-    await page.goto(ADMIN_ORIGIN);
-    await openRow(page, doc.document_id);
-    await onScreen(page, doc.title);
+    await openFromLibrary(page, doc);
     await page.keyboard.press('s');
     await chooseInBarMenu(page, 'read-toggle');
     await expect.poll(() => stored(page, id)).toMatchObject({ isRead: true, isFavorite: true });
@@ -145,9 +149,7 @@ test.describe('On a Mac', () => {
 
   test('rapid undo never offers a failed intermediate project after reaching the original one', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('移動一', ['戻す資料']);
-    await page.goto(ADMIN_ORIGIN);
-    await openRow(page, doc.document_id);
-    await onScreen(page, doc.title);
+    await openFromLibrary(page, doc);
     await page.keyboard.press('s');
     await expect.poll(async () => (await stored(page, doc.document_id)).isFavorite).toBe(true);
     for (const name of ['二', '三']) await moveFromBar(page, `${name}-${project}`);
@@ -172,9 +174,7 @@ test.describe('On a Mac', () => {
   test('rapid undo keeps the earlier step available when restoring fails', async ({ ownerPage: page }) => {
     const { docs: [doc] } = await publishProject('復元の再試行', ['隣の資料', 'お気に入りの資料']);
     const id = doc.document_id;
-    await page.goto(ADMIN_ORIGIN);
-    await openRow(page, doc.document_id);
-    await onScreen(page, doc.title);
+    await openFromLibrary(page, doc);
     await page.keyboard.press('s');
     await chooseInBarMenu(page, 'delete');
     await expect(toast(page)).toContainText('ゴミ箱に移動しました');
@@ -199,9 +199,7 @@ test.describe('On a Mac', () => {
   test('both pending undo marks are shown immediately and sent when the page goes away', async ({ ownerPage: page }) => {
     const { docs: [doc] } = await publishProject('終了時の取り消し', ['閉じる前の資料']);
     const id = doc.document_id;
-    await page.goto(ADMIN_ORIGIN);
-    await openRow(page, doc.document_id);
-    await onScreen(page, doc.title);
+    await openFromLibrary(page, doc);
     await page.keyboard.press('s');
     await chooseInBarMenu(page, 'read-toggle');
     await expect.poll(() => stored(page, id)).toMatchObject({ isRead: true, isFavorite: true });
@@ -227,9 +225,7 @@ test.describe('On a Mac', () => {
   test('trash waits for an undo queued behind a move without waiting for its own undo', async ({ ownerPage: page }) => {
     const { project, docs: [doc] } = await publishProject('移動を戻してから削除', ['片付ける資料']);
     const id = doc.document_id;
-    await page.goto(ADMIN_ORIGIN);
-    await openRow(page, doc.document_id);
-    await onScreen(page, doc.title);
+    await openFromLibrary(page, doc);
     await page.keyboard.press('s');
     await expect.poll(async () => (await stored(page, id)).isFavorite).toBe(true);
     await moveFromBar(page, `移動先-${project}`);
@@ -259,9 +255,7 @@ test.describe('On a Mac', () => {
   for (const status of [503, 409]) {
     test(`a failed move undo explains that trash was cancelled after a ${status} response`, async ({ ownerPage: page }) => {
       const { project, docs: [doc] } = await publishProject('削除を中止', ['移動した資料']);
-      await page.goto(ADMIN_ORIGIN);
-      await openRow(page, doc.document_id);
-      await onScreen(page, doc.title);
+      await openFromLibrary(page, doc);
       await moveFromBar(page, `移動先-${project}`);
       const [started, refuse] = [gate(), gate()];
       await page.route(`${ADMIN_ORIGIN}/api/owner/documents/${doc.document_id}/move`, async (route) => {
@@ -289,9 +283,7 @@ test.describe('On a Mac', () => {
 
   test('a queued undo of reading does not pull the reader back after moving on', async ({ ownerPage: page }) => {
     const { project, docs: [doc, next] } = await publishProject('先に進む', ['次に読みたい資料', '読み終えた資料']);
-    await page.goto(ADMIN_ORIGIN);
-    await openRow(page, doc.document_id);
-    await onScreen(page, doc.title);
+    await openFromLibrary(page, doc);
     await afterDoublePressGuard(page);
     await page.keyboard.press('m');
     await onScreen(page, next.title);
@@ -319,9 +311,7 @@ test.describe('On a Mac', () => {
   test('an offered retry still works after twenty newer changes have filled the undo history', async ({ ownerPage: page }) => {
     const { docs: [doc, next] } = await publishProject('取り消しの上限', ['新しい操作', '再試行する資料']);
     const id = doc.document_id;
-    await page.goto(ADMIN_ORIGIN);
-    await openRow(page, doc.document_id);
-    await onScreen(page, doc.title);
+    await openFromLibrary(page, doc);
     await page.keyboard.press('s');
     await expect.poll(async () => (await stored(page, id)).isFavorite).toBe(true);
     const [started, refuse] = [gate(), gate()];
@@ -344,9 +334,7 @@ test.describe('On a Mac', () => {
 
   test('choosing trash again while moving sends only one request and keeps the undo notice', async ({ ownerPage: page }) => {
     const { docs: [doc] } = await publishProject('重複する削除', ['捨てる資料']);
-    await page.goto(ADMIN_ORIGIN);
-    await openRow(page, doc.document_id);
-    await onScreen(page, doc.title);
+    await openFromLibrary(page, doc);
     const [attempt, move] = [gate(), gate()];
     let sent = 0;
     await page.route(`${ADMIN_ORIGIN}/api/owner/documents/*/trash`, async (route) => {
@@ -439,10 +427,9 @@ test.describe('On a Mac', () => {
     await openRow(page, docs[0].document_id);
     await onScreen(page, docs[0].title);
     // The connection is gone for a while: whatever is on its way fails at the same time.
-    let fail = () => {};
-    const failed = new Promise<void>((resolve) => { fail = resolve; });
+    const failure = gate();
     await page.route(patchState, async (route) => {
-      await failed;
+      await failure.passed;
       await route.abort('internetdisconnected').catch(() => {});
     });
     await page.keyboard.press('m');
@@ -450,7 +437,7 @@ test.describe('On a Mac', () => {
     await afterDoublePressGuard(page);
     await page.keyboard.press('m');
     await onScreen(page, docs[2].title);
-    fail();
+    failure.open();
     await expect(toast(page)).toContainText('一つ目');
     await expect(toast(page)).toContainText('二つ目');
     for (const doc of docs.slice(0, 2)) await expect(unreadMark(documentRow(page, doc.document_id))).toHaveCount(1);

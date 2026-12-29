@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import adminWorker from '../../src/workers/admin/index.js';
 import { LOCAL_OWNER_COOKIE } from '../../src/shared/auth.js';
-import { MAX_ADMIN_JSON_BODY_BYTES, patchDocumentState } from '../../src/shared/db.js';
+import { MAX_ADMIN_JSON_BODY_BYTES } from '../../src/shared/db.js';
 import { ADMIN_CSP, OWNER_API_HEADER, OWNER_API_HEADER_VALUE } from '../../src/shared/security.js';
 import type { BaseWorkerEnv } from '../../src/shared/worker-env.js';
 import type { DocumentSummary } from '../../src/shared/types.js';
 import { createLocalWorker, localOwner } from './local-worker.js';
 
-const { ADMIN_ORIGIN, VIEWER_ORIGIN, LOCAL_DEV_OWNER_TOKEN: TOKEN } = localOwner;
+const { ADMIN_ORIGIN, LOCAL_DEV_OWNER_TOKEN: TOKEN } = localOwner;
 
 function ownerRequest(
   method: string,
@@ -77,6 +77,7 @@ test('owner API rejects bodies with wrong types or shapes as 400 instead of acti
   const env: BaseWorkerEnv = { ...localOwner, DB: {} as D1Database, DOCUMENTS_BUCKET: {} as R2Bucket };
   const cases: Array<[string, string, string]> = [
     ['PATCH', '/api/owner/documents/abcdef123456/state', '{"isFavorite":"false"}'],
+    ['PATCH', '/api/owner/documents/abcdef123456/state', '{"isRead":"false"}'],
     ['PATCH', '/api/owner/documents/abcdef123456/state', 'null'],
     ['PATCH', '/api/owner/documents/abcdef123456/state', '[true]'],
     ['PATCH', '/api/owner/documents/abcdef123456/state', '{"isRead":true}'],
@@ -137,10 +138,11 @@ test('owner API supports uploading a new HTML document and replacing its content
   assert.equal(r2.objects.size, 1);
 
   // Mark favorite and read to verify content replacement preserves favorite and resets unread.
-  await patchDocumentState(env.DB, VIEWER_ORIGIN, docId, {
-    isFavorite: true,
-    isRead: true,
-  });
+  const mark = await adminWorker.fetch(ownerRequest('PATCH', `/api/owner/documents/${docId}/state`, {
+    isFavorite: true, isRead: true, readUpdatedAt: createdBody.document.updatedAt,
+  }), env);
+  assert.equal(mark.status, 200);
+  assert.equal((await mark.json() as { document: DocumentSummary }).document.isRead, true);
 
   // 2. Replace with stale expectedVersion -> 409 conflict
   const staleRes = await adminWorker.fetch(

@@ -556,11 +556,10 @@ test.describe('Reading beside the list', () => {
   test('a filter menu that comes late does not open over the document', async ({ ownerPage: page, isMobile }) => {
     const { docs: [doc] } = await publishProject('遅い一覧', ['開く資料']);
     let requests = 0;
-    let answer = () => {};
-    const waiting = new Promise<void>((resolve) => { answer = resolve; });
+    const answer = gate();
     await page.route(`${ADMIN_ORIGIN}/api/owner/scopes`, async (route) => {
       requests++;
-      await waiting;
+      await answer.passed;
       await route.continue();
     });
     await page.goto(ADMIN_ORIGIN);
@@ -570,7 +569,7 @@ test.describe('Reading beside the list', () => {
     await expect.poll(() => requests).toBe(1);
     if (isMobile) await documentRow(page, doc.document_id).locator('a.row').click();
     const answered = page.waitForResponse(`${ADMIN_ORIGIN}/api/owner/scopes`);
-    answer();
+    answer.open();
     await answered;
     if (isMobile) {
       await page.waitForTimeout(200);
@@ -714,13 +713,12 @@ test.describe('Reading beside the list', () => {
     const { project, docs: [doc] } = await publishProject('取り消し', ['取り消す資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    let release = () => {};
-    const held = new Promise<void>((resolve) => { release = resolve; });
+    const held = gate();
     let count = 0;
     await page.route(patchState, async (route) => {
       if (count++) return route.continue();
       const response = await route.fetch();
-      await held;
+      await held.passed;
       await route.fulfill({ response }).catch(() => {});
     });
     await chooseInRowMenu(documentRow(page, doc.document_id), 'read-toggle');
@@ -729,7 +727,7 @@ test.describe('Reading beside the list', () => {
     await toast(page).getByRole('button', { name: '元に戻す' }).click();
     await expect(toast(page)).toContainText('元に戻しました');
     await page.goto('about:blank');
-    release();
+    held.open();
     await expect.poll(async () => (await (await page.request.get(
       `${ADMIN_ORIGIN}/api/owner/documents?view=console&filter=unread&q=${project}`, { headers: { 'x-my-library-client': 'console' } },
     )).json()).total).toBe(1);
@@ -777,13 +775,12 @@ test.describe('Reading beside the list', () => {
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
     if (!isMobile) await openRow(page, docs[1].document_id);
-    let release = () => {};
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    await page.route(`${ADMIN_ORIGIN}/api/owner/documents/*/trash`, async (route) => { await held; await route.continue(); });
+    const held = gate();
+    await page.route(`${ADMIN_ORIGIN}/api/owner/documents/*/trash`, async (route) => { await held.passed; await route.continue(); });
     await chooseInRowMenu(documentRow(page, docs[0].document_id), 'delete');
     await openRow(page, docs[0].document_id);
     await expect(openTitle(page)).toHaveText(docs[0].title);
-    release();
+    held.open();
     await expect(toast(page)).toContainText('ゴミ箱に移動しました');
     if (isMobile) await expect(page.locator('body')).not.toHaveClass(/reading/);
     else {
@@ -860,14 +857,13 @@ test.describe('Reading beside the list', () => {
     const { project, docs: [doc] } = await publishProject('遅れて届く', ['取り消す資料']);
     await page.goto(ADMIN_ORIGIN);
     await chooseScope(page, project);
-    let release = () => {};
-    const held = new Promise<void>((resolve) => { release = resolve; });
+    const held = gate();
     const settled: Promise<void>[] = [];
     let count = 0;
     await page.route(patchState, async (route) => {
       if (count++) return route.continue();
       // The browser may have given this one up when the page went away.
-      settled.push(held.then(() => route.continue()).catch(() => {}));
+      settled.push(held.passed.then(() => route.continue()).catch(() => {}));
     });
     await chooseInRowMenu(documentRow(page, doc.document_id), 'read-toggle');
     await expect.poll(() => count).toBe(1);
@@ -875,7 +871,7 @@ test.describe('Reading beside the list', () => {
     await page.reload();
     await expect(documentRow(page, doc.document_id)).toBeVisible();
     await page.waitForTimeout(300);
-    release();
+    held.open();
     await Promise.all(settled);
     await page.waitForTimeout(300);
     await page.reload();

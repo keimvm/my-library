@@ -9,6 +9,7 @@
  *   and where there is no room for both the document covers them. Nothing opens before the reader asks.
  * - Documents load from the console origin into frames that start when the reader opens them and stay
  *   alive while moving between them.
+ * - Tell each document whether it sits beside the list or covers it, so its links step back correctly.
  * - Leave a document with "back" at every size, to the place in the grid where the reader left it.
  * - Read one unread document after the other from the bar or the keyboard, with undo for each step.
  * - Run undo requests in order per document, keeping the last saved state even after its row disappears.
@@ -1183,10 +1184,7 @@
   // it goes out of sight.
   let pressedAt = -1e4;
   const sandboxOf = (entry) => entry?.element.contentDocument?.getElementById('document-sandbox');
-  function tell(entry, message) {
-    sandboxOf(entry)?.contentWindow.postMessage(message, '*');
-  }
-  const tellPlace = (entry) => tell(entry, beside.matches ? 'beside' : 'covers');
+  const tellPlace = (entry) => sandboxOf(entry)?.contentWindow.postMessage(beside.matches ? 'beside' : 'covers', '*');
   const answers = (entry) => new Promise((resolve) => {
     entry.heard = () => resolve(true);
     setTimeout(() => resolve(false), 500);

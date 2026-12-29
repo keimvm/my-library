@@ -8,7 +8,7 @@ export interface ProjectSummary {
 
 export type DocumentFormat = 'html' | 'pdf';
 
-interface DocumentInfo {
+export interface DocumentInfo {
   id: string;
   format: DocumentFormat;
   projectId: string;
@@ -54,7 +54,6 @@ export interface DocumentRow {
   version: number;
   is_favorite: number;
   read_version_at: string | null;
-  read_state_at: string | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -88,21 +87,16 @@ export interface EditDocumentPayload extends Partial<DocumentMetadata> {
   edits: DocumentHtmlEdit[];
 }
 
-export interface DocumentWriteResult extends DocumentInfo {
-  created: boolean;
-}
-
 export interface DocumentContentResult {
   document: DocumentSummary;
   html: string;
 }
 
-export interface DocumentStatePatch {
-  isRead?: boolean;
-  isFavorite?: boolean;
+export type DocumentStatePatch = { isFavorite?: boolean } & (
   /** `updatedAt` of the version the owner marked read; a newer revision stays unread. */
-  readUpdatedAt?: string;
-}
+  | { isRead: true; readUpdatedAt: string }
+  | { isRead?: false }
+);
 
 export interface MoveDocumentPayload {
   projectId?: string;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reconcileAccess, validateAccessConfig } from '../../scripts/apply-access.mjs';
+import { reconcileAccess, reconcileAppPolicies, validateAccessConfig } from '../../scripts/apply-access.mjs';
 import { accessAppsMock, ok } from './cloudflare.js';
 
 const ACCESS_CONFIG = {
@@ -316,6 +316,17 @@ test('reconcileAccess deletes duplicate policies that share the managed policy n
 
   await reconcileAccess(ACCESS_CONFIG, { apiToken: 't', fetchImpl });
   assert.deepEqual(deleted.sort(), ['p-dup', 'p-stray']);
+});
+
+test('reconcileAppPolicies creates the new policies before deleting the old ones when nothing matches', async () => {
+  const calls: string[] = [];
+  const cf = async (method: string, path: string, body?: { precedence: number }) => {
+    if (method === 'GET') return [{ id: 'old-1', name: 'Old 1', precedence: 3 }, { id: 'old-2', name: 'Old 2', precedence: 4 }];
+    calls.push(`${method} ${body?.precedence ?? path.split('/').at(-1)}`);
+  };
+  const desired = [{ name: 'Owner', precedence: 1 }, { name: 'Service Auth', precedence: 2 }];
+  await reconcileAppPolicies(cf, '/access', 'app-1', desired, 'mcpOwner', []);
+  assert.deepEqual(calls, ['POST 1', 'POST 2', 'DELETE old-1', 'DELETE old-2']);
 });
 
 test('reconcileAccess adds MCP Origin Service Token policy alongside OAuth in transition mode and disables direct OAuth on cutover', async () => {

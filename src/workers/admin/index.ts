@@ -143,24 +143,18 @@ function optionalTags(body: Record<string, unknown>): string[] | undefined {
 }
 
 function parseStatePatch(body: Record<string, unknown>): DocumentStatePatch {
-  const patch: DocumentStatePatch = {};
-  for (const key of ['isRead', 'isFavorite'] as const) {
-    const value = body[key];
-    if (value === undefined) continue;
-    if (typeof value !== 'boolean') {
-      throw new HttpError(400, `${key} は true / false で指定してください`);
-    }
-    patch[key] = value;
+  const { isRead, isFavorite, readUpdatedAt } = body;
+  if (isRead !== undefined && typeof isRead !== 'boolean') {
+    throw new HttpError(400, 'isRead は true / false で指定してください');
   }
-  if (patch.isRead === true) {
-    // The console sends the updatedAt of the row it showed, so a stale list can't mark a newer revision read.
-    const readUpdatedAt = body.readUpdatedAt;
-    if (typeof readUpdatedAt !== 'string' || Number.isNaN(Date.parse(readUpdatedAt))) {
-      throw new HttpError(400, '既読にする版の readUpdatedAt を指定してください');
-    }
-    patch.readUpdatedAt = readUpdatedAt;
+  if (isFavorite !== undefined && typeof isFavorite !== 'boolean') {
+    throw new HttpError(400, 'isFavorite は true / false で指定してください');
   }
-  return patch;
+  if (!isRead) return { isRead, isFavorite };
+  if (typeof readUpdatedAt !== 'string' || Number.isNaN(Date.parse(readUpdatedAt))) {
+    throw new HttpError(400, '既読にする版の readUpdatedAt を指定してください');
+  }
+  return { isRead, isFavorite, readUpdatedAt };
 }
 
 function parseMovePayload(body: Record<string, unknown>): MoveDocumentPayload {
@@ -206,11 +200,6 @@ function parseReplaceContentPayload({ metadata: body, content }: Upload): Update
 const DOCUMENT_ROUTE = /^\/api\/owner\/documents\/([a-z0-9_-]{6,64})(?:\/(content|state|move|trash|restore))?$/i;
 
 async function handleOwnerApiRoute(request: Request, env: BaseWorkerEnv, url: URL): Promise<Response> {
-  const auth = await authenticateOwner(request, env);
-  if (!auth.ok) {
-    return jsonResponse({ error: auth.error }, auth.status);
-  }
-
   const { pathname } = url;
   const { method } = request;
   const match = pathname.match(DOCUMENT_ROUTE);
@@ -317,14 +306,14 @@ export default {
         return finish(jsonResponse({ error: 'Not found' }, 404));
       }
 
-      if (pathname.startsWith('/api/owner/')) {
-        return finish(await handleOwnerApiRoute(request, env, url));
-      }
-
-      // All console pages and static assets require authenticated owner access.
+      // Owner authentication precedes every API, document and asset route.
       const auth = await authenticateOwner(request, env);
       if (!auth.ok) {
         return finish(jsonResponse({ error: auth.error }, auth.status));
+      }
+
+      if (pathname.startsWith('/api/owner/')) {
+        return finish(await handleOwnerApiRoute(request, env, url));
       }
 
       const documentResponse = await handleDocumentRequest(request, env, url, env.ADMIN_ORIGIN);

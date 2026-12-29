@@ -260,9 +260,12 @@ test('documentRequiresScriptConsent catches slash-separated handlers, shadowroot
 });
 
 test('extractSearchText handles many unclosed comments/scripts without quadratic backtracking', () => {
-  const pathological = `${'<!--'.repeat(5000)}${'<script>'.repeat(5000)}<p>正常テキスト</p>`;
-  const started = Date.now();
-  const text = extractSearchText(pathological);
-  assert.ok(Date.now() - started < 500, 'extractSearchText took too long on unclosed tags');
-  assert.equal(typeof text, 'string');
+  // A single unclosed comment would hide all subsequent script tags.
+  for (const opening of ['<!--', '<script>']) {
+    const pathological = `<p>正常な前文</p>${opening.repeat(15_000)}<p>閉じていない範囲</p>`;
+    const started = Date.now();
+    const text = extractSearchText(pathological);
+    assert.ok(Date.now() - started < 500, `extractSearchText took too long on unclosed ${opening}`);
+    assert.equal(text, '正常な前文', opening);
+  }
 });

@@ -438,6 +438,7 @@ Node.js 22.18 以降の 22 系、または 24.11 以上で、初回は `npm ci` 
 | 手元の HTML の登録 | [共通スキル](.agents/skills/my-library/SKILL.md)、[原本と認証](.agents/skills/my-library/scripts/publish.mjs)、[Portal 通信](.agents/skills/my-library/scripts/portal.mjs) | [原本の転送、再送、応答の検証](test/unit/my-library-skill.test.ts) |
 | MCP | [HTTP と認証](src/workers/mcp/index.ts)、[ツール定義と入出力](src/workers/mcp/server.ts) | [ツールの仕様](test/unit/mcp.test.ts)、[登録から閲覧まで](test/e2e/mcp.spec.ts) |
 | 認証・構成 | [認証](src/shared/auth.ts)、[Worker 設定生成](scripts/configure-workers.mjs) | [アクセス制御](test/unit/auth-and-security.test.ts)、[設定生成](test/unit/configure-workers.test.ts) |
+| 運用コマンド | [引数の検査](scripts/cli-args.mjs)、[Access](scripts/apply-access.mjs)、[MCP Portal](scripts/apply-mcp-portal.mjs)、[本番確認](scripts/check-production.mjs) | [引数と既定値](test/unit/cli-args.test.ts)、[ポリシーの切り替え](test/unit/access-script.test.ts)、[トークンの許可範囲](test/unit/mcp-portal-script.test.ts)、[MCP の拒否判定](test/unit/check-production.test.ts) |
 
 ### 変更に応じた検証
 
@@ -508,6 +509,8 @@ npx @modelcontextprotocol/inspector
 | `src/workers/*/wrangler.production.jsonc` | 自動生成する本番設定。手で編集しない | なし |
 
 非公開の運用フォルダーで設定を管理する場合は、`MY_LIBRARY_ACCESS_CONFIG` に Access 設定ファイルの絶対パスを指定できます。`access:apply` と `configure:workers`、各 `deploy:*`、`backup` が同じ設定を使います。`access:apply -- --config ...` を明示した場合はそのコマンドだけ指定先が優先されます。
+
+`npm run` でオプションを渡すときは、`npm run access:apply -- --dry-run` のようにコマンド名の後ろに `--` を挟みます。区切りを忘れると npm がオプションを受け取ってしまいます。`access:apply` と `portal:apply` は、npm が受け取った `--dry-run` や `--config` を環境変数から検出した場合、適用前に停止します。使えるオプションは `npm run access:apply -- --help` などで確認できます。
 
 API トークンや Client Secret はこれらのファイルに書かず、環境変数や [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) を使います。コマンド出力にはメールアドレスやホスト名が含まれるため、そのまま公開しないでください。
 

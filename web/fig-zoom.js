@@ -11,18 +11,11 @@
  * - Finish the figure's own history step before following a fragment or replacing the document.
  * - Follow fragments as ordinary links in the current layout, even if a later history entry blocks Back.
  * - Close on the empty background as well as the button, Escape and Back.
+ * - Cover only the document's own frame. Its sandbox keeps the script from resizing the frame itself.
  */
-// 大きな図を、クリックでブラウザの窓いっぱいに広げる。
-// 表・列・線の多い全体図は、本文の幅では文字が小さすぎる。本文の幅を超えて広げると
-// ページの流れが崩れる。本文では普通の大きさのまま見せ、クリックで窓いっぱいの重ね画面に出す。
-//
-// 使い方（ページ側）：広げたい図の囲みに data-zoom を付ける。中身は SVG でも画像（img）でもよい。
+// src/shared/html.ts inlines this file only into documents that use data-zoom.
 //   <figure data-zoom data-zoom-min="1400"><svg viewBox=…>…</svg><figcaption>…</figcaption></figure>
-//   data-zoom-min は、重ね画面で図を最低この幅（px）で描く値。窓がそれより狭いと横にスクロールする。
-//
-// ページが同じオリジンの iframe の中で開かれているときは、開いている間だけ iframe を
-// 親の窓いっぱいへ広げる。別オリジンなら iframe の中だけを覆う。
-// bundle.ts が data-zoom のあるページにだけ中身をインラインで埋め込む。
+// Below data-zoom-min (px), the overlay scrolls horizontally inside the document's frame.
 (() => {
   const { history } = window;
   const targets = document.querySelectorAll('[data-zoom]');
@@ -91,15 +84,10 @@ html.mbz-open,html.mbz-open body{overflow:hidden}`;
 
   const close = (fromHistory) => {
     if (!open) return;
-    const { over, frame, frameStyle, parentOverflow, focus, added } = open;
+    const { over, focus, added } = open;
     open = null;
     over.remove();
     document.documentElement.classList.remove('mbz-open');
-    if (frame) {
-      frame.setAttribute('style', frameStyle || '');
-      if (!frameStyle) frame.removeAttribute('style');
-      try { frame.ownerDocument.documentElement.style.overflow = parentOverflow; } catch (e) { /* 親に触れなければそのまま */ }
-    }
     if (focus) focus.focus({ preventScroll: true });
     // replaceState can change the data on our entry. The viewer guard still limits Back to this one push.
     if (!fromHistory && added) {
@@ -153,22 +141,7 @@ html.mbz-open,html.mbz-open body{overflow:hidden}`;
     body.appendChild(copy);
     over.append(body, bar);
 
-    // iframe の中なら、開いている間だけ iframe を親の窓いっぱいへ広げる
-    let frame = null;
-    let frameStyle = null;
-    let parentOverflow = '';
-    try {
-      frame = window.frameElement;
-      if (frame) {
-        frameStyle = frame.getAttribute('style');
-        parentOverflow = frame.ownerDocument.documentElement.style.overflow;
-        frame.style.cssText += ';position:fixed;inset:0;width:100vw;height:100vh;max-width:none;max-height:none;'
-          + 'z-index:2147483000;border:0;margin:0;border-radius:0';
-        frame.ownerDocument.documentElement.style.overflow = 'hidden';
-      }
-    } catch (e) { frame = null; }
-
-    open = { over, frame, frameStyle, parentOverflow, focus: fig };
+    open = { over, focus: fig };
     document.documentElement.classList.add('mbz-open');
     document.body.appendChild(over);
     btn.focus({ preventScroll: true });

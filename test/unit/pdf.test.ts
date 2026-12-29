@@ -63,9 +63,9 @@ test('PDF retries reuse the original, metadata is searchable, and HTML operation
   assert.equal((await admin.fetch(upload(samplePdf(2)), env)).status, 409);
   assert.equal(r2.objects.size, 1);
   for (const query of ['調査票', '来月', 'アンケート', '定例 集計']) {
-    assert.deepEqual((await listDocuments(DB, viewer, { bucket, query })).documents.map(d => d.id), [doc.id]);
+    assert.deepEqual((await listDocuments(DB, bucket, viewer, { query })).map(d => d.id), [doc.id]);
   }
-  assert.equal((await listDocuments(DB, viewer, { bucket, query: 'revision' })).documents.length, 0);
+  assert.equal((await listDocuments(DB, bucket, viewer, { query: 'revision' })).length, 0);
   await assert.rejects(getDocumentWithContent(DB, bucket, viewer, doc.id), { status: 400 });
   await assert.rejects(editDocument(DB, bucket, viewer, doc.id, {
     expectedVersion: 1, edits: [{ oldStr: 'revision', newStr: 'v' }],

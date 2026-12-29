@@ -5,7 +5,7 @@ import { buildSearchSnippet, searchKey, tokenizeSearchQuery } from './html.js';
 import type { DocumentContentResult, DocumentFormat, DocumentRow, DocumentSummary, ProjectSummary } from './types.js';
 
 // Keep storage details out of list queries. Keyword searches add only a window of search_text.
-export type SummaryRow = Omit<DocumentRow, 'r2_key' | 'content_sha256' | 'read_state_at'>;
+export type SummaryRow = Omit<DocumentRow, 'r2_key' | 'content_sha256'>;
 export const SUMMARY_COLUMNS = `d.id, d.format, d.project_id, d.title, d.summary, d.tags_json, d.source,
   d.size_bytes, d.version, d.is_favorite, d.read_version_at, d.created_at, d.updated_at,
   d.deleted_at, d.trash_generation, p.name AS project_name`;
@@ -87,16 +87,15 @@ export async function getDocumentRowById(
   documentId: string,
   options: { includeTrashed?: boolean } = {},
 ): Promise<DocumentRow | null> {
-  const row = await db
+  return db
     .prepare(
-      `SELECT ${SUMMARY_COLUMNS}, d.r2_key, d.content_sha256, d.read_state_at
+      `SELECT ${SUMMARY_COLUMNS}, d.r2_key, d.content_sha256
        FROM documents d
        JOIN projects p ON p.id = d.project_id
        WHERE d.id = ?${options.includeTrashed ? '' : ' AND d.deleted_at IS NULL'}`,
     )
     .bind(documentId)
     .first<DocumentRow>();
-  return row ?? null;
 }
 
 /**
@@ -179,27 +178,11 @@ const SNIPPET_SOURCE_CONTEXT = 130;
 
 interface ListDocumentsOptions {
   format?: DocumentFormat;
-  bucket?: R2Bucket;
   query?: string;
   projectId?: string;
   projectName?: string;
   tags?: string[];
   limit?: number;
-  includeProjects?: boolean;
-}
-
-/** Documents in the trash, most recently deleted first. Search and filters don't apply to the trash. */
-export async function listTrashedDocuments(db: D1Database, viewerOrigin: string): Promise<DocumentSummary[]> {
-  const result = await db
-    .prepare(
-      `SELECT ${SUMMARY_COLUMNS}
-       FROM documents d
-       JOIN projects p ON p.id = d.project_id
-       WHERE d.deleted_at IS NOT NULL
-       ORDER BY d.deleted_at DESC, d.updated_at DESC, d.created_at DESC, d.id DESC`,
-    )
-    .all<SummaryRow>();
-  return (result.results ?? []).map((row) => toDocumentSummary(row, viewerOrigin));
 }
 
 // The management pages, their counts, and MCP use identical search and tag predicates.
@@ -297,20 +280,19 @@ export const LIST_ORDER = 'd.updated_at DESC, d.created_at DESC, d.id DESC';
 
 export async function listDocuments(
   db: D1Database,
+  bucket: R2Bucket,
   viewerOrigin: string,
   options: ListDocumentsOptions = {},
-): Promise<{ documents: DocumentSummary[]; projects: ProjectSummary[] }> {
+): Promise<DocumentSummary[]> {
   const tokens = [...new Set(tokenizeSearchQuery(options.query ?? ''))];
   if (tokens.length > 0) {
-    await backfillSearchIndex(db, options.bucket);
+    await backfillSearchIndex(db, bucket);
   }
   // MCP needs names for keyword/project matching but never needs the console's counts.
-  const projects = options.includeProjects === false ? []
-    : (await projectListQuery(db, false).all<ProjectSummary>()).results;
   const needsNames = tokens.length > 0 || Boolean(options.projectName?.trim());
-  const names = options.includeProjects === false && needsNames
-    ? (await db.prepare('SELECT id, name FROM projects').all<{ id: string; name: string }>()).results
-    : projects;
+  const names = needsNames
+    ? (await db.prepare('SELECT id, name FROM projects').all<Pick<ProjectSummary, 'id' | 'name'>>()).results
+    : [];
   const { whereSql, params, columns, selectParams } = documentSelection(options, tokens, names);
   let limitSql = '';
   if (options.limit !== undefined) {
@@ -328,11 +310,6 @@ export async function listDocuments(
     ${limitSql}
   `;
 
-  const docsResult = await db.prepare(sql).bind(...selectParams, ...params).all<SummaryRow>();
-
-  const documents = (docsResult.results ?? []).map((row) =>
-    toDocumentSummary(row, viewerOrigin, tokens),
-  );
-
-  return { documents, projects };
+  const { results } = await db.prepare(sql).bind(...selectParams, ...params).all<SummaryRow>();
+  return results.map((row) => toDocumentSummary(row, viewerOrigin, tokens));
 }

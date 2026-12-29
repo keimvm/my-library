@@ -17,7 +17,7 @@ test('body searches respect implicit head and body boundaries, Unicode case and 
       html: prefix + '<title-card>マグカップ</title-card><p>CAF<em>É</em> ÉCOLE</p><template>非表示のひな型</template>',
     });
   }
-  const search = async (query: string) => (await listDocuments(d1, VIEWER, { query })).documents;
+  const search = (query: string) => listDocuments(d1, bucket, VIEWER, { query });
   for (const query of ['マグカップ', 'CAFÉ', 'café', 'é', 'ÉCOLE', 'école Ｃａｆｅ\u0301']) {
     const results = await search(query);
     assert.equal(results.length, 3, query);
@@ -37,7 +37,7 @@ test('an SVG title is searchable and an empty SVG title never hides the rest of 
       html: prefix + svg + '<svg><title/><path/></svg><p>後の本文すべて</p>',
     });
   }
-  const search = async (query: string) => (await listDocuments(d1, VIEWER, { query })).documents;
+  const search = (query: string) => listDocuments(d1, bucket, VIEWER, { query });
   const hits = await search('売上推移グラフ 後の本文');
   assert.equal(hits.length, 3);
   for (const hit of hits) assert.equal(hit.snippet, '売上推移グラフ 後の本文すべて');
@@ -49,7 +49,7 @@ test('Unicode body keys fit in D1 rows, keep snippet offsets aligned and are cle
   const { db, d1, bucket } = createStorage(t);
   const html = '<p>Ü' + 'あ'.repeat(239_996) + 'CAFÉ' + 'い'.repeat(400_000) + 'İ'.repeat(400) + ' ÉCOLE</p>';
   const { id } = await createDocument(d1, bucket, VIEWER, { project: '資料', title: '索引', html });
-  const search = async (query: string) => (await listDocuments(d1, VIEWER, { query })).documents;
+  const search = (query: string) => listDocuments(d1, bucket, VIEWER, { query });
   const sizes = db.sql.prepare(`
     SELECT length(CAST(search_text AS BLOB)) + length(CAST(coalesce(search_lower, '') AS BLOB)) AS bytes FROM documents
     UNION ALL
@@ -83,7 +83,7 @@ test('pre-0010 indexes rebuild from R2 in bounded batches, including after an ol
   }
   // Migration 0010 leaves existing rows with both new columns NULL.
   db.sql.exec("UPDATE documents SET search_lower_key = NULL, search_lower = NULL, search_text = ''");
-  const search = async (query: string) => (await listDocuments(d1, VIEWER, { query, bucket })).documents;
+  const search = (query: string) => listDocuments(d1, bucket, VIEWER, { query });
   await search('');
   assert.equal(r2.getCount, 0);
   assert.equal((await search('café')).length, 4);
@@ -112,7 +112,7 @@ test('search joins inline text while preserving word and block boundaries', asyn
     project: '資料', title: '索引',
     html: '<p>日本<strong>経<span>済</span></strong>新聞</p><p>次の <em>段落</em></p>',
   });
-  const search = async (query: string) => (await listDocuments(d1, VIEWER, { query })).documents;
+  const search = (query: string) => listDocuments(d1, bucket, VIEWER, { query });
   const hits = await search('日本経済新聞');
   assert.deepEqual(hits.map(item => item.id), [doc.id]);
   assert.match(hits[0].snippet ?? '', /日本経済新聞/);
@@ -129,7 +129,7 @@ test('full body search spans D1 rows and keeps the winning revision until perman
     UNION ALL SELECT length(CAST(search_text AS BLOB)) FROM document_search_chunks
   `).all();
   assert.ok(sizes.every(row => Number(row.bytes) < 2_000_000), 'each search part must fit in a D1 row');
-  const search = async (query: string) => (await listDocuments(d1, VIEWER, { query, limit: 1 })).documents;
+  const search = (query: string) => listDocuments(d1, bucket, VIEWER, { query, limit: 1 });
   assert.equal((await search('巻末資料'))[0]?.id, id);
   assert.match((await search('あ𠮷野家'))[0]?.snippet ?? '', /あ𠮷野家/);
   assert.match((await search('巻末資料 冒頭'))[0]?.snippet ?? '', /冒頭/);
@@ -158,7 +158,7 @@ test('keyword search reindexes legacy HTML once and never overwrites a concurren
     db.sql.prepare("UPDATE documents SET search_indexed_key = NULL, search_text = '新 聞' WHERE id = ?").run(id);
     db.sql.prepare('DELETE FROM document_search_chunks WHERE document_id = ?').run(id);
   };
-  const search = async (query: string) => (await listDocuments(d1, VIEWER, { query, bucket })).documents;
+  const search = (query: string) => listDocuments(d1, bucket, VIEWER, { query });
   legacy();
   await search('');
   assert.equal(r2.getCount, 0);
@@ -172,21 +172,23 @@ test('keyword search reindexes legacy HTML once and never overwrites a concurren
   assert.equal((await search('差し替え後'))[0]?.id, id);
 });
 
-test('a missing R2 object does not starve other legacy indexes or prevent a later retry', async (t) => {
-  const { db, d1, r2, bucket } = createStorage(t);
-  for (let n = 0; n < 5; n++) {
-    await createDocument(d1, bucket, VIEWER, { project: '移行', title: String(n), html: '<p>前<em>半</em></p>' });
-  }
-  db.sql.exec("UPDATE documents SET search_indexed_key = NULL, search_text = '前 半'");
-  const keys = new Set<string>();
-  const get = r2.get.bind(r2);
-  r2.get = async key => {
-    if (keys.size < 4) keys.add(key);
-    return keys.has(key) ? null : get(key);
-  };
-  const search = async () => (await listDocuments(d1, VIEWER, { query: '前半', bucket })).documents.length;
-  await search();
-  assert.equal(await search(), 1);
-  r2.get = get;
-  assert.equal(await search(), 5);
-});
+for (const pending of ['search_indexed_key = NULL', "search_meta = ''"]) {
+  test(`missing R2 objects do not block backfill or retries when ${pending}`, async (t) => {
+    const { db, d1, r2, bucket } = createStorage(t);
+    for (let n = 0; n < 5; n++) {
+      await createDocument(d1, bucket, VIEWER, { project: '移行', title: String(n), html: '<p>前<em>半</em></p>' });
+    }
+    db.sql.exec(`UPDATE documents SET ${pending}, search_text = '前 半'`);
+    const keys = new Set<string>();
+    const get = r2.get.bind(r2);
+    r2.get = async key => {
+      if (keys.size < 4) keys.add(key);
+      return keys.has(key) ? null : get(key);
+    };
+    const search = async () => (await listDocuments(d1, bucket, VIEWER, { query: '前半' })).length;
+    assert.equal(await search(), 0);
+    assert.equal(await search(), 1);
+    r2.get = get;
+    assert.equal(await search(), 5);
+  });
+}

@@ -93,12 +93,15 @@ const MUTATIONS = [
     replace('src/shared/security.ts', `"frame-src 'self'"`, `"frame-src 'self' https:"`)],
   ['M39', 'INV-03', 'embedded documents skip the consent check',
     replace('src/workers/viewer/index.ts', '...documentOptions, updatedAt', '...documentOptions, requireScriptConsent: false, updatedAt')],
+  ['M40', 'INV-05', 'legacy search backfill writes to trashed rows',
+    create('src/shared/legacy-backfill.ts',
+      "export const sql = `UPDATE documents SET search_meta = ?, search_text = ? WHERE id = ? AND search_meta = ''`;\n")],
 ];
 
 function snapshot(root) {
   const files = git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
     '.gitignore', 'LICENSE', 'NOTICE', 'package.json', 'tsconfig.json',
-    'migrations', 'scripts', 'src', 'test/unit', 'themes', 'web');
+    'fonts', 'migrations', 'scripts', 'src', 'test/unit', 'themes', 'web');
   for (const rel of files.split('\0')) {
     if (!rel || /^(?:\.env|\.dev\.vars|wrangler\.production\.jsonc)/.test(path.basename(rel))) continue;
     const source = path.join(REPO, rel);

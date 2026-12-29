@@ -3,9 +3,6 @@
  * Idempotently provisions and reconciles Cloudflare Access policies for My Library
  * via the official Cloudflare API before deploying Workers.
  *
- * Usage:
- *   CLOUDFLARE_API_TOKEN=... node scripts/apply-access.mjs --config config/access.local.json [--dry-run]
- *
  * Security notes:
  * - Never commit secrets or config/access.local.json.
  * - Run this script and verify Access protection BEFORE deploying production Workers.
@@ -13,8 +10,13 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseStrictArgs } from './cli-args.mjs';
 
 const DEFAULT_API_BASE = 'https://api.cloudflare.com/client/v4';
+const USAGE = `使い方: node scripts/apply-access.mjs [--config <path>] [--dry-run]
+  --config   Access の設定ファイル（既定は環境変数 MY_LIBRARY_ACCESS_CONFIG、なければ config/access.local.json）
+  --dry-run  変更予定の表示だけを行い、Cloudflare には書き込まない
+環境変数 CLOUDFLARE_API_TOKEN が必要です。npm から実行するときは npm run access:apply -- --dry-run のように -- を挟みます。`;
 
 const stripHost = (value) => value.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
 
@@ -318,67 +320,44 @@ export async function reconcileAppPolicies(cf, base, appId, desiredPolicies, rol
     }
   }
 
-  // Delete extras first only when at least one matched policy remains; otherwise create first to avoid zero-policy gap.
   const extras = existingPolicies.filter((p) => !claimedIds.has(p.id));
-  const hasMatched = assignments.some((a) => a.existing !== null);
-  const occupiedByExtras = new Set(extras.map((p) => p.precedence));
-
-  if (hasMatched) {
+  async function deleteExtras() {
     for (const extra of extras) {
       actions.push({ resource: 'policy', action: 'delete_extra', role, id: extra.id, name: extra.name });
       await cf('DELETE', `${appPolBase}/${encodeURIComponent(extra.id)}`);
-      occupiedByExtras.delete(extra.precedence);
     }
   }
+  // If no policy matched, create the replacements first to avoid a gap without policies.
+  if (claimedIds.size) await deleteExtras();
 
   // Park every matched policy whose precedence must change at a free high precedence first. Otherwise
   // a swap between matched policies, or a new policy created at a precedence a matched policy still
   // holds (e.g. re-enabling direct OAuth after the cutover), collides with error 12130.
-  const tempBase = Math.max(
+  let tempPrecedence = Math.max(
     100,
     ...existingPolicies.map((p) => Number(p.precedence) || 0),
     ...desiredPolicies.map((p) => Number(p.precedence) || 0),
   ) + 10;
-  let tempOffset = 0;
   for (const item of assignments) {
     if (!item.existing || item.existing.precedence === item.desired.precedence) continue;
-    const tempPrec = tempBase + tempOffset;
-    tempOffset += 1;
     await cf('PUT', `${appPolBase}/${encodeURIComponent(item.existing.id)}`, {
       ...item.desired,
-      precedence: tempPrec,
+      precedence: tempPrecedence,
     });
-    item.existing = { ...item.existing, precedence: tempPrec };
+    tempPrecedence += 1;
   }
 
-  // Update matched policies and create new ones.
   for (const item of assignments) {
     if (item.existing) {
       actions.push({ resource: 'policy', action: 'update', role, id: item.existing.id, name: item.desired.name });
       await cf('PUT', `${appPolBase}/${encodeURIComponent(item.existing.id)}`, item.desired);
     } else {
-      // If an extra still occupies our target precedence (zero-match transition), delete that blocking extra first.
-      if (occupiedByExtras.has(item.desired.precedence)) {
-        const blocker = extras.find((p) => p.precedence === item.desired.precedence);
-        if (blocker) {
-          actions.push({ resource: 'policy', action: 'delete_extra', role, id: blocker.id, name: blocker.name });
-          await cf('DELETE', `${appPolBase}/${encodeURIComponent(blocker.id)}`);
-          occupiedByExtras.delete(blocker.precedence);
-          extras.splice(extras.indexOf(blocker), 1);
-        }
-      }
       actions.push({ resource: 'policy', action: 'create', role, name: item.desired.name });
       await cf('POST', appPolBase, item.desired);
     }
   }
 
-  // Delete any remaining extras after new policies are in place.
-  if (!hasMatched) {
-    for (const extra of extras) {
-      actions.push({ resource: 'policy', action: 'delete_extra', role, id: extra.id, name: extra.name });
-      await cf('DELETE', `${appPolBase}/${encodeURIComponent(extra.id)}`);
-    }
-  }
+  if (!claimedIds.size) await deleteExtras();
 }
 
 export async function reconcileAccess(
@@ -390,14 +369,11 @@ export async function reconcileAccess(
   const base = `/accounts/${encodeURIComponent(config.accountId)}/access`;
   const actions = [];
 
-  // 0. Load existing Access applications up front (needed to detect existing deployments and to keep
-  //    the MCP app's current OAuth settings).
+  // Keep the existing MCP app's OAuth settings on updates.
   const existingApps = (await cf('GET', `${base}/apps`)) ?? [];
 
-  // 1. Resolve the GitHub identity provider.
   const githubIdp = await resolveGitHubIdp(cf, base, config.githubIdpId, actions);
 
-  // 2. Reconcile the Access applications and their strict policies.
   const desired = buildDesiredApplications(config, {
     githubIdpId: githubIdp.id,
     existingMcpOAuthConfiguration: existingApps.find((a) => a.domain === config.mcpHost)?.oauth_configuration,
@@ -443,21 +419,17 @@ export async function reconcileAccess(
   };
 }
 
-function parseArgs(argv) {
-  const out = { config: process.env.MY_LIBRARY_ACCESS_CONFIG || 'config/access.local.json', dryRun: false };
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--config' && argv[i + 1]) {
-      out.config = argv[i + 1];
-      i += 1;
-    } else if (argv[i] === '--dry-run') {
-      out.dryRun = true;
-    }
-  }
-  return out;
+export function parseCliArgs(argv = process.argv.slice(2), env = process.env) {
+  return parseStrictArgs(argv, {
+    // An empty variable counts as unset, as in configure-workers.mjs.
+    config: { type: 'string', default: env.MY_LIBRARY_ACCESS_CONFIG || 'config/access.local.json' },
+    'dry-run': { type: 'boolean', default: false },
+  }, USAGE, env);
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
+  const args = parseCliArgs();
+  if (args.help) return console.log(USAGE);
   const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
   if (!apiToken) {
     console.error('CLOUDFLARE_API_TOKEN environment variable is required.');
@@ -467,7 +439,7 @@ async function main() {
   const rawConfig = JSON.parse(readFileSync(configPath, 'utf8'));
   const result = await reconcileAccess(rawConfig, {
     apiToken,
-    dryRun: args.dryRun,
+    dryRun: args['dry-run'],
   });
 
   console.log(JSON.stringify({ dryRun: result.dryRun, actions: result.actions, summary: result.summary }, null, 2));

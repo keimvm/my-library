@@ -22,7 +22,7 @@ import {
   MAX_TAGS_COUNT,
   MAX_TITLE_LENGTH,
 } from '../../shared/document-limits.js';
-import type { DocumentWriteResult } from '../../shared/types.js';
+import type { DocumentInfo } from '../../shared/types.js';
 import type { BaseWorkerEnv } from '../../shared/worker-env.js';
 
 const MCP_SERVER_NAME = 'my-library-mcp';
@@ -58,8 +58,7 @@ const metadataPatchFields = {
   tags: tagsField.optional().describe('Optional replacement tag list'),
 };
 
-// Output shape of update_document and edit_document.
-const writeOutputFields = {
+const documentOutputFields = {
   document_id: z.string(),
   title: z.string(),
   project: z.string(),
@@ -70,16 +69,16 @@ const writeOutputFields = {
   updated_at: z.string(),
 };
 
-function writeOutput(updated: DocumentWriteResult) {
+function documentOutput(doc: DocumentInfo) {
   return {
-    document_id: updated.id,
-    title: updated.title,
-    project: updated.projectName,
-    summary: updated.summary,
-    tags: updated.tags,
-    url: updated.viewerUrl,
-    version: updated.version,
-    updated_at: updated.updatedAt,
+    document_id: doc.id,
+    title: doc.title,
+    project: doc.projectName,
+    summary: doc.summary,
+    tags: doc.tags,
+    url: doc.viewerUrl,
+    version: doc.version,
+    updated_at: doc.updatedAt,
   };
 }
 
@@ -102,10 +101,6 @@ function errorCodeFromStatus(status: number): string {
   switch (status) {
     case 400:
       return 'invalid_input';
-    case 401:
-      return 'unauthorized';
-    case 403:
-      return 'forbidden';
     case 404:
       return 'not_found';
     case 409:
@@ -201,7 +196,6 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
     }),
   );
 
-  // 1. publish_html
   server.registerTool(
     'publish_html',
     {
@@ -261,7 +255,6 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
     },
   );
 
-  // 2. search_documents
   server.registerTool(
     'search_documents',
     {
@@ -302,11 +295,9 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
     async ({ query, project, tags, limit }) => {
       try {
         const effectiveLimit = limit ?? 10;
-        const { documents } = await listDocuments(env.DB, env.VIEWER_ORIGIN, {
+        const documents = await listDocuments(env.DB, env.DOCUMENTS_BUCKET, env.VIEWER_ORIGIN, {
           query,
           format: 'html',
-          includeProjects: false,
-          bucket: env.DOCUMENTS_BUCKET,
           ...(project ? { projectName: project } : {}),
           ...(tags && tags.length > 0 ? { tags } : {}),
           limit: effectiveLimit,
@@ -332,7 +323,6 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
     },
   );
 
-  // 3. get_document
   server.registerTool(
     'get_document',
     {
@@ -346,19 +336,12 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
         max_chars: z.number().int().min(1_000).max(maxGetDocumentChars).optional().describe(`Maximum UTF-16 code units per call (up to ${maxGetDocumentChars}). Chunks never split a surrogate pair.`),
       }),
       outputSchema: z.object({
-        document_id: z.string(),
-        title: z.string(),
-        project: z.string(),
-        summary: z.string(),
-        tags: z.array(z.string()),
+        ...documentOutputFields,
         source: z.string().optional(),
-        version: z.number(),
         size_bytes: z.number(),
         is_read: z.boolean(),
         is_favorite: z.boolean(),
         created_at: z.string(),
-        updated_at: z.string(),
-        url: z.string(),
         html: z.string(),
         chunk: z
           .object({
@@ -427,19 +410,12 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
         const nextOffset = endOffset < html.length ? endOffset : undefined;
 
         return jsonResult({
-          document_id: document.id,
-          title: document.title,
-          project: document.projectName,
-          summary: document.summary,
-          tags: document.tags,
+          ...documentOutput(document),
           ...(document.source ? { source: document.source } : {}),
-          version: document.version,
           size_bytes: document.sizeBytes,
           is_read: document.isRead,
           is_favorite: document.isFavorite,
           created_at: document.createdAt,
-          updated_at: document.updatedAt,
-          url: document.viewerUrl,
           html: bodySlice,
           ...(isChunkedRequest
             ? {
@@ -459,7 +435,6 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
     },
   );
 
-  // 4. update_document
   server.registerTool(
     'update_document',
     {
@@ -472,7 +447,7 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
         html: z.string().min(1).optional().describe('Optional full replacement self-contained HTML string'),
         ...metadataPatchFields,
       }),
-      outputSchema: z.object(writeOutputFields),
+      outputSchema: z.object(documentOutputFields),
       annotations: {
         title: 'Update Document',
         readOnlyHint: false,
@@ -495,14 +470,13 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
           { maxHtmlBytes },
         );
 
-        return jsonResult(writeOutput(updated));
+        return jsonResult(documentOutput(updated));
       } catch (error) {
         return toolErrorResult(error);
       }
     },
   );
 
-  // 5. edit_document
   server.registerTool(
     'edit_document',
     {
@@ -524,7 +498,7 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
           .describe('Ordered list of exact string replacements applied atomically'),
         ...metadataPatchFields,
       }),
-      outputSchema: z.object({ ...writeOutputFields, edits_applied: z.number() }),
+      outputSchema: z.object({ ...documentOutputFields, edits_applied: z.number() }),
       annotations: {
         title: 'Edit Document',
         readOnlyHint: false,
@@ -550,7 +524,7 @@ export function createMyLibraryMcpServer(env: BaseWorkerEnv, ownerEmail: string)
           { maxHtmlBytes },
         );
 
-        return jsonResult({ ...writeOutput(updated), edits_applied: edits.length });
+        return jsonResult({ ...documentOutput(updated), edits_applied: edits.length });
       } catch (error) {
         return toolErrorResult(error);
       }

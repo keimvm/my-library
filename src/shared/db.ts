@@ -27,16 +27,16 @@ import { validatePdf } from './pdf.js';
 import type {
   CreateDocumentPayload,
   DocumentContent,
+  DocumentInfo,
   DocumentRow,
   DocumentStatePatch,
   DocumentSummary,
-  DocumentWriteResult,
   EditDocumentPayload,
   MoveDocumentPayload,
   UpdateDocumentPayload,
 } from './types.js';
 
-export { applyHtmlEdits, HttpError } from './document-input.js';
+export { HttpError } from './document-input.js';
 export { MAX_ADMIN_JSON_BODY_BYTES, TRASH_RETENTION_DAYS } from './document-limits.js';
 export {
   buildViewerUrl,
@@ -44,7 +44,6 @@ export {
   getDocumentWithContent,
   isRowRead,
   listDocuments,
-  listTrashedDocuments,
   loadDocumentObject,
   toDocumentSummary,
   trashPurgeAt,
@@ -234,10 +233,7 @@ function buildVersionGuardedStatements(
   return statements;
 }
 
-/**
- * Deletes queued R2 objects in one R2 call and one D1 call. A key a document still references is never
- * deleted, so a queue entry can't remove a live body.
- */
+/** Delete only unreferenced keys. Keep them queued until R2 confirms deletion. */
 async function flushPendingR2Cleanups(db: D1Database, bucket: R2Bucket, limit = 10): Promise<void> {
   try {
     const queued = await db
@@ -249,7 +245,7 @@ async function flushPendingR2Cleanups(db: D1Database, bucket: R2Bucket, limit = 
       )
       .bind(new Date().toISOString(), limit)
       .all<{ r2_key: string }>();
-    const keys = (queued.results ?? []).map((row) => row.r2_key);
+    const keys = queued.results.map((row) => row.r2_key);
     if (keys.length === 0) return;
     await bucket.delete(keys);
     await db
@@ -338,9 +334,9 @@ export async function createDocument(
           `INSERT INTO documents (
             id, project_id, title, summary, tags_json, source, search_text, search_lower, search_meta,
             search_indexed_key, search_lower_key, r2_key, content_sha256,
-            size_bytes, version, is_favorite, read_version_at, read_state_at,
+            size_bytes, version, is_favorite, read_version_at,
             created_at, updated_at, format
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, NULL, NULL, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, NULL, ?, ?, ?)`,
         )
         .bind(
           documentId,
@@ -418,7 +414,7 @@ export async function updateDocument(
   documentId: string,
   payload: UpdateDocumentPayload,
   options: WriteDocumentOptions = {},
-): Promise<DocumentWriteResult> {
+): Promise<DocumentInfo> {
   const validId = assertValidDocumentId(documentId);
   if (payload.expectedVersion !== undefined) {
     if (!Number.isInteger(payload.expectedVersion) || payload.expectedVersion < 1) {
@@ -611,7 +607,6 @@ export async function updateDocument(
     version: nextVersion,
     createdAt: current?.created_at ?? existing.created_at,
     updatedAt: nowIso,
-    created: false,
   };
 }
 
@@ -622,7 +617,7 @@ export async function editDocument(
   documentId: string,
   payload: EditDocumentPayload,
   options: WriteDocumentOptions = {},
-): Promise<DocumentWriteResult> {
+): Promise<DocumentInfo> {
   const validId = assertValidDocumentId(documentId);
   const { edits, ...changes } = payload;
   if (!Number.isInteger(changes.expectedVersion) || changes.expectedVersion < 1) {
@@ -664,7 +659,6 @@ export async function patchDocumentState(
   documentId: string,
   patch: DocumentStatePatch,
 ): Promise<DocumentSummary> {
-  const nowIso = new Date().toISOString();
   // Update only the columns present in the patch so concurrent changes to other states survive.
   const assignments: string[] = [];
   const params: unknown[] = [];
@@ -672,20 +666,20 @@ export async function patchDocumentState(
     assignments.push('is_favorite = ?');
     params.push(patch.isFavorite ? 1 : 0);
   }
-  if (patch.isRead === true && patch.readUpdatedAt !== undefined) {
-    // Mark only the version the owner saw as read, so a stale list can't mark a newer revision read.
-    const shownAt = new Date(patch.readUpdatedAt).toISOString();
-    assignments.push(
-      `read_version_at = CASE
-         WHEN read_version_at IS NULL OR julianday(read_version_at) < julianday(MIN(?, updated_at)) THEN MIN(?, updated_at)
-         ELSE read_version_at
-       END`,
-      'read_state_at = ?',
-    );
-    params.push(shownAt, shownAt, nowIso);
-  } else if (patch.isRead !== undefined) {
-    assignments.push(patch.isRead ? 'read_version_at = updated_at' : 'read_version_at = NULL', 'read_state_at = ?');
-    params.push(nowIso);
+  if (patch.isRead !== undefined) {
+    assignments.push('read_state_at = ?');
+    params.push(new Date().toISOString());
+    if (patch.isRead) {
+      // A stale list can't mark a newer revision read or undo a more recent read.
+      const shownAt = new Date(patch.readUpdatedAt).toISOString();
+      assignments.push(`read_version_at = CASE
+        WHEN read_version_at IS NULL OR julianday(read_version_at) < julianday(MIN(?, updated_at)) THEN MIN(?, updated_at)
+        ELSE read_version_at
+      END`);
+      params.push(shownAt, shownAt);
+    } else {
+      assignments.push('read_version_at = NULL');
+    }
   }
 
   if (assignments.length > 0) {
@@ -826,24 +820,15 @@ export async function restoreDocument(
   return toDocumentSummary(restored, viewerOrigin);
 }
 
-/**
- * Permanently removes a trashed row (D1 + R2). The row is deleted only while it is still trashed with
- * the same `deleted_at` and version, so a concurrent restore or revision keeps the document.
- * Follow-up statements run only when the row is gone. Returns whether this call removed it.
- */
 type PurgeTarget = Pick<DocumentRow, 'id' | 'r2_key' | 'deleted_at' | 'version'>;
 
+/** A restore or revision must prevent both the delete and the follow-up cleanup. */
 function purgeStatements(db: D1Database, row: PurgeTarget, nowIso: string, generation?: number): D1PreparedStatement[] {
   const remove = 'DELETE FROM documents WHERE id = ? AND deleted_at = ? AND version = ?';
   return [
     generation === undefined
       ? db.prepare(remove).bind(row.id, row.deleted_at, row.version)
       : db.prepare(`${remove} AND trash_generation = ?`).bind(row.id, row.deleted_at, row.version, generation),
-    db
-      .prepare(
-        'DELETE FROM document_tags WHERE document_id = ? AND NOT EXISTS (SELECT 1 FROM documents WHERE id = ?)',
-      )
-      .bind(row.id, row.id),
     db
       .prepare(
         'DELETE FROM ingest_idempotency WHERE document_id = ? AND NOT EXISTS (SELECT 1 FROM documents WHERE id = ?)',
@@ -918,7 +903,7 @@ export async function purgeExpiredTrash(
   now: Date = new Date(),
 ): Promise<{ purged: number }> {
   const cutoffIso = new Date(now.getTime() - TRASH_RETENTION_MS).toISOString();
-  const expired = await db
+  const { results: rows } = await db
     .prepare(
       `SELECT id, r2_key, deleted_at, version FROM documents
        WHERE deleted_at IS NOT NULL AND deleted_at <= ?
@@ -927,7 +912,6 @@ export async function purgeExpiredTrash(
     )
     .bind(cutoffIso, TRASH_PURGE_BATCH_LIMIT)
     .all<PurgeTarget>();
-  const rows = expired.results ?? [];
 
   let purged = 0;
   if (rows.length > 0) {

@@ -6,13 +6,14 @@
  * Modifications for My Library (2026):
  * - Dark-page palette for the mobile table cards.
  * - Comments adapted to the My Library viewer.
+ * - Simplified table selection, card eligibility and stylesheet setup.
  */
 // ── PCの広い画面では、本文の幅の上限を広げる ─────────────────────────
 // 各ページは本文を .wrap{max-width:940px} のように頭打ちにしていて、そのままだと
 // ウィンドウを横へ伸ばしても左右の余白が増えるだけになる。上限を「元の値」と
 // 「画面幅−左右の余白（最大 WIDE_CAP）」の大きいほうへ置き換える。
 // 画面が狭いうちは元の値が勝つので、見た目は変わらない。
-// このファイルは bundle.ts が各ページの body 閉じタグの直前へ中身ごと埋め込む。
+// src/shared/html.ts inlines this script before the closing body tag.
 // 幅の書き換えは最初の描画より前に済ませる。後から書き換えると、PCで開くたびに
 // 狭い幅で一瞬描かれてから広がって見えるため、DOMContentLoaded も待たずに動かす。
 (() => {
@@ -343,14 +344,6 @@
   }
   let palette = lightPalette;
 
-  let baseStyleEl = null;
-  function ensureBaseStyle() {
-    if (baseStyleEl) return;
-    baseStyleEl = document.createElement('style');
-    baseStyleEl.textContent = baseStyleText;
-    (document.head ?? document.documentElement).append(baseStyleEl);
-  }
-
   let styleEl = null;
   function ensureStyle() {
     if (styleEl) return;
@@ -370,9 +363,7 @@
   /** 判定はすべて表の本体を見る。見出しの結合セルで列数が水増しされないようにするため */
   const bodyRows = (table) => [...table.tBodies].flatMap((body) => [...body.rows]);
 
-  /** 見出し行から各列のラベルを読む。thead が無い表は空文字で埋める。
-   *  グループ見出しを持つ表は thead が2行あり、1行目は colspan でまとめた大見出しなので、
-   *  列と1対1で対応する「セル数が最も多い行」を選ぶ */
+  // Grouped headings use colspan. The row with the most cells best matches the columns.
   function columnLabels(table) {
     const headRows = table.tHead
       ? [...table.tHead.rows]
@@ -380,13 +371,6 @@
     if (headRows.length === 0) return [];
     const headRow = headRows.reduce((best, row) => (row.cells.length > best.cells.length ? row : best));
     return [...headRow.cells].map((cell) => cell.textContent.trim().replace(/\s+/g, ' '));
-  }
-
-  /** カード1枚に何項目載るかは本体の列数で決まる */
-  function columnCount(table) {
-    const rows = bodyRows(table);
-    if (rows.length === 0) return 0;
-    return Math.max(...rows.map((row) => row.cells.length));
   }
 
   /** 結合セルのある本体は、縦積みにすると値と見出しの対応が崩れるのでカードにしない。
@@ -408,7 +392,7 @@
    *  横スクロールでは読めないので、縦に長くなってでもカードのほうが実用になる。
    *  短い語が並ぶマトリクスは①で収まるので、そもそもここへ来ない */
   function canFold(table) {
-    return columnCount(table) > 0 && !hasMergedCells(table);
+    return bodyRows(table).some((row) => row.cells.length > 0) && !hasMergedCells(table);
   }
 
   /** 折り返してよいセルへ印を付ける。短いセルは元の nowrap のまま残す。
@@ -521,8 +505,6 @@
     entry.button = button;
     entry.label = button.querySelector('span');
     button.addEventListener('click', () => {
-      // 一度でも自分で切り替えたら、画面回転などで勝手に戻さない
-      entry.userChose = true;
       if (entry.view === 'card') toTable(entry);
       else toCard(entry);
     });
@@ -531,7 +513,6 @@
     entry.tools = tools;
   }
 
-  /** 表を1つ、スクロール面で包む。既に包まれていれば作り直さない */
   function wrap(table) {
     const outer = document.createElement('div');
     outer.className = 'mb-scroll-outer';
@@ -549,7 +530,6 @@
       // 入れ子の表は外側だけを見る。二重にラップすると内側の判定が狂う
       !table.parentElement?.closest('table')
       // ページ側が明示的に外したいときの逃げ道
-      && table.dataset.mbTables !== 'off'
       && !table.closest('[data-mb-tables="off"]'));
 
     for (const table of tables) {
@@ -570,7 +550,7 @@
 
       const canCard = canFold(table);
       const { outer, scroller } = wrap(table);
-      const entry = { table, outer, scroller, view: 'table', userChose: false };
+      const entry = { table, outer, scroller, view: 'table' };
       entries.push(entry);
       applyScroll(entry);
       if (!canCard) {
@@ -614,7 +594,9 @@
 
   // 土台のCSSは幅に関係なく先に入れておく。中身がメディアクエリなので、
   // PC幅では何も起きない。画面を回して狭くなった直後にも取りこぼさない
-  ensureBaseStyle();
+  const baseStyleEl = document.createElement('style');
+  baseStyleEl.textContent = baseStyleText;
+  (document.head ?? document.documentElement).append(baseStyleEl);
 
   if (!narrow.matches) return;
 

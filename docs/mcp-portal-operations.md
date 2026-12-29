@@ -16,6 +16,8 @@
    npm run portal:apply -- --tokens-and-dns-only --created-tokens-out config/mcp-portal-tokens.secret.json
    ```
 
+   > **オプションを渡すときは `npm run portal:apply` の後ろに `--` を挟んでください。** npm が受け取った `--dry-run` や `--tokens-and-dns-only` を環境変数から検出した場合、適用前に停止します。スクリプトに届いた引数に誤記、値の指定漏れ、空の値があれば、Cloudflare に接続する前に停止します。`npm run portal:apply -- --help` で使えるオプションを確認できます。
+
 3. 新規トークンを安全に保管します。出力の `summary.tokens.origins` から `serverId` が `my-library` の項目を選び、`id` を Access 設定の `mcpOriginPortalServiceTokenId` に、`clientId` を `workers.mcpPortalServiceTokenClientId` に転記します。Client Secret は設定ファイルに入れません。
 4. `npm run access:apply -- --dry-run` で確認後、`npm run access:apply` で MCP の Access アプリに Origin 用 Service Token を追加します。保護と各 AUD を確認し、必要なら `workers` の各 AUD を更新してから `npm run deploy:mcp` で Worker に反映します。
 5. Origin 用トークンの Client ID と Secret に加え、別途生成したランダムな 256 ビットの Portal 用トークンを用意します。パスワード管理ツールからそれぞれ `MY_LIBRARY_ORIGIN_ST_CLIENT_ID`、`MY_LIBRARY_ORIGIN_ST_CLIENT_SECRET`、`MY_LIBRARY_MCP_PORTAL_TOKEN` に読み込んでから、同じ Portal 用トークンを Worker と Portal の両方に設定します。
@@ -58,7 +60,7 @@
 
 ### セキュリティ境界の要点
 
-- **認証情報の完全分離**: ローカルエージェント用 Service Token（`mcp-portal-codex` / `mcp-portal-claude-code` / `mcp-portal-antigravity`）と Portal→Origin 専用 Service Token（`mcp-portal-origin-my-library`）は別トークンです。ローカル用トークンを Origin URL へ直送しても Cloudflare エッジと Worker の両方で `403` 拒否されます。
+- **認証情報の完全分離**: ローカルエージェント用 Service Token（`mcp-portal-codex` / `mcp-portal-claude-code` / `mcp-portal-antigravity`）と Portal→Origin 専用 Service Token（`mcp-portal-origin-my-library`）は別トークンです。設定ファイルで両者に同じ名前を指定すると、`portal:apply` は適用前に停止します。ローカル用トークンを Origin URL へ直送しても Cloudflare エッジと Worker の両方で `403` 拒否されます。
 - **Admin / Viewer の非影響**: `my-library-admin` と `my-library-view` は Service Token を一切許可せず、本人メール＋GitHub SSO のみを維持します。
 - **ツール名前空間**: Portal 経由のツール名は `{server_id}_{tool_name}` になります（`my-library_publish_html`, `my-library_search_documents`, `my-library_get_document`, `my-library_update_document`, `my-library_edit_document`）。
 
@@ -227,7 +229,10 @@ npx skills@latest update my-library -g
    - **Access + 専用トークンの二重防御にする場合**: `originServiceTokenName` と `portalTokenEnv` を指定し、新 MCP Worker 側でも同じ検証（または `src/shared/auth.ts` 相当）を実装します。
    - **単純な Bearer Token 認証の MCP の場合**: `authType: "bearer"` と `bearerTokenEnv` を指定します。
    - **ツールを最小公開（Allowlist）にしたい場合**: `defaultDisabled: true` と `updatedTools: [{ name: "...", enabled: true }]` を指定します。
-   - **利用できるローカルエージェントを絞りたい場合**: `allowedLocalAgentTokens` に許可するトークン名だけを列挙します。
+   - **利用できるローカルエージェントを絞るには**、`allowedLocalAgentTokens` に許可するトークン名だけを配列で列挙します。省略または `null` では `localAgentServiceTokens` の全クライアントを許可し、空の配列 `[]` ではどれも許可しません。
+
+   `localAgentServiceTokens`、`allowedLocalAgentTokens`、`updatedTools`、`updatedPrompts` の値には配列を使います。`onBehalf`、`defaultDisabled`、`secureWebGateway` には JSON の真偽値を使います。`null` は省略と同じ扱いです。文字列の `"false"` など型が異なる値を指定すると、適用前に停止します。
+
 2. 新しいサーバーの認証情報を設定した環境変数を用意し、変更予定を確認してから適用します。
 
 ```bash
