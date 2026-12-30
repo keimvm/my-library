@@ -10,6 +10,7 @@
   - Supply the upload limits and trash retention period from the shared document settings.
   - Show the documents as a grid of cards under the name of the library. Beside an open document the
     cards fold into one column. On a phone and in a narrow window the document covers them.
+    A card rises a little under the pointer and sinks when pressed.
     The document stays in its own sandboxed frame.
   - Put a list toggle at the start of the reading bar in the side-by-side layout.
   - Self-host the fonts, and let a flock of small arrows fly behind the name and around an empty list.
@@ -93,7 +94,9 @@ svg.ku { overflow: visible; color: var(--arrow); stroke-width: 1.8; stroke-linec
 svg.ku.left { transform: none; }
 svg.ku.out { transform: rotate(135deg); }
 .symbols { position: absolute; width: 0; height: 0; }
-.framed, .row-wrap { --frame: var(--line); --arrow: var(--ku); border: 1px solid var(--frame); background: var(--t-base); }
+.framed, .row-wrap { --frame: var(--line); --arrow: var(--ku); }
+.framed, .row-wrap::after { border: 1px solid var(--frame); }
+.framed, .row-wrap, .row { background: var(--t-base); }
 .framed:is(:focus-visible, :active, [aria-expanded="true"]) { --frame: var(--accent); --arrow: var(--accent); }
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -195,9 +198,15 @@ html[data-site-compact] [data-site-switch] { display: grid; place-items: center;
 .th .tcount { flex: none; color: var(--sub); font-size: 14px; }
 
 /* ── A card ── */
-.row-wrap { position: relative; display: grid; min-width: 0; }
+/* The box of a card never moves: places in the list are measured from it, and the pointer stays on it.
+   What is drawn in it rises under the pointer and sinks when pressed (--lift), with its frame on top. */
+.row-wrap { --lift: 0px; --cast: var(--resting); --pace: .15s; position: relative; display: grid; min-width: 0; border: 1px solid transparent; }
+.row-wrap::after { content: ""; position: absolute; inset: -1px; box-shadow: var(--cast); pointer-events: none; }
+.row-wrap > *, .row-wrap::after { translate: 0 var(--lift); transition: translate var(--pace) ease-out, box-shadow var(--pace) ease-out; }
+/* The link takes clicks from the top edge of the raised card to the bottom edge of the resting one, wherever it is drawn. */
+.row::before { content: ""; position: absolute; z-index: -1; inset: -3px -1px -1px; translate: 0 calc(-1 * var(--lift)); transition: translate var(--pace) ease-out; }
 .reading .row-wrap.now, .row-wrap:is(.back, :active, :has(:focus-visible), :has([aria-expanded="true"])) { --frame: var(--accent); --arrow: var(--accent); }
-.row-wrap:has(a.row:focus-visible) { outline: 1px solid var(--accent); }
+.row-wrap:has(a.row:focus-visible)::after { outline: 1px solid var(--accent); }
 .row { display: flex; flex-direction: column; min-width: 0; min-height: 224px; padding: 23px; color: inherit; text-decoration: none; }
 .row:focus-visible { outline: 0; }
 .row:active { background: var(--hover); }
@@ -558,10 +567,12 @@ dialog.ask-dialog {
   .theme + .theme { margin-top: 36px; }
   :is(.dhead, .th) button { min-width: 64px; }
   :is(.dhead, .th) button::after { content: ""; position: absolute; inset: -9px -12px; }
-  .row-wrap { overflow: hidden; }
+  /* A swiped card is cut off at its sides until it is back. At rest there is room for the shadow. */
+  .row-wrap { clip-path: inset(-24px); transition: clip-path 0s .2s; }
+  .row-wrap:is(.dragging, .revealed) { clip-path: inset(-24px 0); transition: none; }
   .row {
-    position: relative; min-height: 0; padding: 19px; background: var(--t-base);
-    transition: transform .2s cubic-bezier(.2, .7, .2, 1); touch-action: pan-y pinch-zoom;
+    position: relative; min-height: 0; padding: 19px;
+    transition: transform .2s cubic-bezier(.2, .7, .2, 1), translate var(--pace) ease-out; touch-action: pan-y pinch-zoom;
     -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
   }
   .row > .ku { top: 19px; right: 19px; }
@@ -624,8 +635,11 @@ dialog.ask-dialog {
   /* A finger that explores a card must not find its menu button instead. A keyboard still does. */
   .row-more:not(:focus-visible) { right: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
+/* Forced colors would draw the unseen border of the box beside the frame that moves. */
+@media (forced-colors: active) { .row-wrap { border-color: Canvas; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  .row-wrap { --lift: 0px !important; }
 }
 </style>
 </head>

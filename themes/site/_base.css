@@ -1,13 +1,19 @@
 /* Derived from HTML共有くん (https://github.com/minorun365/html-share), Apache License 2.0.
    Copyright 2026 Minoru Onda
    Modified for My Library (2026): hover states of the cards, the tools above them, the reading bar and
-   the menus. The frame and the arrow of what is chosen change their color together and at once. */
+   the menus. The frame and the arrow of what is chosen change their color together and at once.
+   A card rises a little under the pointer and sinks when pressed. */
 html, body { background: var(--t-base); color: var(--ink); }
 @media (hover: hover) {
   .chips button:hover, .dhead button:hover, .th button:hover, .more:hover, .timeline-more:hover:not(:disabled) { color: var(--ink); }
   .list:not(.resting) .row-wrap:hover, .framed:hover:not(:disabled) { --frame: var(--accent); --arrow: var(--accent); }
+  .list:not(.resting) .row-wrap:hover { --lift: -2px; --cast: var(--raised); }
   .list:not(.resting) .row-wrap:hover .row-more { opacity: 1; }
   .ib:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
   .menu-item:hover { background: var(--soft); }
   #toast button:hover { background: var(--soft); }
 }
+/* Pressing a button on the card leaves the card where it is. A press on the link moves the buttons, too:
+   one that comes to lie under the pointer must not take the click. */
+.list .row-wrap:has(> .row:active) { --lift: 1px; --cast: none; --pace: .06s; }
+.list .row-wrap:has(> .row:active) > button { pointer-events: none; }
