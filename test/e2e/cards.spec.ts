@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect, type Locator } from '@playwright/test';
 import { desktop, mobile, test } from './fixtures.js';
 import {
   ADMIN_ORIGIN, chooseInRowMenu, chooseScope, documentRow, favoriteMark, leaveReader, openTrash, readerFrame, searchField, unreadMark,
@@ -194,8 +194,120 @@ test.describe('Grid keyboard and reading column', () => {
   });
 });
 
+test.describe('Card motion', () => {
+  test.use(desktop);
+
+  /** What is drawn of a card once it has come to rest, measured from the box that the list measures. */
+  const drawn = (row: Locator) => row.evaluate(async (el) => {
+    await Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished));
+    const box = el.getBoundingClientRect();
+    const frame = getComputedStyle(el, '::after');
+    return {
+      top: box.top,
+      link: el.querySelector('a.row')!.getBoundingClientRect().top - box.top - 1,
+      button: el.querySelector('.row-more')!.getBoundingClientRect().bottom - box.bottom + 12,
+      frame: parseFloat(frame.translate.split(' ')[1] ?? '0'),
+      shadow: frame.boxShadow,
+    };
+  });
+
+  test('a card rises under the pointer and sinks when pressed, while its box stays', async ({ ownerPage: page, isMobile }) => {
+    const { docs: [doc] } = await publishProject('浮き沈み', ['少し浮くカード']);
+    await page.goto(ADMIN_ORIGIN);
+    const row = documentRow(page, doc.document_id);
+    await expect(row).toBeVisible();
+    const rest = await drawn(row);
+    expect(rest).toMatchObject({ link: 0, button: 0, frame: 0 });
+    expect(rest.shadow).not.toBe('none');
+    await row.locator('.t').hover();
+    const raised = await drawn(row);
+    // A touch screen has nothing to hover with.
+    if (isMobile) expect(raised).toEqual(rest);
+    else {
+      expect(raised).toMatchObject({ top: rest.top, link: -2, button: -2, frame: -2 });
+      expect(raised.shadow).not.toBe(rest.shadow);
+      // Pressing the menu button is not pressing the card.
+      await row.locator('.row-more').hover();
+      await page.mouse.down();
+      expect(await drawn(row)).toEqual(raised);
+      await page.mouse.move(2, 2);
+      await page.mouse.up();
+      expect(await drawn(row)).toEqual(rest);
+      await row.locator('.t').hover();
+    }
+    await page.mouse.down();
+    expect(await drawn(row)).toEqual({ top: rest.top, link: 1, button: 1, frame: 1, shadow: 'none' });
+    await page.mouse.move(2, 2);
+    await page.mouse.up();
+    expect(await drawn(row)).toEqual(rest);
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await row.locator('.t').hover();
+    await page.mouse.down();
+    expect(await drawn(row)).toMatchObject({ top: rest.top, link: 0, button: 0, frame: 0 });
+    await page.mouse.move(2, 2);
+    await page.mouse.up();
+  });
+
+  test('a card opens from its very edges although it moves away from the pointer', async ({ ownerPage: page, isMobile }) => {
+    test.skip(isMobile, 'needs a pointer that hovers');
+    const { docs: [doc] } = await publishProject('カードの端', ['端を押すカード']);
+    await page.goto(ADMIN_ORIGIN);
+    const row = documentRow(page, doc.document_id);
+    const { x, y, width, height } = (await row.boundingBox())!;
+    const button = (await row.locator('.row-more').boundingBox())!;
+    const points = [
+      // On the frame of the raised card, above where it rests.
+      [x + width / 2, y - 1.5],
+      [x + width / 2, y + .5],
+      [x + width / 2, y + height - .5],
+      // Just below the raised menu button, which sinks to this place while the card is pressed.
+      [button.x + button.width / 2, button.y + button.height - .5],
+    ];
+    for (const [left, top] of points) {
+      await page.mouse.move(x + width / 2, y + height / 2);
+      // After a document closes, only a move within one part of a card tells that the pointer is in use.
+      await page.mouse.move(left - 2, top);
+      await page.mouse.move(left, top);
+      expect((await drawn(row)).link).toBe(-2);
+      await page.mouse.down();
+      expect((await drawn(row)).link).toBe(1);
+      await page.mouse.up();
+      await onScreen(page, doc.title);
+      await leaveReader(page);
+      await expect(page.locator('body')).not.toHaveClass(/reading/);
+    }
+  });
+});
+
 test.describe('Phone cards', () => {
   test.use(mobile);
+
+  test('a card casts its shadow at rest and stays within its sides while it is swiped', async ({ ownerPage: page }) => {
+    const { docs: [doc] } = await publishProject('横に払う', ['はみ出さないカード']);
+    await page.goto(ADMIN_ORIGIN);
+    const row = documentRow(page, doc.document_id);
+    await expect(row).toBeVisible();
+    const { x, y, width, height } = (await row.boundingBox())!;
+    const middle = y + height / 2;
+    // The clip is the only thing that could cut the shadow, or keep the moved link inside.
+    const clip = () => row.evaluate(el => getComputedStyle(el).clipPath);
+    const isRowAt = (left: number) => row.evaluate((el, [left, top]) => el.contains(document.elementFromPoint(left, top)), [left, middle]);
+    expect(await clip()).toBe('inset(-24px)');
+    await page.mouse.move(x + 24, middle);
+    await page.mouse.down();
+    await page.mouse.move(x + 124, middle, { steps: 6 });
+    expect((await row.locator('a.row').boundingBox())!.x).toBeGreaterThan(x + 90);
+    expect(await isRowAt(x + width - 4)).toBe(true);
+    expect(await isRowAt(x + width + 4)).toBe(false);
+    await page.mouse.up();
+    await expect(row.locator('[data-action="swipe-read"]')).toBeVisible();
+    // The clip of the drag outlasts it by a moment.
+    await row.evaluate(async el => { await Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished)); });
+    expect(await isRowAt(x + width + 4)).toBe(false);
+    await page.mouse.click(4, 4);
+    await expect.poll(clip).toBe('inset(-24px)');
+  });
 
   test('erasing the last search character keeps the keyboard and returning keeps the card intact', async ({ ownerPage: page }) => {
     const { docs: [doc] } = await publishProject('入力中', ['見出しを保つ']);

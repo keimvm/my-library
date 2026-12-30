@@ -21,6 +21,8 @@
   --danger: #ff9988;
   --danger-soft: #3b1c1a;
   --shadow: 0 4px 10px #00000033, 0 16px 48px #0006;
+  --resting: 0 2px 5px #0004;
+  --raised: 0 5px 12px #0007;
 }
 /* A document without a dark version is dimmed. Same factor as DIM in console.js. */
 .stage iframe.dim { filter: brightness(.76); }

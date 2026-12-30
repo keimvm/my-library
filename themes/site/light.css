@@ -1,6 +1,6 @@
 /* Derived from HTML共有くん's light theme (Apache License 2.0).
    Copyright 2026 Minoru Onda
-   Modified for My Library (2026): white pages, gray lines, a single soft background and one accent for selection and unread marks. */
+   Modified for My Library (2026): white pages, gray lines, faint shadows under the cards, a single soft background and one accent for selection and unread marks. */
 :root {
   --t-base: #ffffff;
   --panel: #fff;
@@ -22,4 +22,6 @@
   --danger: #af2c25;
   --danger-soft: #fef3f2;
   --shadow: 0 4px 10px #00000008, 0 16px 48px #00000014;
+  --resting: 0 2px 5px #0000000d;
+  --raised: 0 5px 12px #00000017;
 }
